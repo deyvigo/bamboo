@@ -7,7 +7,7 @@ keybind = <modificadores>+<tecla>=<acción>[:argumento]
 ```
 
 - **Modificadores**: `cmd` / `super`, `ctrl`, `alt` / `opt`, `shift`.
-- **Teclas**: letras, dígitos, `enter`, `tab`, `left`, `right`, `up`, `down`, `f1`…`f12`, `plus`, `minus`, `comma`, etc.
+- **Teclas**: letras, dígitos, `enter`, `tab`, `backspace`, `left`, `right`, `up`, `down`, `f1`…`f12`, `plus`, `minus`, `comma`, etc.
 - **Secuencias tipo leader**: `keybind = ctrl+a>c=new_tab` (pulsar `ctrl+a`, después `c`). La espera máxima es `keybind-sequence-timeout`. Mientras hay una secuencia pendiente se muestra un indicador.
 - **Desactivar uno**: `keybind = cmd+w=unbind`.
 - **Quitar todos los defaults**: `keybind = clear`.
@@ -20,6 +20,8 @@ Los conflictos (dos acciones para el mismo atajo) se reportan como aviso y preva
 1. Atajos del usuario.
 2. Atajos por defecto.
 3. Codificación de la tecla hacia el PTY.
+
+Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funcionan sin configurar nada, porque forman parte de los atajos por defecto. Un atajo del usuario para la misma combinación **sobrescribe** al de por defecto; `unbind` lo desactiva.
 
 ## Atajos por defecto (macOS)
 
@@ -36,6 +38,9 @@ Los conflictos (dos acciones para el mismo atajo) se reportan como aviso y preva
 | `cmd+shift+r` | `rename_tab` |
 | `cmd+c` / `cmd+v` | `copy` / `paste` |
 | `cmd+plus` / `cmd+minus` / `cmd+0` | `increase_font_size` / `decrease_font_size` / `reset_font_size` |
+| `cmd+backspace` | `send_text:\x15` (borra hasta el inicio de la línea) |
+| `ctrl+backspace` | `send_text:\x17` (borra la palabra anterior) |
+| `alt+backspace` | `send_text:\x1b\x7f` (borra la palabra anterior en zsh) |
 | `cmd+k` | `clear_screen` |
 | `cmd+f` | `search` |
 | `cmd+shift+up` / `cmd+shift+down` | `jump_to_prompt:-1` / `jump_to_prompt:+1` |
