@@ -27,7 +27,8 @@ historia → spec → diseño → tareas → implementación → verificación
 |---|---|---|
 | H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) | Verificada |
 | H0.2 Ventana nativa | [H0.2-native-window](H0.2-native-window/spec.md) | En curso |
-| H1.1 Shell en un PTY | [H1.1-pty-shell](H1.1-pty-shell/spec.md) | En curso |
+| H1.1 Shell en un PTY | [H1.1-pty-shell](H1.1-pty-shell/spec.md) | Verificada |
+| H1.2 Texto en una rejilla | [H1.2-text-grid](H1.2-text-grid/spec.md) | Spec |
 
 ### Estados
 

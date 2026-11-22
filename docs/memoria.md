@@ -56,4 +56,5 @@ Se completa al cerrar cada incremento.
 
 **Notas de medición**
 - **Incremento 0**: `footprint` con la ventana en reposo, macOS en Apple M4, ventana de 960×600 lógicos a factor 2.0 (superficie de 1920×1200). Desglose aproximado: 9,3 MB del *drawable* (crece con el tamaño de ventana), 10 MB de `malloc` de la inicialización de wgpu/Metal y el resto de AppKit y del sistema. El objetivo inicial (≤ 25 MB) era una estimación anterior a medir; se subió a ≤ 32 MB. El presupuesto global de arranque (≤ 40 MB) no cambia. `MemoryHints::MemoryUsage` no varió el resultado.
+- **Incremento 1 (H1.2)**: con el texto dibujado, 26–31 MB de `footprint` tras una ráfaga de 3000 líneas (ventana de 1392×816). El `IOSurface` (4,6 MB por *drawable*) explica la variación: `desired_maximum_frame_latency = 1` evita el tercer *drawable*, que con latencia 2 llevaba el total a 36 MB.
 - **Incremento 1**: el objetivo de ≤ 35 MB deja unos 4 MB sobre la base del incremento 0; hay que vigilarlo al añadir la sesión, el grid y el hilo lector.
