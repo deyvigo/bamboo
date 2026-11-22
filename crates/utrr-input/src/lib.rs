@@ -41,10 +41,12 @@ impl Modifiers {
 /// Translates a key press into the bytes a terminal application expects.
 ///
 /// Returns `None` when the key produces no input, for example any combination
-/// with the platform key, which is reserved for shortcuts. The exception is
-/// `Backspace`, see [`backspace`].
+/// with the platform key, which is reserved for shortcuts. The exceptions are the
+/// text-editing keys: `Backspace` (see [`backspace`]) and the left and right arrows
+/// (see [`arrow`]).
 pub fn encode<'a>(key: Key<'a>, mods: Modifiers) -> Option<Cow<'a, [u8]>> {
-    if mods.logo && key != Key::Backspace {
+    let editing_key = matches!(key, Key::Backspace | Key::ArrowLeft | Key::ArrowRight);
+    if mods.logo && !editing_key {
         return None;
     }
     match key {
@@ -76,7 +78,17 @@ fn backspace(mods: Modifiers) -> &'static [u8] {
     }
 }
 
+/// The bytes for an arrow key, following the usual macOS terminal conventions:
+/// `cmd` moves to the start (`Ctrl+A`) or end (`Ctrl+E`) of the line, and `alt` alone
+/// moves by word (`ESC b` / `ESC f`). Other modifiers use the xterm sequence.
 fn arrow(letter: u8, mods: Modifiers) -> Cow<'static, [u8]> {
+    match (letter, mods.logo, mods.alt && !mods.ctrl && !mods.shift) {
+        (b'D', true, _) => return Cow::Borrowed(b"\x01"),
+        (b'C', true, _) => return Cow::Borrowed(b"\x05"),
+        (b'D', false, true) => return Cow::Borrowed(b"\x1bb"),
+        (b'C', false, true) => return Cow::Borrowed(b"\x1bf"),
+        _ => {}
+    }
     if mods.any_xterm() {
         Cow::Owned(vec![
             0x1b,
@@ -190,9 +202,36 @@ mod tests {
             logo: false,
         };
         assert_eq!(bytes(Key::ArrowUp, shift), Some(b"\x1b[1;2A".to_vec()));
-        assert_eq!(bytes(Key::ArrowLeft, alt), Some(b"\x1b[1;3D".to_vec()));
+        assert_eq!(bytes(Key::ArrowUp, alt), Some(b"\x1b[1;3A".to_vec()));
         assert_eq!(bytes(Key::ArrowRight, CTRL), Some(b"\x1b[1;5C".to_vec()));
+        assert_eq!(bytes(Key::ArrowLeft, CTRL), Some(b"\x1b[1;5D".to_vec()));
         assert_eq!(bytes(Key::ArrowDown, all), Some(b"\x1b[1;8B".to_vec()));
+        let shift_alt = Modifiers {
+            shift: true,
+            alt: true,
+            ..NONE
+        };
+        assert_eq!(
+            bytes(Key::ArrowLeft, shift_alt),
+            Some(b"\x1b[1;4D".to_vec())
+        );
+    }
+
+    #[test]
+    fn cmd_left_and_right_move_to_the_line_ends() {
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(bytes(Key::ArrowLeft, logo), Some(vec![0x01]));
+        assert_eq!(bytes(Key::ArrowRight, logo), Some(vec![0x05]));
+        // Up and down stay reserved for shortcuts.
+        assert_eq!(bytes(Key::ArrowUp, logo), None);
+        assert_eq!(bytes(Key::ArrowDown, logo), None);
+    }
+
+    #[test]
+    fn alt_left_and_right_move_by_word() {
+        let alt = Modifiers { alt: true, ..NONE };
+        assert_eq!(bytes(Key::ArrowLeft, alt), Some(b"\x1bb".to_vec()));
+        assert_eq!(bytes(Key::ArrowRight, alt), Some(b"\x1bf".to_vec()));
     }
 
     #[test]
