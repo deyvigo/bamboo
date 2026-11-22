@@ -8,11 +8,11 @@ fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let event_loop = EventLoop::new()?;
+    let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
     // Redraw only on demand: no continuous render loop.
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = app::App::default();
+    let mut app = app::App::new(event_loop.create_proxy());
     event_loop.run_app(&mut app)?;
     app.into_result()
 }

@@ -16,5 +16,7 @@ workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+utrr-input = { path = "../utrr-input" }
+utrr-pty = { path = "../utrr-pty" }
 utrr-render = { path = "../utrr-render" }
 winit.workspace = true
