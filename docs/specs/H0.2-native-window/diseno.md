@@ -20,10 +20,11 @@ Centralizadas en `[workspace.dependencies]`:
 - **`utrr-app`**: `ApplicationHandler` de winit 0.30. Crea la ventana en `resumed`, delega en el renderer y gestiona `CloseRequested`, `Resized`, `ScaleFactorChanged` y `RedrawRequested`.
 
 ## Decisiones
-- **Píxeles físicos**: el tamaño de la superficie siempre sale de `window.inner_size()`. En `ScaleFactorChanged` se usa el `inner_size_writer` de winit y se reconfigura con el tamaño resultante.
+- **Píxeles físicos**: el tamaño de la superficie siempre sale de `window.inner_size()`. Tanto `Resized` como `ScaleFactorChanged` releen `inner_size()` y reconfiguran; `Renderer::resize` ignora la llamada si el tamaño no cambió, así que el doble evento no reconfigura dos veces.
 - **Formato no sRGB**: la superficie usa `Bgra8Unorm` si está disponible, de modo que `#1a1b26` se ve exactamente así. Más adelante los colores de las celdas se mezclan en espacio gamma, como hacen los emuladores de terminal; si se quisiera mezcla lineal, se revisará.
 - **`ControlFlow::Wait`**: sin bucle continuo, para cumplir "nada se renderiza si no cambió" ([arquitectura.md](../../arquitectura.md#principios)) y no gastar CPU ni energía.
-- **Asignación de memoria**: no se hacen asignaciones por frame; el único recurso por frame es la textura de la superficie. La medición de RSS decide si hace falta ajustar `desired_maximum_frame_latency` o el tamaño del backend.
+- **Asignación de memoria**: no se hacen asignaciones por frame; el único recurso por frame es la textura de la superficie. El dispositivo se pide con `MemoryHints::MemoryUsage`, coherente con "memoria primero" (en esta medición no cambia el resultado, pero beneficiará a los buffers y atlas de incrementos posteriores).
+- **Logs a stderr** con `tracing-subscriber` (`fmt`, sin `env-filter` para no arrastrar `regex`).
 - **Salida con código 0**: `event_loop.exit()` en `CloseRequested`; `main` devuelve `Ok(())`. Con `panic = "abort"` cualquier error inesperado es visible, no se silencia.
 
 ## Alternativas descartadas
