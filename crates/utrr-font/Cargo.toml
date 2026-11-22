@@ -7,3 +7,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+memmap2.workspace = true
+swash.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
