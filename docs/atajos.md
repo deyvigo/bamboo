@@ -1,0 +1,70 @@
+# Atajos de teclado
+
+## Sintaxis
+
+```
+keybind = <modificadores>+<tecla>=<acción>[:argumento]
+```
+
+- **Modificadores**: `cmd` / `super`, `ctrl`, `alt` / `opt`, `shift`.
+- **Teclas**: letras, dígitos, `enter`, `tab`, `left`, `right`, `up`, `down`, `f1`…`f12`, `plus`, `minus`, `comma`, etc.
+- **Secuencias tipo leader**: `keybind = ctrl+a>c=new_tab` (pulsar `ctrl+a`, después `c`). La espera máxima es `keybind-sequence-timeout`. Mientras hay una secuencia pendiente se muestra un indicador.
+- **Desactivar uno**: `keybind = cmd+w=unbind`.
+- **Quitar todos los defaults**: `keybind = clear`.
+- **Argumentos**: `goto_tab:3`, `send_text:\x1b[A`, `resize_sidebar:+20`, `move_sidebar:left`.
+
+Los conflictos (dos acciones para el mismo atajo) se reportan como aviso y prevalece la última definición.
+
+## Prioridad
+
+1. Atajos del usuario.
+2. Atajos por defecto.
+3. Codificación de la tecla hacia el PTY.
+
+## Atajos por defecto (macOS)
+
+| Atajo | Acción |
+|---|---|
+| `cmd+t` / `cmd+w` | `new_tab` / `close_tab` |
+| `cmd+shift+]` / `cmd+shift+[` | `next_tab` / `previous_tab` |
+| `cmd+1` … `cmd+9` | `goto_tab:N` |
+| `cmd+shift+b` | `toggle_sidebar` |
+| `cmd+shift+l` | `move_sidebar:toggle` (izquierda ↔ derecha) |
+| `cmd+n` | `new_workspace` |
+| `cmd+alt+down` / `cmd+alt+up` | `next_workspace` / `previous_workspace` |
+| `cmd+ctrl+1` … `cmd+ctrl+9` | `goto_workspace:N` |
+| `cmd+shift+r` | `rename_tab` |
+| `cmd+c` / `cmd+v` | `copy` / `paste` |
+| `cmd+plus` / `cmd+minus` / `cmd+0` | `increase_font_size` / `decrease_font_size` / `reset_font_size` |
+| `cmd+k` | `clear_screen` |
+| `cmd+f` | `search` |
+| `cmd+shift+up` / `cmd+shift+down` | `jump_to_prompt:-1` / `jump_to_prompt:+1` |
+| `cmd+,` | `open_config` |
+| `cmd+shift+,` | `reload_config` |
+| `cmd+q` | `quit` |
+
+En Linux, `cmd` se sustituye por `ctrl+shift`.
+
+## Acciones disponibles
+
+| Grupo | Acciones |
+|---|---|
+| Pestañas | `new_tab`, `close_tab`, `next_tab`, `previous_tab`, `goto_tab:N`, `rename_tab` |
+| Ventanas (barra lateral) | `new_workspace`, `close_workspace`, `rename_workspace`, `next_workspace`, `previous_workspace`, `goto_workspace:N` |
+| Barra lateral | `toggle_sidebar`, `peek_sidebar`, `move_sidebar:left\|right\|toggle`, `resize_sidebar:±N` |
+| Edición | `copy`, `paste`, `select_all`, `clear_screen` |
+| Navegación | `scroll_up`, `scroll_down`, `scroll_to_top`, `scroll_to_bottom`, `jump_to_prompt:±1`, `search` |
+| Fuente | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
+| Aplicación | `open_config`, `reload_config`, `quit` |
+| Texto | `send_text:<texto>` |
+| Control | `unbind` |
+
+`utrr +list-actions` imprime la lista vigente y `utrr +list-keybinds` los atajos activos.
+
+## Codificación hacia el PTY
+
+Las teclas que no coinciden con ningún atajo se codifican como bytes para el programa en ejecución:
+
+- Modo legado para teclas de edición, cursores y funciones.
+- Protocolo de teclado extendido (secuencias `CSI u`) cuando la aplicación lo solicita.
+- `macos-option-as-alt` controla si `option` envía Meta (`ESC` + tecla) para atajos de zsh como `alt+b` o `alt+f`.

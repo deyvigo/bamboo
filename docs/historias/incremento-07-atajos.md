@@ -1,0 +1,39 @@
+# Incremento 7 — Atajos de teclado configurables
+
+**Demo**: redefinir `copy`, `paste` y el tamaño de fuente en el `.conf` y usarlos sin reiniciar.
+
+**Depende de**: incremento 6.
+
+## Historias
+
+### H7.1 Atajos por defecto
+Como usuario, quiero atajos por defecto razonables para las acciones existentes.
+- **CA**: copiar, pegar, tamaño de fuente, limpiar pantalla, buscar, recargar configuración y abrir configuración tienen atajo (ver [atajos.md](../atajos.md)).
+- **CA**: en Linux, `cmd` se mapea a `ctrl+shift`.
+
+### H7.2 Redefinición
+Como usuario, quiero redefinir o desactivar cualquier atajo con `keybind =`.
+- **CA**: `unbind` desactiva un atajo y `clear` quita todos los defaults.
+- **CA**: los conflictos se reportan como aviso.
+- **CA**: los cambios se aplican con la recarga en caliente.
+
+### H7.3 Secuencias leader
+Como usuario, quiero secuencias tipo `ctrl+a>c`.
+- **CA**: la espera máxima es `keybind-sequence-timeout`.
+- **CA**: un indicador visual muestra que hay una secuencia pendiente.
+- **CA**: una tecla que no completa la secuencia cancela y se envía al PTY según corresponda.
+
+### H7.4 Enviar texto
+Como usuario, quiero enviar texto arbitrario con un atajo.
+- **CA**: `send_text:<texto>` admite escapes (`\x1b`, `\n`, `\t`).
+
+### H7.5 Introspección
+Como usuario, quiero listar las acciones y los atajos activos.
+- **CA**: `utrr +list-actions` y `utrr +list-keybinds` imprimen la lista vigente.
+
+### H7.6 Abrir la configuración
+Como usuario, quiero abrir el archivo de configuración con `cmd+,`.
+- **CA**: se abre en `$EDITOR`; si no está definido, con la aplicación asociada al tipo de archivo.
+
+## Control de memoria
+- La tabla de atajos y el trie de secuencias se construyen una vez y se comparten entre sesiones.

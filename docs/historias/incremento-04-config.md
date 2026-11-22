@@ -1,0 +1,36 @@
+# Incremento 4 — Configuración `.conf` básica
+
+**Demo**: editar `~/.config/utrr/utrr.conf`, guardar y ver cambiar fuente, tamaño y colores al instante.
+
+**Depende de**: incremento 3.
+
+## Historias
+
+### H4.1 Archivo de configuración
+Como usuario, quiero un archivo `.conf` con fuente, tamaño, colores, paleta, padding y cursor.
+- **CA**: sin archivo, uTrr arranca con los valores por defecto.
+- **CA**: la ubicación respeta `$UTRR_CONFIG`, `$XDG_CONFIG_HOME` y `~/.config/utrr/utrr.conf`.
+- **CA**: `utrr +show-config --default` genera una plantilla comentada.
+
+### H4.2 Recarga en caliente
+Como usuario, quiero que los cambios se apliquen al guardar el archivo sin reiniciar.
+- **CA**: los cambios son visibles en menos de 200 ms.
+- **CA**: solo se regenera el atlas de glifos si cambia algo tipográfico.
+- **CA**: las claves que requieren reinicio se indican en [configuracion.md](../configuracion.md) y en el aviso.
+
+### H4.3 Errores claros
+Como usuario, quiero mensajes claros con número de línea si escribo mal una clave o un valor.
+- **CA**: aviso en la interfaz y en `utrr +validate-config`.
+- **CA**: el resto de la configuración sigue aplicándose.
+
+### H4.4 Temas e include
+Como usuario, quiero separar mi tema en otro archivo con `include` y elegir temas incluidos con `theme =`.
+- **CA**: `include` admite rutas relativas al archivo que lo contiene y detecta ciclos.
+- **CA**: al menos tres temas incluidos.
+
+### H4.5 Transparencia
+Como usuario, quiero transparencia y desenfoque del fondo.
+- **CA**: `background-opacity` y `background-blur` aplicados sin afectar la legibilidad del texto.
+
+## Control de memoria
+- La configuración se carga una vez y se comparte por referencia; sin copias por sesión.

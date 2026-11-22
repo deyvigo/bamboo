@@ -1,0 +1,46 @@
+# Incremento 9 — Barra lateral de ventanas
+
+**Demo**: crear varias ventanas en la barra lateral izquierda, cada una con sus pestañas; ocultarla y mostrarla con `cmd+shift+b`; moverla a la derecha.
+
+**Depende de**: incremento 8.
+
+## Historias
+
+### H9.1 Lista de ventanas
+Como usuario, quiero ver a la izquierda (por defecto) la lista de mis ventanas, cada una con sus pestañas.
+- **CA**: la entrada activa está resaltada.
+- **CA**: hacer clic en una entrada cambia el conjunto de pestañas mostrado arriba.
+
+### H9.2 Desplegar y ocultar con atajo
+Como usuario, quiero desplegar y ocultar la barra lateral con un atajo de teclado.
+- **CA**: `toggle_sidebar` (por defecto `cmd+shift+b`, redefinible).
+- **CA**: la animación sigue `sidebar-animation`; con `0` es instantáneo.
+- **CA**: el PTY se redimensiona una sola vez, al terminar la animación.
+- **CA**: el foco de teclado permanece en el terminal.
+
+### H9.3 Lado configurable
+Como usuario, quiero elegir en qué lado aparece la barra y cambiarlo en caliente.
+- **CA**: `sidebar-position = left|right`, con `left` por defecto.
+- **CA**: `move_sidebar` y el cambio en el `.conf` invierten el layout sin reiniciar.
+- **CA**: la barra de pestañas se reubica junto a la barra lateral.
+
+### H9.4 Gestión de ventanas
+Como usuario, quiero crear, renombrar, reordenar y cerrar ventanas.
+- **CA**: botón `+`, menú contextual y atajos (`new_workspace`, `rename_workspace`, `close_workspace`).
+- **CA**: reordenar arrastrando.
+
+### H9.5 Navegación con teclado
+Como usuario, quiero navegar entre ventanas solo con el teclado.
+- **CA**: `next_workspace`, `previous_workspace` y `goto_workspace:N`.
+
+### H9.6 Ancho
+Como usuario, quiero redimensionar la barra arrastrando su borde.
+- **CA**: el ancho se recuerda entre sesiones y respeta límites mínimo y máximo.
+
+### H9.7 Asomar
+Como usuario, quiero asomar la barra oculta sin redimensionar el terminal.
+- **CA**: `peek_sidebar` mantenido la muestra superpuesta; desaparece al soltar o al elegir una ventana.
+
+## Control de memoria
+- Las ventanas no visibles conservan solo el grid de sus pestañas.
+- La barra se dibuja con el pipeline existente; sin texturas adicionales de gran tamaño.

@@ -1,0 +1,68 @@
+# Arquitectura
+
+## Stack
+
+| Área | Crate | Motivo |
+|---|---|---|
+| Ventana y eventos | `winit` 0.30 | Ventanas nativas, teclado, IME, DPI |
+| Render GPU | `wgpu` (solo backend Metal en macOS) | Rápido, poca huella con features mínimas |
+| Shaping y ligaduras | `rustybuzz` / `harfrust` + `swash` | Shaping completo, `calt` / `liga` |
+| Descubrimiento de fuentes | `fontdb` | Buscar familias instaladas por nombre |
+| Parser VT | `vte` | Máquina de estados ANSI/VT robusta |
+| Grid / estado | propio (`utrr-term`) | Control total de memoria, scrollback y reflow |
+| PTY | `rustix` (openpty) | Lanzar zsh con pseudo-terminal |
+| Concurrencia | hilo por PTY + `crossbeam-channel` | Sin runtime async, poca memoria |
+| Config | parser propio + `notify` | Formato `clave = valor`, recarga en caliente |
+| Portapapeles | `arboard` | Copiar y pegar |
+| Memoria | `memmap2`, `lz4_flex`, `dhat` | Ver [memoria.md](memoria.md) |
+| Logs y errores | `tracing`, `thiserror`, `anyhow` | — |
+
+## Estructura del repositorio
+
+```
+uTrr/
+├── Cargo.toml                 workspace
+├── crates/
+│   ├── utrr-app/              binario: main, event loop, orquestación
+│   ├── utrr-config/           parser .conf, defaults, validación, hot-reload
+│   ├── utrr-term/             grid, celdas, cursor, scrollback, parser vte
+│   ├── utrr-pty/              PTY, spawn de shell, resize (TIOCSWINSZ)
+│   ├── utrr-font/             carga de fuentes, fallback, shaping, atlas
+│   ├── utrr-render/           wgpu: celdas, glifos, cursor, UI
+│   ├── utrr-ui/               layout: ventanas, pestañas, barra lateral
+│   ├── utrr-input/            teclas → bytes, keybindings, acciones
+│   ├── utrr-shell/            integración zsh (scripts embebidos, OSC 7/133)
+│   └── utrr-bench/            latencia, throughput y RSS
+├── shell-integration/zsh/
+└── docs/
+```
+
+## Modelo de dominio
+
+```
+App
+ └── Window (ventana nativa del SO)
+      ├── Sidebar (izquierda por defecto, configurable; desplegable) → lista de Ventanas
+      ├── TabBar (arriba, junto a la barra lateral)
+      └── Workspace[]  ("ventana" de la barra lateral)
+           └── Tab[]
+                └── Pane (árbol de splits, incremento opcional)
+                     └── Session { pty, term: Terminal, title, cwd, exit_status }
+```
+
+- **Session**: un proceso shell + su PTY + su `Terminal`. Un hilo lector por PTY parsea bytes y avisa al hilo principal mediante `EventLoopProxy`.
+- **Terminal**: aplica las acciones de `vte::Perform` sobre el grid. Mantiene pantalla principal y alternativa, scrollback, atributos SGR y modos (DECCKM, bracketed paste, ratón, foco…).
+- **Render**: solo dibuja si hay *damage*. Construye instancias de celdas (fondo + glifo) en un buffer reutilizable y dibuja en 2-3 draw calls. La UI (pestañas, barra lateral) usa el mismo pipeline.
+
+## Flujo de un frame
+
+1. Eventos de winit (teclado, ratón, resize) → `utrr-input` → acción interna o bytes al PTY.
+2. Bytes del PTY → `vte::Parser` → `Terminal` → marca *damage*.
+3. `RedrawRequested` → `utrr-ui` calcula el layout → `utrr-font` shapea las líneas dañadas → `utrr-render` dibuja.
+
+## Principios
+
+- **Memoria primero**: toda estructura de datos se diseña con el presupuesto de [memoria.md](memoria.md) en mente.
+- **Sin runtime async**: hilos simples y canales.
+- **Nada se renderiza si no cambió**: damage tracking por línea.
+- **Configuración como fuente de verdad**: todo valor visual sale de `utrr-config`; cambiarlo en caliente no requiere reinicio salvo indicación.

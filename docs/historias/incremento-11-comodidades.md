@@ -1,0 +1,30 @@
+# Incremento 11 — Comodidades
+
+**Demo**: buscar en la salida, abrir una URL con `cmd+clic`, cerrar uTrr y reabrirlo con todo restaurado.
+
+**Depende de**: incremento 10.
+
+## Historias
+
+### H11.1 Búsqueda
+Como usuario, quiero buscar texto en la salida con `cmd+f`.
+- **CA**: resaltado de coincidencias y navegación siguiente / anterior.
+- **CA**: busca también en el historial comprimido sin descomprimirlo todo a la vez.
+
+### H11.2 Enlaces
+Como usuario, quiero que las URLs sean clicables.
+- **CA**: `cmd+clic` abre la URL detectada.
+- **CA**: soporte de hipervínculos OSC 8.
+
+### H11.3 Restaurar estado
+Como usuario, quiero que al reabrir uTrr se restauren mis ventanas y pestañas.
+- **CA**: con `window-save-state = always` se restauran ventanas, pestañas, directorios, visibilidad, lado y ancho de la barra lateral.
+- **CA**: con `never` no se guarda nada.
+
+### H11.4 Notificaciones
+Como usuario, quiero una notificación del sistema cuando termina un comando largo en segundo plano.
+- **CA**: umbral de duración configurable.
+- **CA**: solo si la pestaña o la ventana no está en primer plano.
+
+## Control de memoria
+- La búsqueda procesa el historial por bloques; el pico de memoria no supera el tamaño de un bloque descomprimido.
