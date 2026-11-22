@@ -1,0 +1,44 @@
+/// One character cell of the grid, 8 bytes in total.
+///
+/// Colors and underline are not stored here: `style` indexes a per-session style
+/// table that arrives with colors (increment 2), so the cell stays small.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct Cell {
+    pub ch: char,
+    /// Index into the style table. `0` is the default style.
+    pub style: u16,
+    /// Cell flags. None are defined yet.
+    pub flags: u16,
+}
+
+impl Cell {
+    /// An empty cell: a space with the default style.
+    pub const BLANK: Self = Self {
+        ch: ' ',
+        style: 0,
+        flags: 0,
+    };
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self::BLANK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cell_is_8_bytes() {
+        assert_eq!(size_of::<Cell>(), 8);
+    }
+
+    #[test]
+    fn default_cell_is_blank() {
+        assert_eq!(Cell::default().ch, ' ');
+        assert_eq!(Cell::default().style, 0);
+    }
+}

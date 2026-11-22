@@ -9,7 +9,7 @@
 ### H7.1 Atajos por defecto
 Como usuario, quiero atajos por defecto razonables para las acciones existentes.
 - **CA**: copiar, pegar, tamaño de fuente, limpiar pantalla, buscar, recargar configuración y abrir configuración tienen atajo (ver [atajos.md](../atajos.md)).
-- **CA**: los atajos habituales de edición de texto en macOS (`cmd+backspace`, `ctrl+backspace`, `alt+backspace`) vienen por defecto, como `send_text`.
+- **CA**: los atajos habituales de edición de texto en macOS (`cmd+backspace`, `ctrl+backspace`, `alt+backspace`, `cmd+flecha izquierda/derecha` y `alt+flecha izquierda/derecha`) vienen por defecto, como `send_text`.
 - **CA**: un atajo del usuario sobrescribe al de por defecto para la misma combinación.
 - **CA**: en Linux, `cmd` se mapea a `ctrl+shift`.
 

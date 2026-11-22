@@ -10,12 +10,16 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+memmap2 = "0.9"
 pollster = "1"
+png = "0.18"
 rustix = { version = "1", default-features = false, features = ["std", "pty", "process", "termios", "stdio"] }
+swash = "0.2"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
-wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal"] }
+vte = "0.15"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
 winit = "0.30"
 
 [workspace.lints.rust]

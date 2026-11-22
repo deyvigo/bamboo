@@ -41,6 +41,8 @@ Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funci
 | `cmd+backspace` | `send_text:\x15` (borra hasta el inicio de la línea) |
 | `ctrl+backspace` | `send_text:\x17` (borra la palabra anterior) |
 | `alt+backspace` | `send_text:\x1b\x7f` (borra la palabra anterior en zsh) |
+| `cmd+left` / `cmd+right` | `send_text:\x01` / `send_text:\x05` (inicio y fin de la línea) |
+| `alt+left` / `alt+right` | `send_text:\x1bb` / `send_text:\x1bf` (palabra anterior y siguiente) |
 | `cmd+k` | `clear_screen` |
 | `cmd+f` | `search` |
 | `cmd+shift+up` / `cmd+shift+down` | `jump_to_prompt:-1` / `jump_to_prompt:+1` |
