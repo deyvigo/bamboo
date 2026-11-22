@@ -26,6 +26,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | Historia | Carpeta | Estado |
 |---|---|---|
 | H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) | Verificada |
+| H0.2 Ventana nativa | [H0.2-native-window](H0.2-native-window/spec.md) | Spec |
 
 ### Estados
 
