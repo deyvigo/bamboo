@@ -1,0 +1,250 @@
+use std::collections::HashMap;
+
+use utrr_font::{CellMetrics, Font};
+
+/// Side of the atlas texture, in pixels, unless the cells are too large for it.
+const DEFAULT_ATLAS_SIZE: u32 = 512;
+/// The atlas grows until it holds at least this many glyphs.
+const MIN_SLOTS: u32 = 128;
+/// The slot of the blank cell. It is never written, so it stays zero.
+pub(crate) const BLANK_SLOT: u32 = 0;
+
+/// Where glyph slots live inside the atlas texture.
+///
+/// Every slot is one cell in size, so a glyph always fits and slot `n` is at
+/// `(n % per_row, n / per_row)` in cell units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AtlasLayout {
+    pub cell: (u32, u32),
+    pub size: u32,
+    pub per_row: u32,
+    pub per_col: u32,
+}
+
+impl AtlasLayout {
+    pub fn new(metrics: CellMetrics) -> Self {
+        let cell = (metrics.width.max(1), metrics.height.max(1));
+        let mut size = DEFAULT_ATLAS_SIZE;
+        while (size / cell.0) * (size / cell.1) < MIN_SLOTS {
+            size *= 2;
+        }
+        Self {
+            cell,
+            size,
+            per_row: size / cell.0,
+            per_col: size / cell.1,
+        }
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.per_row * self.per_col
+    }
+
+    /// The pixel position of the top-left corner of `slot`.
+    pub fn origin(&self, slot: u32) -> (u32, u32) {
+        (
+            (slot % self.per_row) * self.cell.0,
+            (slot / self.per_row) * self.cell.1,
+        )
+    }
+}
+
+/// Assigns atlas slots to characters.
+#[derive(Debug)]
+pub(crate) struct SlotMap {
+    slots: HashMap<char, u32>,
+    capacity: u32,
+}
+
+impl SlotMap {
+    pub fn new(capacity: u32) -> Self {
+        Self {
+            slots: HashMap::new(),
+            capacity,
+        }
+    }
+
+    pub fn get(&self, ch: char) -> Option<u32> {
+        self.slots.get(&ch).copied()
+    }
+
+    /// Assigns the next free slot to `ch`, or returns `None` when the atlas is full.
+    pub fn insert(&mut self, ch: char) -> Option<u32> {
+        // Slot 0 is the blank cell, so assigned slots start at 1.
+        let next = u32::try_from(self.slots.len()).ok()? + 1;
+        if next >= self.capacity {
+            return None;
+        }
+        self.slots.insert(ch, next);
+        Some(next)
+    }
+
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+}
+
+/// The glyph atlas: a single-channel texture holding one coverage bitmap per slot.
+///
+/// No copy of the bitmaps is kept on the CPU after they are uploaded.
+pub(crate) struct GlyphAtlas {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    layout: AtlasLayout,
+    slots: SlotMap,
+    scratch: Vec<u8>,
+}
+
+impl GlyphAtlas {
+    pub fn new(device: &wgpu::Device, metrics: CellMetrics) -> Self {
+        let layout = AtlasLayout::new(metrics);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph atlas"),
+            size: wgpu::Extent3d {
+                width: layout.size,
+                height: layout.size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        tracing::info!(
+            size = layout.size,
+            slots = layout.capacity(),
+            "glyph atlas created"
+        );
+        Self {
+            texture,
+            view,
+            layout,
+            slots: SlotMap::new(layout.capacity()),
+            scratch: Vec::new(),
+        }
+    }
+
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    pub fn layout(&self) -> AtlasLayout {
+        self.layout
+    }
+
+    /// Forgets every glyph. The texture keeps its pixels, but they are overwritten
+    /// as new glyphs are assigned the slots again.
+    pub fn reset(&mut self) {
+        self.slots.clear();
+    }
+
+    /// The slot holding `ch`, rasterizing and uploading it the first time.
+    ///
+    /// Returns `None` when the atlas is full.
+    pub fn slot_for(&mut self, queue: &wgpu::Queue, font: &mut Font, ch: char) -> Option<u32> {
+        if ch == ' ' || ch == '\0' {
+            return Some(BLANK_SLOT);
+        }
+        if let Some(slot) = self.slots.get(ch) {
+            return Some(slot);
+        }
+        let slot = self.slots.insert(ch)?;
+
+        font.rasterize(ch, &mut self.scratch);
+        let (x, y) = self.layout.origin(slot);
+        let (width, height) = self.layout.cell;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.scratch,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Some(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metrics(width: u32, height: u32) -> CellMetrics {
+        CellMetrics {
+            width,
+            height,
+            baseline: height * 3 / 4,
+        }
+    }
+
+    #[test]
+    fn typical_cells_fit_in_the_default_atlas() {
+        let layout = AtlasLayout::new(metrics(17, 33));
+        assert_eq!(layout.size, 512);
+        assert_eq!((layout.per_row, layout.per_col), (30, 15));
+        assert_eq!(layout.capacity(), 450);
+    }
+
+    #[test]
+    fn huge_cells_make_the_atlas_grow() {
+        let layout = AtlasLayout::new(metrics(120, 240));
+        assert!(layout.size > 512);
+        assert!(layout.capacity() >= MIN_SLOTS);
+    }
+
+    #[test]
+    fn tiny_cells_do_not_divide_by_zero() {
+        let layout = AtlasLayout::new(metrics(0, 0));
+        assert!(layout.capacity() >= MIN_SLOTS);
+    }
+
+    #[test]
+    fn slot_origins_tile_the_atlas_without_overlap() {
+        let layout = AtlasLayout::new(metrics(17, 33));
+        assert_eq!(layout.origin(0), (0, 0));
+        assert_eq!(layout.origin(1), (17, 0));
+        assert_eq!(layout.origin(30), (0, 33));
+        let last = layout.origin(layout.capacity() - 1);
+        assert!(last.0 + 17 <= layout.size && last.1 + 33 <= layout.size);
+    }
+
+    #[test]
+    fn slots_are_unique_and_skip_the_blank_slot() {
+        let mut slots = SlotMap::new(10);
+        let a = slots.insert('a').unwrap();
+        let b = slots.insert('b').unwrap();
+        assert_eq!((a, b), (1, 2));
+        assert_eq!(slots.get('a'), Some(1));
+        assert_eq!(slots.get('c'), None);
+    }
+
+    #[test]
+    fn the_map_reports_when_it_is_full_and_recovers_after_clearing() {
+        let mut slots = SlotMap::new(3);
+        assert!(slots.insert('a').is_some());
+        assert!(slots.insert('b').is_some());
+        assert_eq!(slots.insert('c'), None);
+        slots.clear();
+        assert_eq!(slots.len(), 0);
+        assert_eq!(slots.insert('c'), Some(1));
+    }
+}

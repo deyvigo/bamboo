@@ -13,3 +13,8 @@ pollster.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
+utrr-font = { path = "../utrr-font" }
+utrr-term = { path = "../utrr-term" }
+
+[dev-dependencies]
+png.workspace = true

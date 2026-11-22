@@ -1,4 +1,8 @@
-use crate::Rgb;
+use utrr_font::{CellMetrics, Font};
+use utrr_term::Terminal;
+
+use crate::grid::GridRenderer;
+pub use crate::grid::GridSettings;
 
 /// Errors raised while setting up the GPU.
 #[derive(Debug, thiserror::Error)]
@@ -27,14 +31,20 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     /// Whether `config` has been applied to the surface with a non-zero size.
     configured: bool,
+    grid: GridRenderer,
+    background: wgpu::Color,
 }
 
 impl Renderer {
     /// Creates a renderer for `target` with an initial size in physical pixels.
+    ///
+    /// It draws a terminal of `settings.rows × settings.cols` cells with `font`.
     pub fn new(
         target: impl Into<wgpu::SurfaceTarget<'static>>,
         width: u32,
         height: u32,
+        font: Font,
+        settings: GridSettings,
     ) -> Result<Self, RendererError> {
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(target)?;
@@ -71,17 +81,21 @@ impl Renderer {
             .ok_or(RendererError::UnsupportedSurface)?;
         tracing::info!(?format, ?present_mode, "surface format selected");
 
+        let background = settings.background.to_wgpu();
+        let grid = GridRenderer::new(&device, &queue, format, font, settings, (width, height));
         let mut renderer = Self {
             surface,
             device,
             queue,
+            grid,
+            background,
             config: wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format,
                 color_space: wgpu::SurfaceColorSpace::Auto,
                 width,
                 height,
-                desired_maximum_frame_latency: 2,
+                desired_maximum_frame_latency: 1,
                 present_mode,
                 alpha_mode,
                 view_formats: vec![],
@@ -107,25 +121,54 @@ impl Renderer {
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.configured = true;
+        self.grid.set_surface_size(&self.queue, width, height);
         tracing::info!(width, height, "surface configured");
     }
 
-    /// Clears the surface with `clear` and presents it.
-    pub fn render(&mut self, clear: Rgb) {
+    /// The size of one grid cell in physical pixels.
+    pub fn cell_metrics(&self) -> CellMetrics {
+        self.grid.cell_metrics()
+    }
+
+    /// The window padding in physical pixels.
+    pub fn padding(&self) -> (u32, u32) {
+        self.grid.padding()
+    }
+
+    /// Rebuilds the font and glyph atlas after the display's scale factor changed.
+    pub fn set_scale_factor(&mut self, scale_factor: f64) {
+        self.grid
+            .set_scale_factor(&self.device, &self.queue, scale_factor);
+    }
+
+    /// Uploads what changed in `terminal` since the last call and clears its damage.
+    ///
+    /// Call it while holding the terminal, then [`Self::present`] without holding it.
+    pub fn update(&mut self, terminal: &mut Terminal) {
+        if self.configured {
+            self.grid.prepare(&self.queue, terminal);
+        }
+    }
+
+    /// Draws the last uploaded state and presents the frame.
+    ///
+    /// Returns `false` when the frame could not be presented and should be retried.
+    pub fn present(&mut self) -> bool {
         if !self.configured {
-            return;
+            return true;
         }
         let (frame, suboptimal) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                // The next redraw request uses the fresh configuration.
                 self.surface.configure(&self.device, &self.config);
-                return;
+                return false;
             }
-            wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Validation => return,
+            // Occluded windows get a redraw request when they become visible again.
+            wgpu::CurrentSurfaceTexture::Occluded => return true,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Validation => {
+                return false;
+            }
         };
 
         let view = frame
@@ -135,19 +178,20 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear"),
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("terminal"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear.to_wgpu()),
+                        load: wgpu::LoadOp::Clear(self.background),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
+            self.grid.draw(&mut pass);
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
@@ -155,6 +199,7 @@ impl Renderer {
         if suboptimal {
             self.surface.configure(&self.device, &self.config);
         }
+        true
     }
 }
 
