@@ -23,6 +23,16 @@ historia → spec → diseño → tareas → implementación → verificación
 
 ## Specs
 
-| Historia | Carpeta |
+| Historia | Carpeta | Estado |
+|---|---|---|
+| H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) | En curso |
+
+### Estados
+
+| Estado | Significado |
 |---|---|
-| H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) |
+| Spec | La spec está escrita; aún no hay código. |
+| En curso | Hay implementación, pero alguna fila de verificación no pasa o está pendiente. |
+| Verificada | Todas las filas de verificación de la spec pasan. |
+
+Al cambiar el estado de una historia, actualiza esta tabla, la columna "Estado" de su `spec.md` y su `tareas.md`.
