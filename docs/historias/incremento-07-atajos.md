@@ -35,5 +35,10 @@ Como usuario, quiero listar las acciones y los atajos activos.
 Como usuario, quiero abrir el archivo de configuración con `cmd+,`.
 - **CA**: se abre en `$EDITOR`; si no está definido, con la aplicación asociada al tipo de archivo.
 
+### H7.7 Pantalla completa
+Como usuario, quiero alternar la pantalla completa de la ventana con el atajo habitual del sistema.
+- **CA**: `toggle_fullscreen` con `cmd+ctrl+f` en macOS (pantalla completa nativa) y `f11` en Linux.
+- **CA**: es redefinible como cualquier otro atajo.
+
 ## Control de memoria
 - La tabla de atajos y el trie de secuencias se construyen una vez y se comparten entre sesiones.

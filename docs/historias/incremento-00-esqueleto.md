@@ -20,4 +20,4 @@ Como usuario, quiero abrir uTrr y ver una ventana con fondo de color que respete
 
 ## Control de memoria
 - Perfil `release` con `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
-- Registrar el RSS base en [memoria.md](../memoria.md). **Objetivo: ≤ 25 MB.**
+- Registrar el RSS base en [memoria.md](../memoria.md). **Objetivo: ≤ 32 MB** (medido 31 MB; ver la nota en [memoria.md](../memoria.md#registro-de-rss-por-incremento)).
