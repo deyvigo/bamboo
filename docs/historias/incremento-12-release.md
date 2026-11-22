@@ -26,5 +26,13 @@ Como usuario, quiero instalar uTrr como aplicación.
 Como usuario, quiero logs de diagnóstico.
 - **CA**: `UTRR_LOG=debug` activa los logs con `tracing`.
 
+### H12.5 Comportamiento de ventana en macOS
+Como usuario de macOS, quiero que cerrar la ventana se comporte como en el resto de aplicaciones del sistema.
+- **CA**: la X roja cierra la ventana y uTrr sigue ejecutándose, con su icono en el Dock; `cmd+q` termina el proceso.
+- **CA**: hacer clic en el icono del Dock sin ventanas abiertas crea una ventana nueva.
+- **CA**: sin ventanas, se liberan la superficie y los recursos de GPU para mantener la memoria baja.
+- **CA**: opción `quit-after-last-window-closed` (por defecto `false` en macOS) para quien prefiera terminar al cerrar la última ventana.
+- **Nota**: hasta entonces, cerrar la ventana termina el proceso (decisión tomada en [H0.2](../specs/H0.2-native-window/diseno.md)).
+
 ## Control de memoria
 - Medición final con 1, 10 y 50 pestañas y tras cerrarlas todas; registrar en [memoria.md](../memoria.md).

@@ -41,6 +41,7 @@ Los conflictos (dos acciones para el mismo atajo) se reportan como aviso y preva
 | `cmd+shift+up` / `cmd+shift+down` | `jump_to_prompt:-1` / `jump_to_prompt:+1` |
 | `cmd+,` | `open_config` |
 | `cmd+shift+,` | `reload_config` |
+| `cmd+ctrl+f` | `toggle_fullscreen` |
 | `cmd+q` | `quit` |
 
 En Linux, `cmd` se sustituye por `ctrl+shift`.
@@ -55,6 +56,7 @@ En Linux, `cmd` se sustituye por `ctrl+shift`.
 | Edición | `copy`, `paste`, `select_all`, `clear_screen` |
 | Navegación | `scroll_up`, `scroll_down`, `scroll_to_top`, `scroll_to_bottom`, `jump_to_prompt:±1`, `search` |
 | Fuente | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
+| Ventana | `toggle_fullscreen` |
 | Aplicación | `open_config`, `reload_config`, `quit` |
 | Texto | `send_text:<texto>` |
 | Control | `unbind` |

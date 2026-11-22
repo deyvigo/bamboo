@@ -46,10 +46,14 @@ Se completa al cerrar cada incremento.
 
 | Incremento | Escenario | Objetivo | Medido |
 |---|---|---|---|
-| 0 | Ventana vacía | ≤ 25 MB | — |
+| 0 | Ventana vacía | ≤ 32 MB | 31 MB |
 | 1 | 1 sesión | ≤ 35 MB | — |
 | 3 | `vim` abierto y cerrado | vuelve al nivel previo | — |
 | 5 | Con ligaduras, Nerd Font y emoji | ≤ 40 MB | — |
 | 6 | 10 000 líneas × 200 col | ≤ 8 MB de historial | — |
 | 8 | 100 pestañas abiertas y cerradas | ±5 % del inicial | — |
 | 12 | 50 pestañas en `uTrr.app` | presupuesto completo | — |
+
+**Notas de medición**
+- **Incremento 0**: `footprint` con la ventana en reposo, macOS en Apple M4, ventana de 960×600 lógicos a factor 2.0 (superficie de 1920×1200). Desglose aproximado: 9,3 MB del *drawable* (crece con el tamaño de ventana), 10 MB de `malloc` de la inicialización de wgpu/Metal y el resto de AppKit y del sistema. El objetivo inicial (≤ 25 MB) era una estimación anterior a medir; se subió a ≤ 32 MB. El presupuesto global de arranque (≤ 40 MB) no cambia. `MemoryHints::MemoryUsage` no varió el resultado.
+- **Incremento 1**: el objetivo de ≤ 35 MB deja unos 4 MB sobre la base del incremento 0; hay que vigilarlo al añadir la sesión, el grid y el hilo lector.

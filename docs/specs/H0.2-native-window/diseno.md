@@ -27,6 +27,12 @@ Centralizadas en `[workspace.dependencies]`:
 - **Logs a stderr** con `tracing-subscriber` (`fmt`, sin `env-filter` para no arrastrar `regex`).
 - **Salida con código 0**: `event_loop.exit()` en `CloseRequested`; `main` devuelve `Ok(())`. Con `panic = "abort"` cualquier error inesperado es visible, no se silencia.
 
+## Comportamiento al cerrar la ventana
+Por ahora, cerrar la ventana (X roja) termina el proceso con código 0, tal como pide la historia. **No** es la convención de macOS, donde la X cierra la ventana y la aplicación sigue en el Dock hasta `cmd+q`. Se decidió dejarlo así en este incremento por simplicidad (sin proceso residente ni gestión de reapertura desde el Dock) y se registra la deuda en [H12.5](../../historias/incremento-12-release.md#h125-comportamiento-de-ventana-en-macos).
+
+## Pantalla completa
+`cmd+ctrl+f` no está en el alcance de H0.2. En macOS ese atajo lo suele aportar el menú «Ver», que winit no crea. Se añade como acción `toggle_fullscreen` en [H7.7](../../historias/incremento-07-atajos.md#h77-pantalla-completa).
+
 ## Alternativas descartadas
 - `winit` 0.31 beta: API aún inestable.
 - `tokio` / `async-std` para `request_adapter`: añade memoria y complejidad; `pollster` basta.
