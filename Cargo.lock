@@ -1704,6 +1704,8 @@ dependencies = [
  "anyhow",
  "tracing",
  "tracing-subscriber",
+ "utrr-input",
+ "utrr-pty",
  "utrr-render",
  "winit",
 ]
@@ -1727,6 +1729,10 @@ version = "0.0.1"
 [[package]]
 name = "utrr-pty"
 version = "0.0.1"
+dependencies = [
+ "rustix 1.1.6",
+ "tracing",
+]
 
 [[package]]
 name = "utrr-render"
