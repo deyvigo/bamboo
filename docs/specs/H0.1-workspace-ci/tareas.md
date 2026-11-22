@@ -6,4 +6,4 @@
 - [x] `utrr-app` con binario `utrr` (R2, R3)
 - [x] `.github/workflows/ci.yml` (R5)
 - [x] Verificación local de fmt, clippy, build, test y release (todos)
-- [ ] Primer push a GitHub y comprobar CI en verde (R5)
+- [x] Primer push a GitHub y CI en verde (R5)

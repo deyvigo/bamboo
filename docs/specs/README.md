@@ -25,7 +25,7 @@ historia → spec → diseño → tareas → implementación → verificación
 
 | Historia | Carpeta | Estado |
 |---|---|---|
-| H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) | En curso |
+| H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) | Verificada |
 
 ### Estados
 

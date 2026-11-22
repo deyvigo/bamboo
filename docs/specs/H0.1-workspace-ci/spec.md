@@ -19,6 +19,6 @@ Ventana, winit y wgpu (H0.2). Medición de RSS (requiere ventana, H0.2).
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
 | `cargo build` y `cargo test` pasan en macOS | R1–R3 | `cargo build --workspace && cargo test --workspace` | Pasa (local) |
-| La CI ejecuta fmt, clippy y test y está en verde | R5 | Mismos 3 comandos en local; el verde real se comprueba en GitHub tras el primer push | Local pasa; pendiente en GitHub |
+| La CI ejecuta fmt, clippy y test y está en verde | R5 | Mismos 3 comandos en local; el verde real se comprueba en GitHub tras el primer push | Pasa (GitHub Actions, `CI / check`) |
 | Existen los 10 crates | R2 | `cargo metadata --no-deps --format-version 1` lista los 10 paquetes | Pasa |
 | Perfil release de control de memoria | R4 | `cargo build --release` compila | Pasa |
