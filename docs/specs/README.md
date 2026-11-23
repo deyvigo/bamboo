@@ -42,6 +42,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H3.4 Teclas de aplicación y ratón | [H3.4-app-keys-mouse](H3.4-app-keys-mouse/spec.md) | Verificada |
 | H4.1 Archivo de configuración | [H4.1-config-file](H4.1-config-file/spec.md) | Verificada |
 | H4.2 Recarga en caliente | [H4.2-config-reload](H4.2-config-reload/spec.md) | Verificada |
+| H4.3 Errores claros | [H4.3-config-errors](H4.3-config-errors/spec.md) | Verificada |
 
 ### Estados
 

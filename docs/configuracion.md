@@ -23,7 +23,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 - Las claves repetibles (`keybind`, `font-family`, `palette`) se acumulan en orden.
 - `clave =` (vacío) restablece el valor por defecto.
 - `include = ruta.conf` carga otro archivo (útil para temas).
-- Los errores **no abortan** el arranque: la línea inválida se registra con su número (el aviso en la interfaz llega en H4.3) y el resto del archivo se aplica.
+- Los errores **no abortan** el arranque: la línea inválida se avisa con su número (ver [Errores](#errores)) y el resto del archivo se aplica.
 - Las claves de esta página que uTrr aún no aplica se ignoran sin aviso.
 - **Recarga en caliente** al guardar el archivo y, desde fuera, con `SIGUSR2`. La acción `reload_config` y su atajo llegan con el incremento 7.
 
@@ -117,7 +117,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Comando | Función |
 |---|---|
 | `utrr +show-config [--default]` | Imprime la configuración efectiva, o una plantilla comentada con los defaults |
-| `utrr +validate-config` | Valida el archivo e informa de errores con número de línea |
+| `utrr +validate-config [RUTA]` | Valida el archivo en uso, o `RUTA`, e informa de cada error como `RUTA:LÍNEA: mensaje`. Código 0 sin errores, 1 con errores y 2 si se usa mal |
 | `utrr +list-fonts` | Lista las familias disponibles |
 | `utrr +list-actions` | Lista las acciones asignables a atajos |
 | `utrr +list-keybinds` | Lista los atajos activos |
@@ -138,3 +138,21 @@ Con uTrr abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 6
 - **Qué ubicaciones se vigilan:** el directorio de cada una de las tres del [orden de búsqueda](#ubicación) que exista al arrancar, y solo cuentan los archivos con esos nombres. Funciona con editores que guardan de forma atómica y crear el archivo con uTrr abierto cuenta.
 - **Limitación:** si un directorio no existía al arrancar (por ejemplo `~/.config/utrr/`), no se vigila hasta reiniciar. Mientras tanto se puede recargar con `SIGUSR2`.
 - **Recarga a mano:** `kill -USR2 $(pgrep -x utrr)` recarga al momento, sin esperar los 50 ms. Sirve cuando la vigilancia no llega.
+
+## Errores
+
+Una línea con un error se salta y el resto del archivo se aplica, al arrancar y al recargar. El error se avisa de tres maneras:
+
+- **En el título de la ventana**: `uTrr: configuration error, line 3: …` con un error, o `uTrr: 3 configuration errors (run utrr +validate-config)` con varios. Se quita solo cuando se corrigen, sin reiniciar. Una recarga que no encuentra el archivo no cambia el título.
+- **En el registro**, con `RUTA:LÍNEA`.
+- **Con `utrr +validate-config`**, que no abre ventana: cada error sale por la salida de errores como `RUTA:LÍNEA: mensaje` y el veredicto (`RUTA: valid` o `RUTA: 2 errors`) por la salida estándar. Sirve en scripts: el código de salida es 0 sin errores y 1 con ellos.
+
+Cada mensaje dice qué clave falla y qué acepta, con el mismo texto de la plantilla (`utrr +show-config --default`):
+
+```
+/home/yo/.config/utrr/utrr.conf:3: `font-size` expects a number from 4 to 128, found `big`
+/home/yo/.config/utrr/utrr.conf:7: `cursor-style` expects block, bar or underline, found `line`
+```
+
+Una clave que se parece a una real propone la correcta (``unknown key `font-sze`; did you mean `font-size`?``) y una línea con `:` en lugar de `=` lo dice. Las claves de esta página que uTrr aún no aplica (como `theme`) no avisan, tampoco en `+validate-config`.
+

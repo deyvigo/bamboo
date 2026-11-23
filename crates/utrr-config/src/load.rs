@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::keys::{PENDING, find};
+use crate::keys::{PENDING, find, suggest};
 use crate::{Config, Warning};
 
 /// Cuts a comment off a line: a `#` that starts the line, or one that follows a space
@@ -37,25 +37,34 @@ pub fn parse(text: &str) -> (Config, Vec<Warning>) {
         let number = index + 1;
         let mut warn = |message: String| {
             warnings.push(Warning {
+                file: None,
                 line: Some(number),
                 message,
             });
         };
         let Some((name, value)) = line.split_once('=') else {
-            warn(format!("expected `key = value`, found `{line}`"));
+            let hint = if line.contains(':') {
+                ": use `=` between the key and the value"
+            } else {
+                ""
+            };
+            warn(format!("expected `key = value`, found `{line}`{hint}"));
             continue;
         };
         let (name, value) = (name.trim(), value.trim());
         let Some(key) = find(name) else {
             if !PENDING.contains(&name) {
-                warn(format!("unknown key `{name}`"));
+                warn(match suggest(name) {
+                    Some(close) => format!("unknown key `{name}`; did you mean `{close}`?"),
+                    None => format!("unknown key `{name}`"),
+                });
             }
             continue;
         };
         if value.is_empty() {
             (key.reset)(&mut config);
-        } else if let Err(message) = (key.apply)(&mut config, value) {
-            warn(message);
+        } else if (key.apply)(&mut config, value).is_err() {
+            warn(format!("`{name}` expects {}, found `{value}`", key.values));
         }
     }
     (config, warnings)
@@ -88,45 +97,67 @@ pub fn candidate_paths() -> Vec<PathBuf> {
     candidate_paths_with(&|name| std::env::var(name).ok())
 }
 
+/// What reading the configuration found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loaded {
+    /// The file that was read, if one was.
+    pub path: Option<PathBuf>,
+    /// The configuration, or `None` when no file was read: none exists, or the one that
+    /// does cannot be read. A caller that already has a configuration keeps it then.
+    pub config: Option<Config>,
+    pub warnings: Vec<Warning>,
+}
+
 /// Finds and reads the configuration, looking at `$UTRR_CONFIG`,
 /// `$XDG_CONFIG_HOME/utrr/utrr.conf` and `~/.config/utrr/utrr.conf`, and using the first
 /// file that exists. `env` and `read` stand for the environment and the file system.
-///
-/// The configuration is `None` when no file was read: none exists, or the one that does
-/// cannot be read. A caller that already has a configuration keeps it then.
 pub fn read_config_with(
     env: &dyn Fn(&str) -> Option<String>,
     read: &dyn Fn(&Path) -> io::Result<String>,
-) -> (Option<Config>, Vec<Warning>) {
+) -> Loaded {
     let mut warnings = Vec::new();
     for (path, explicit) in candidates(env) {
         match read(&path) {
             Ok(text) => {
-                let (config, mut found) = parse(&text);
-                warnings.append(&mut found);
-                return (Some(config), warnings);
+                let (config, found) = parse(&text);
+                warnings.extend(found.into_iter().map(|warning| Warning {
+                    file: Some(path.clone()),
+                    ..warning
+                }));
+                return Loaded {
+                    path: Some(path),
+                    config: Some(config),
+                    warnings,
+                };
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if explicit {
                     warnings.push(Warning {
+                        file: Some(path),
                         line: None,
-                        message: format!(
-                            "$UTRR_CONFIG points to {}, which does not exist",
-                            path.display()
-                        ),
+                        message: "$UTRR_CONFIG points to a file that does not exist".to_string(),
                     });
                 }
             }
             Err(error) => {
                 warnings.push(Warning {
+                    file: Some(path.clone()),
                     line: None,
-                    message: format!("cannot read {}: {error}", path.display()),
+                    message: format!("cannot read the file: {error}"),
                 });
-                return (None, warnings);
+                return Loaded {
+                    path: Some(path),
+                    config: None,
+                    warnings,
+                };
             }
         }
     }
-    (None, warnings)
+    Loaded {
+        path: None,
+        config: None,
+        warnings,
+    }
 }
 
 /// Like [`read_config_with`], with the default configuration when no file was read.
@@ -134,12 +165,12 @@ pub fn load_with(
     env: &dyn Fn(&str) -> Option<String>,
     read: &dyn Fn(&Path) -> io::Result<String>,
 ) -> (Config, Vec<Warning>) {
-    let (config, warnings) = read_config_with(env, read);
-    (config.unwrap_or_default(), warnings)
+    let loaded = read_config_with(env, read);
+    (loaded.config.unwrap_or_default(), loaded.warnings)
 }
 
 /// [`read_config_with`] on the real environment and file system.
-pub fn read_config() -> (Option<Config>, Vec<Warning>) {
+pub fn read_config() -> Loaded {
     read_config_with(&|name| std::env::var(name).ok(), &|path| {
         std::fs::read_to_string(path)
     })
@@ -147,8 +178,8 @@ pub fn read_config() -> (Option<Config>, Vec<Warning>) {
 
 /// [`load_with`] on the real environment and file system.
 pub fn load() -> (Config, Vec<Warning>) {
-    let (config, warnings) = read_config();
-    (config.unwrap_or_default(), warnings)
+    let loaded = read_config();
+    (loaded.config.unwrap_or_default(), loaded.warnings)
 }
 
 #[cfg(test)]
@@ -413,7 +444,8 @@ mod tests {
         assert_eq!(config.font_size, 11.0);
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].line, None);
-        assert!(warnings[0].message.contains("/custom/my.conf"));
+        assert_eq!(warnings[0].file, Some(PathBuf::from("/custom/my.conf")));
+        assert!(warnings[0].to_string().starts_with("/custom/my.conf: "));
     }
 
     #[test]
@@ -442,7 +474,8 @@ mod tests {
             "it does not fall back to another file"
         );
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].message.contains("cannot read /custom/my.conf"));
+        assert_eq!(warnings[0].file, Some(PathBuf::from("/custom/my.conf")));
+        assert!(warnings[0].message.starts_with("cannot read the file"));
     }
 
     #[test]
@@ -526,17 +559,23 @@ mod tests {
 
     #[test]
     fn reading_gives_the_file_that_exists() {
-        let (config, warnings) = read_config_with(&env(ENV), &files(ALL));
+        let Loaded {
+            config, warnings, ..
+        } = read_config_with(&env(ENV), &files(ALL));
         assert_eq!(config.map(|config| config.font_size), Some(10.0));
         assert!(warnings.is_empty());
     }
 
     #[test]
     fn reading_gives_nothing_when_no_file_exists_so_the_caller_keeps_its_configuration() {
-        let (config, warnings) = read_config_with(&env(&ENV[1..]), &files(&[]));
+        let Loaded {
+            config, warnings, ..
+        } = read_config_with(&env(&ENV[1..]), &files(&[]));
         assert_eq!(config, None);
         assert!(warnings.is_empty());
-        let (config, warnings) = read_config_with(&env(ENV), &files(&[]));
+        let Loaded {
+            config, warnings, ..
+        } = read_config_with(&env(ENV), &files(&[]));
         assert_eq!(config, None);
         assert_eq!(warnings.len(), 1, "the missing $UTRR_CONFIG is reported");
     }
@@ -546,23 +585,27 @@ mod tests {
         let read = |_: &Path| -> io::Result<String> {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
         };
-        let (config, warnings) = read_config_with(&env(ENV), &read);
+        let Loaded {
+            config, warnings, ..
+        } = read_config_with(&env(ENV), &read);
         assert_eq!(config, None);
         assert_eq!(warnings.len(), 1);
     }
 
     #[test]
     fn a_file_that_appears_with_more_priority_takes_over() {
-        let (config, _) = read_config_with(&env(ENV), &files(&ALL[1..]));
+        let Loaded { config, .. } = read_config_with(&env(ENV), &files(&ALL[1..]));
         assert_eq!(config.map(|config| config.font_size), Some(11.0));
-        let (config, _) = read_config_with(&env(ENV), &files(ALL));
+        let Loaded { config, .. } = read_config_with(&env(ENV), &files(ALL));
         assert_eq!(config.map(|config| config.font_size), Some(10.0));
     }
 
     #[test]
     fn reading_keeps_the_warnings_of_the_lines() {
         let read = |_: &Path| -> io::Result<String> { Ok("font-size = 9\nbogus\n".to_string()) };
-        let (config, warnings) = read_config_with(&env(&ENV[2..]), &read);
+        let Loaded {
+            config, warnings, ..
+        } = read_config_with(&env(&ENV[2..]), &read);
         assert_eq!(config.map(|config| config.font_size), Some(9.0));
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].line, Some(2));
@@ -577,5 +620,149 @@ mod tests {
                 .count(),
             crate::keys::KEYS.len()
         );
+    }
+
+    // --- clear errors (H4.3: R1, R2, R3, R5) ---
+
+    fn only_warning(text: &str) -> String {
+        let (_, warnings) = parse(text);
+        assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+        warnings[0].message.clone()
+    }
+
+    #[test]
+    fn a_wrong_value_names_the_key_the_value_and_what_the_key_accepts() {
+        for (text, key, found) in [
+            ("font-size = big", "font-size", "big"),
+            ("font-size = 3", "font-size", "3"),
+            ("background = red", "background", "red"),
+            ("foreground = #12345", "foreground", "#12345"),
+            ("cursor-color = 123456", "cursor-color", "123456"),
+            ("palette = 256=#000000", "palette", "256=#000000"),
+            ("palette = 1", "palette", "1"),
+            ("palette = 1=blue", "palette", "1=blue"),
+            ("window-padding-x = 257", "window-padding-x", "257"),
+            ("window-padding-y = -1", "window-padding-y", "-1"),
+            ("cursor-style = line", "cursor-style", "line"),
+            ("cursor-blink = yes", "cursor-blink", "yes"),
+        ] {
+            let accepts = crate::keys::find(key).unwrap().values;
+            assert_eq!(
+                only_warning(text),
+                format!("`{key}` expects {accepts}, found `{found}`"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_messages_read_like_the_examples_of_the_spec() {
+        assert_eq!(
+            only_warning("font-size = big"),
+            "`font-size` expects a number from 4 to 128, found `big`"
+        );
+        assert_eq!(
+            only_warning("cursor-style = line"),
+            "`cursor-style` expects block, bar or underline, found `line`"
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_close_to_a_real_one_proposes_it() {
+        for (typed, key) in [
+            ("font-sze", "font-size"),
+            ("backgroud", "background"),
+            ("cursor-colour", "cursor-color"),
+            ("palete", "palette"),
+            ("foregound", "foreground"),
+            ("cursor-blnk", "cursor-blink"),
+            ("window-pading-x", "window-padding-x"),
+        ] {
+            assert_eq!(
+                only_warning(&format!("{typed} = 1")),
+                format!("unknown key `{typed}`; did you mean `{key}`?")
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_far_from_all_proposes_nothing() {
+        for typed in ["xyz", "fontsize-big-thing", "q", "wallpaper"] {
+            assert_eq!(
+                only_warning(&format!("{typed} = 1")),
+                format!("unknown key `{typed}`")
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_documented_but_not_applied_is_neither_reported_nor_proposed() {
+        let (_, warnings) = parse("theme = dark\nscrollback-lines = 10\n");
+        assert!(warnings.is_empty());
+        // A typo of one of them is not proposed either: only the applied keys are.
+        assert_eq!(only_warning("shel = zsh"), "unknown key `shel`".to_string());
+    }
+
+    #[test]
+    fn the_distance_of_edition_counts_insertions_removals_and_changes() {
+        use crate::keys::distance;
+        assert_eq!(distance("font-size", "font-size"), 0);
+        assert_eq!(distance("font-sze", "font-size"), 1);
+        assert_eq!(distance("font-sizee", "font-size"), 1);
+        assert_eq!(distance("font-siza", "font-size"), 1);
+        assert_eq!(distance("", "abc"), 3);
+        assert_eq!(distance("abc", ""), 3);
+        assert_eq!(distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn a_line_with_a_colon_instead_of_an_equals_sign_says_so() {
+        assert_eq!(
+            only_warning("font-size: 14"),
+            "expected `key = value`, found `font-size: 14`: use `=` between the key and the value"
+        );
+        assert_eq!(
+            only_warning("font-size"),
+            "expected `key = value`, found `font-size`"
+        );
+    }
+
+    #[test]
+    fn every_error_carries_its_line_and_the_rest_is_still_applied() {
+        let (config, warnings) = parse("font-sze = 12\nbackground = #000001\nfont-size = big\n");
+        assert_eq!(config.background, Color::from_hex(1));
+        let lines: Vec<_> = warnings.iter().map(|warning| warning.line).collect();
+        assert_eq!(lines, [Some(1), Some(3)]);
+    }
+
+    #[test]
+    fn the_file_is_named_in_the_warnings_of_its_lines() {
+        let loaded = read_config_with(&env(ENV), &|_| Ok("font-sze = 1\n".to_string()));
+        assert_eq!(loaded.path, Some(PathBuf::from("/custom/my.conf")));
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(
+            loaded.warnings[0].to_string(),
+            "/custom/my.conf:1: unknown key `font-sze`; did you mean `font-size`?"
+        );
+    }
+
+    #[test]
+    fn the_loaded_path_is_the_file_that_was_read_or_nothing() {
+        assert_eq!(
+            read_config_with(&env(ENV), &files(&ALL[1..])).path,
+            Some(PathBuf::from("/xdg/utrr/utrr.conf"))
+        );
+        assert_eq!(read_config_with(&env(ENV), &files(&[])).path, None);
+        let unreadable =
+            |_: &Path| -> io::Result<String> { Err(io::Error::from(io::ErrorKind::InvalidData)) };
+        let loaded = read_config_with(&env(ENV), &unreadable);
+        assert_eq!(loaded.path, Some(PathBuf::from("/custom/my.conf")));
+        assert_eq!(loaded.config, None);
+    }
+
+    #[test]
+    fn a_warning_without_a_file_prints_as_before() {
+        let (_, warnings) = parse("bogus\n");
+        assert!(warnings[0].to_string().starts_with("line 1: "));
     }
 }
