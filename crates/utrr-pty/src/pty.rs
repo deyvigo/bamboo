@@ -10,7 +10,7 @@ use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
 
-use crate::SpawnOptions;
+use crate::{Size, SpawnOptions};
 
 /// Size of the single buffer the reader thread reuses for every read.
 const READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -111,6 +111,22 @@ impl Pty {
     /// The process id of the child.
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Tells the terminal its new size in cells. The kernel then sends `SIGWINCH` to
+    /// the foreground process group, so the shell learns about it.
+    pub fn resize(&self, size: Size) -> io::Result<()> {
+        // The slave is open now (the shell holds it), so the master accepts the ioctl.
+        tcsetwinsize(
+            &self.master,
+            Winsize {
+                ws_row: size.rows,
+                ws_col: size.cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )?;
+        Ok(())
     }
 
     /// Writes all of `bytes` to the terminal.

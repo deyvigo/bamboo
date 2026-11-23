@@ -7,5 +7,5 @@ mod layout;
 mod renderer;
 
 pub use color::Rgb;
-pub use layout::{grid_pixel_size, scaled_padding};
+pub use layout::{grid_dimensions, grid_pixel_size, min_window_size, scaled_padding};
 pub use renderer::{GridSettings, Renderer, RendererError, surface_extent};

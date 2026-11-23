@@ -122,7 +122,14 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
         self.configured = true;
         self.grid.set_surface_size(&self.queue, width, height);
-        tracing::info!(width, height, "surface configured");
+        tracing::debug!(width, height, "surface configured");
+    }
+
+    /// Changes the number of rows and columns drawn.
+    ///
+    /// Resize the terminal to the same size before the next [`Self::update`].
+    pub fn resize_grid(&mut self, rows: usize, cols: usize) {
+        self.grid.resize_grid(&self.device, rows, cols);
     }
 
     /// The size of one grid cell in physical pixels.

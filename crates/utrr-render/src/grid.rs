@@ -254,6 +254,25 @@ impl GridRenderer {
         self.write_uniforms(queue);
     }
 
+    /// Changes the grid size, recreating the instance buffer. The terminal must be
+    /// resized to the same size before the next [`Self::prepare`].
+    pub fn resize_grid(&mut self, device: &wgpu::Device, rows: usize, cols: usize) {
+        if (rows, cols) == (self.settings.rows, self.settings.cols) {
+            return;
+        }
+        self.settings.rows = rows;
+        self.settings.cols = cols;
+        self.instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cell instances"),
+            size: (rows * cols * INSTANCE_SIZE) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.row_bytes = vec![0; cols * INSTANCE_SIZE];
+        self.dirty_rows = Vec::with_capacity(rows);
+        self.force_all = true;
+    }
+
     /// Rebuilds the font, atlas and padding for a new display scale factor.
     pub fn set_scale_factor(
         &mut self,
@@ -510,6 +529,15 @@ mod gpu_tests {
             })
         }
 
+        /// Resizes the terminal and the grid and fits the target to the new grid.
+        fn resize_grid(&mut self, rows: usize, cols: usize) {
+            self.terminal.resize(rows, cols);
+            self.grid.resize_grid(&self.device, rows, cols);
+            self.size = grid_pixel_size(self.metrics, rows, cols, self.padding);
+            self.grid
+                .set_surface_size(&self.queue, self.size.0, self.size.1);
+        }
+
         fn feed(&mut self, text: &str) {
             self.processor.advance(&mut self.terminal, text.as_bytes());
         }
@@ -729,6 +757,53 @@ mod gpu_tests {
         fresh.feed("cd\r\nef\x1b[1;2H\x08x");
         let full = fresh.frame();
         assert_eq!(updated.pixels, full.pixels);
+    }
+
+    #[test]
+    fn growing_the_grid_matches_a_fresh_grid_of_that_size() {
+        let mut resized = harness!(4, 12);
+        resized.feed("ab\r\ncd");
+        let _ = resized.frame();
+        resized.resize_grid(6, 20);
+        let after = resized.frame();
+
+        let mut fresh = harness!(6, 20);
+        fresh.feed("ab\r\ncd");
+        let reference = fresh.frame();
+        assert_eq!(after.width, reference.width);
+        assert_eq!(after.pixels, reference.pixels);
+    }
+
+    #[test]
+    fn shrinking_the_grid_matches_a_fresh_grid_of_that_size() {
+        let mut resized = harness!(6, 20);
+        resized.feed("one\r\ntwo\r\nthree");
+        let _ = resized.frame();
+        resized.resize_grid(3, 8);
+        let after = resized.frame();
+        snapshot("shrunk", &after);
+
+        let mut fresh = harness!(3, 8);
+        fresh.feed("one\r\ntwo\r\nthree");
+        let reference = fresh.frame();
+        assert_eq!(after.pixels, reference.pixels);
+    }
+
+    #[test]
+    fn drawing_keeps_working_after_a_resize() {
+        let mut harness = harness!(4, 12);
+        harness.feed("x");
+        let _ = harness.frame();
+        harness.resize_grid(2, 5);
+        let _ = harness.frame();
+        harness.feed("\r\nHi");
+        let frame = harness.frame();
+        assert!(!all_equal(&frame.cell(1, 0), BACKGROUND), "H is drawn");
+        assert!(
+            all_equal(&frame.cell(1, 2), CURSOR),
+            "cursor after the text"
+        );
+        assert!(all_equal(&frame.cell(0, 4), BACKGROUND));
     }
 
     #[test]

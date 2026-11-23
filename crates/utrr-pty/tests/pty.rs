@@ -135,6 +135,54 @@ fn initial_size_is_visible_to_the_shell() {
 }
 
 #[test]
+fn resize_is_visible_to_the_shell() {
+    let mut session = Session::start(&options("/bin/sh", &[]));
+    session.send(b"stty size\n");
+    assert!(session.wait_for("24 80", 1), "output: {}", session.text());
+    session
+        .pty
+        .resize(Size {
+            rows: 31,
+            cols: 101,
+        })
+        .expect("resize");
+    session.send(b"stty size\n");
+    assert!(session.wait_for("31 101", 1), "output: {}", session.text());
+}
+
+#[test]
+fn tput_reports_the_new_size() {
+    let mut session = Session::start(&options("/bin/sh", &[]));
+    session
+        .pty
+        .resize(Size { rows: 17, cols: 93 })
+        .expect("resize");
+    session.send(b"echo SIZE_$(tput cols)x$(tput lines)\n");
+    assert!(
+        session.wait_for("SIZE_93x17", 1),
+        "output: {}",
+        session.text()
+    );
+}
+
+#[test]
+fn the_shell_receives_sigwinch_on_resize() {
+    // The program is passed as an argument, so the terminal never echoes the marker.
+    let script = "trap 'echo GOT_WINCH' WINCH; echo READY; while :; do sleep 0.05; done";
+    let mut session = Session::start(&options("/bin/sh", &["-c", script]));
+    assert!(session.wait_for("READY", 1), "output: {}", session.text());
+    session
+        .pty
+        .resize(Size { rows: 30, cols: 90 })
+        .expect("resize");
+    assert!(
+        session.wait_for("GOT_WINCH", 1),
+        "output: {}",
+        session.text()
+    );
+}
+
+#[test]
 fn typed_text_and_enter_run_a_command() {
     let mut session = Session::start(&options("/bin/sh", &[]));
     session.send(b"echo $((20+22))\r");

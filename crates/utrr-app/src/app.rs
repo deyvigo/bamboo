@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use utrr_font::Font;
 use utrr_input::{Key, Modifiers};
 use utrr_pty::{Pty, Size, SpawnOptions};
-use utrr_render::{GridSettings, Renderer, Rgb, grid_pixel_size, scaled_padding};
+use utrr_render::{
+    GridSettings, Renderer, Rgb, grid_dimensions, grid_pixel_size, min_window_size, scaled_padding,
+};
 use utrr_term::{Processor, Terminal};
 use winit::{
     application::ApplicationHandler,
@@ -15,9 +17,12 @@ use winit::{
     window::{Window, WindowId},
 };
 
-/// Grid size. It becomes dynamic with the window size in H1.3.
-const ROWS: usize = 24;
-const COLS: usize = 80;
+/// Grid size of the window when it opens. Afterwards the grid follows the window size.
+const INITIAL_ROWS: usize = 24;
+const INITIAL_COLS: usize = 80;
+/// The window cannot be made smaller than this many rows and columns.
+const MIN_ROWS: usize = 10;
+const MIN_COLS: usize = 40;
 
 /// Default colors and font. They will come from the config in increment 4.
 const BACKGROUND: Rgb = Rgb::from_hex(0x1a1b26);
@@ -27,7 +32,8 @@ const FONT_SIZE_PT: f32 = 14.0;
 /// Horizontal and vertical window padding, in points.
 const PADDING_PT: (f32, f32) = (8.0, 6.0);
 
-/// Window size in logical pixels before the font is known; the grid resizes it right away.
+/// Window size in logical pixels before the font is known; it is fitted to the initial
+/// grid right away.
 const PROVISIONAL_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
 
 /// Events sent to the event loop from other threads.
@@ -53,6 +59,8 @@ struct Gui {
     /// Set while an `Output` event is queued, so output bursts wake the loop once.
     output_pending: Arc<AtomicBool>,
     pty: Pty,
+    /// The `(rows, cols)` the terminal, the renderer and the PTY currently have.
+    grid: (usize, usize),
     modifiers: ModifiersState,
 }
 
@@ -66,11 +74,18 @@ impl Gui {
 
         // Size the window to fit the grid exactly, now that the cell size is known.
         let font = Font::load(FONT_SIZE_PT, scale_factor)?;
-        let size = grid_size(&font, scale_factor);
+        let size = initial_window_size(&font, scale_factor);
         let size = window.request_inner_size(size).unwrap_or(size);
+        let (rows, cols) = grid_dimensions(
+            (size.width, size.height),
+            font.cell_metrics(),
+            scaled_padding(PADDING_PT, scale_factor),
+        );
         tracing::info!(
             width = size.width,
             height = size.height,
+            rows,
+            cols,
             scale_factor,
             "window created"
         );
@@ -81,8 +96,8 @@ impl Gui {
             size.height,
             font,
             GridSettings {
-                rows: ROWS,
-                cols: COLS,
+                rows,
+                cols,
                 font_size_pt: FONT_SIZE_PT,
                 scale_factor,
                 padding_pt: PADDING_PT,
@@ -92,21 +107,36 @@ impl Gui {
             },
         )?;
 
-        let terminal: SharedTerminal = Arc::new(Mutex::new(Terminal::new(ROWS, COLS)));
+        let terminal: SharedTerminal = Arc::new(Mutex::new(Terminal::new(rows, cols)));
         let output_pending = Arc::new(AtomicBool::new(false));
-        let pty = spawn_shell(&terminal, &output_pending, proxy)?;
+        let pty = spawn_shell(&terminal, &output_pending, proxy, (rows, cols))?;
 
         // Lets the system deliver composed text (dead keys, CJK) as `Ime::Commit`.
         window.set_ime_allowed(true);
 
-        Ok(Self {
+        let gui = Self {
             window,
             renderer,
             terminal,
             output_pending,
             pty,
+            grid: (rows, cols),
             modifiers: ModifiersState::empty(),
-        })
+        };
+        gui.update_min_window_size();
+        Ok(gui)
+    }
+
+    /// Keeps the window from shrinking below [`MIN_ROWS`] × [`MIN_COLS`] cells.
+    fn update_min_window_size(&self) {
+        let (width, height) = min_window_size(
+            self.renderer.cell_metrics(),
+            MIN_ROWS,
+            MIN_COLS,
+            self.renderer.padding(),
+        );
+        self.window
+            .set_min_inner_size(Some(PhysicalSize::new(width, height)));
     }
 
     /// Draws what changed in the terminal.
@@ -120,26 +150,48 @@ impl Gui {
         }
     }
 
-    /// The display's scale factor changed: rebuild the font and refit the window.
+    /// The display's scale factor changed: rebuild the font and recompute the grid.
+    ///
+    /// The window keeps its size; the grid gets more or fewer cells instead.
     fn scale_factor_changed(&mut self, scale_factor: f64) {
         self.renderer.set_scale_factor(scale_factor);
-        let (width, height) = grid_pixel_size(
-            self.renderer.cell_metrics(),
-            ROWS,
-            COLS,
-            self.renderer.padding(),
-        );
-        let _ = self
-            .window
-            .request_inner_size(PhysicalSize::new(width, height));
+        self.update_min_window_size();
         self.sync_size();
     }
 
-    /// Reconfigures the surface from the window's current physical size.
+    /// Reconfigures the surface and the grid from the window's current physical size.
     fn sync_size(&mut self) {
         let size = self.window.inner_size();
         self.renderer.resize(size.width, size.height);
+        self.update_grid(size);
         self.window.request_redraw();
+    }
+
+    /// Resizes the terminal, the renderer and the PTY when the window now holds a
+    /// different number of rows or columns.
+    ///
+    /// The terminal goes first so that any output still written for the old size is
+    /// interpreted with the new one; the shell only learns the new size at the end.
+    fn update_grid(&mut self, size: PhysicalSize<u32>) {
+        // A minimized window reports a zero size.
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let (rows, cols) = grid_dimensions(
+            (size.width, size.height),
+            self.renderer.cell_metrics(),
+            self.renderer.padding(),
+        );
+        if (rows, cols) == self.grid {
+            return;
+        }
+        lock(&self.terminal).resize(rows, cols);
+        self.renderer.resize_grid(rows, cols);
+        if let Err(error) = self.pty.resize(pty_size(rows, cols)) {
+            tracing::warn!(%error, "failed to resize the shell's terminal");
+        }
+        self.grid = (rows, cols);
+        tracing::info!(rows, cols, "terminal resized");
     }
 
     fn write_to_shell(&self, bytes: &[u8]) {
@@ -164,12 +216,19 @@ impl Gui {
     }
 }
 
-/// Converts a winit key event into the windowing-independent key type.
-/// The window size that fits the grid and its padding exactly.
-fn grid_size(font: &Font, scale_factor: f64) -> PhysicalSize<u32> {
+/// The window size that fits the initial grid and its padding exactly.
+fn initial_window_size(font: &Font, scale_factor: f64) -> PhysicalSize<u32> {
     let padding = scaled_padding(PADDING_PT, scale_factor);
-    let (width, height) = grid_pixel_size(font.cell_metrics(), ROWS, COLS, padding);
+    let (width, height) = grid_pixel_size(font.cell_metrics(), INITIAL_ROWS, INITIAL_COLS, padding);
     PhysicalSize::new(width, height)
+}
+
+fn pty_size(rows: usize, cols: usize) -> Size {
+    let clamp = |value: usize| u16::try_from(value).unwrap_or(u16::MAX);
+    Size {
+        rows: clamp(rows),
+        cols: clamp(cols),
+    }
 }
 
 /// Starts the user's shell and feeds its output into `terminal`.
@@ -177,12 +236,10 @@ fn spawn_shell(
     terminal: &SharedTerminal,
     output_pending: &Arc<AtomicBool>,
     proxy: EventLoopProxy<UserEvent>,
+    (rows, cols): (usize, usize),
 ) -> anyhow::Result<Pty> {
     let mut options = SpawnOptions::default_shell();
-    options.size = Size {
-        rows: ROWS as u16,
-        cols: COLS as u16,
-    };
+    options.size = pty_size(rows, cols);
 
     let terminal = Arc::clone(terminal);
     let pending = Arc::clone(output_pending);
@@ -205,6 +262,7 @@ fn spawn_shell(
     Ok(pty)
 }
 
+/// Converts a winit key event into the windowing-independent key type.
 fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
     Some(match &event.logical_key {
         WinitKey::Named(NamedKey::Enter) => Key::Enter,

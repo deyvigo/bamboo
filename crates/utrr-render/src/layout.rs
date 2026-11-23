@@ -19,6 +19,29 @@ pub fn grid_pixel_size(
     )
 }
 
+/// The `(rows, cols)` that fit in a window of `size` physical pixels, leaving `padding`
+/// on every side. There is always at least one row and one column; leftover pixels stay
+/// as background to the right and below.
+pub fn grid_dimensions(
+    size: (u32, u32),
+    metrics: CellMetrics,
+    padding: (u32, u32),
+) -> (usize, usize) {
+    let cols = size.0.saturating_sub(2 * padding.0) / metrics.width.max(1);
+    let rows = size.1.saturating_sub(2 * padding.1) / metrics.height.max(1);
+    (rows.max(1) as usize, cols.max(1) as usize)
+}
+
+/// The smallest window size in physical pixels that holds `rows` × `cols` cells.
+pub fn min_window_size(
+    metrics: CellMetrics,
+    rows: usize,
+    cols: usize,
+    padding: (u32, u32),
+) -> (u32, u32) {
+    grid_pixel_size(metrics, rows, cols, padding)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,5 +62,47 @@ mod tests {
             baseline: 26,
         };
         assert_eq!(grid_pixel_size(metrics, 24, 80, (16, 12)), (1392, 816));
+    }
+
+    const METRICS: CellMetrics = CellMetrics {
+        width: 17,
+        height: 33,
+        baseline: 26,
+    };
+
+    #[test]
+    fn dimensions_round_trip_with_the_pixel_size() {
+        let size = grid_pixel_size(METRICS, 24, 80, (16, 12));
+        assert_eq!(grid_dimensions(size, METRICS, (16, 12)), (24, 80));
+    }
+
+    #[test]
+    fn leftover_pixels_do_not_add_a_cell() {
+        // One pixel short of a 25th row and one short of an 81st column.
+        let (width, height) = grid_pixel_size(METRICS, 24, 80, (16, 12));
+        assert_eq!(
+            grid_dimensions((width + 16, height + 32), METRICS, (16, 12)),
+            (24, 80)
+        );
+        assert_eq!(
+            grid_dimensions((width + 17, height + 33), METRICS, (16, 12)),
+            (25, 81)
+        );
+        assert_eq!(
+            grid_dimensions((width - 1, height - 1), METRICS, (16, 12)),
+            (23, 79)
+        );
+    }
+
+    #[test]
+    fn dimensions_never_drop_below_one() {
+        assert_eq!(grid_dimensions((10, 10), METRICS, (16, 12)), (1, 1));
+        assert_eq!(grid_dimensions((0, 0), METRICS, (0, 0)), (1, 1));
+    }
+
+    #[test]
+    fn the_minimum_window_holds_the_minimum_grid() {
+        let size = min_window_size(METRICS, 10, 40, (16, 12));
+        assert_eq!(grid_dimensions(size, METRICS, (16, 12)), (10, 40));
     }
 }
