@@ -1,0 +1,12 @@
+# Profile used by the CI. Locally, `cargo test` works as usual and this file is ignored.
+
+[profile.ci]
+# A flaky test must show up as a failure, not be hidden by a retry.
+retries = 0
+# Report every failing test, not just the first.
+fail-fast = false
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+# Relative to `target/nextest/ci/`.
+path = "junit.xml"
