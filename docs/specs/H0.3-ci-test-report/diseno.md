@@ -52,3 +52,16 @@ Los tests de dibujado fuera de pantalla se saltan solos con un mensaje si no hay
 - **Nombres y parámetros de las acciones**: pueden diferir de lo esperado; se verifican con una ejecución real antes de dar nada por hecho.
 - **Permisos**: si el repositorio restringe por defecto el `GITHUB_TOKEN`, hay que declarar los permisos explícitamente por *job* (ya previsto).
 - **Duración**: un *job* más suma el arranque de un *runner*; se mide (R9).
+
+## Duración medida (R9)
+Una muestra de cada, en `macos-latest`:
+
+| Run | Job `check` | Job `report` | Total |
+|---|---|---|---|
+| `main` antes del cambio (merge de la PR #7) | 51 s | no existía | 53 s |
+| PR de H0.3 (db8ecd6) | 24 s | 14 s | 44 s |
+
+El `report` añade unos 14 s, pero el total no sube. La diferencia en `check` no se debe solo a nextest: el run de `main` pudo tener la caché de `rust-cache` fría o más cola en el *runner* (GitHub avisa de que los jobs de macOS arm64 pueden tardar más en empezar), y las ejecuciones en rama reutilizan la caché. La conclusión es "no se nota un aumento", no "nextest es más rápido".
+
+## Aviso de Node 20
+Las ejecuciones muestran que `actions/upload-artifact@v4` usa Node 20, que está obsoleto y se fuerza a Node 24. Es solo una advertencia; subir las acciones de artefactos a una versión más reciente queda como mantenimiento aparte, leyendo su documentación antes de fijar la versión.
