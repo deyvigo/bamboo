@@ -1,6 +1,7 @@
 //! Font loading, fallback, shaping and the glyph atlas.
 
 mod font;
+mod lines;
 mod system;
 
 pub use font::{
