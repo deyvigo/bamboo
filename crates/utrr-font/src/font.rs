@@ -4,7 +4,7 @@ use std::path::Path;
 use memmap2::Mmap;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
-use swash::{Attributes, FontRef, Style, Weight};
+use swash::{FontRef, Style, Weight};
 
 /// System monospace fonts, in order of preference.
 const CANDIDATES: &[&str] = &[
@@ -29,10 +29,32 @@ pub struct CellMetrics {
     pub baseline: u32,
 }
 
+/// Which face of the family to draw with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FaceStyle {
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl FaceStyle {
+    pub const REGULAR: Self = Self {
+        bold: false,
+        italic: false,
+    };
+
+    fn slot(self) -> usize {
+        usize::from(self.bold) | usize::from(self.italic) << 1
+    }
+}
+
 /// A monospace font mapped into memory, able to rasterize one glyph per cell.
+///
+/// The font file may hold several faces (regular, bold, italic, bold italic). A face the
+/// file lacks is drawn with the regular one.
 pub struct Font {
     data: Mmap,
-    index: usize,
+    /// Face indices by [`FaceStyle::slot`]; `faces[0]` is the regular face.
+    faces: [usize; 4],
     context: ScaleContext,
     size_px: f32,
     metrics: CellMetrics,
@@ -54,12 +76,12 @@ impl Font {
         let file = File::open(path).ok()?;
         // SAFETY: system font files are read-only and are not modified while uTrr runs.
         let data = unsafe { Mmap::map(&file) }.ok()?;
-        let index = regular_face(&data)?;
+        let faces = find_faces(&data)?;
         let size_px = size_px(size_pt, scale_factor);
-        let metrics = cell_metrics(&FontRef::from_index(&data, index)?, size_px);
+        let metrics = cell_metrics(&FontRef::from_index(&data, faces[0])?, size_px);
         tracing::info!(
             font = %path.display(),
-            index,
+            ?faces,
             size_px,
             cell_width = metrics.width,
             cell_height = metrics.height,
@@ -67,7 +89,7 @@ impl Font {
         );
         Some(Self {
             data,
-            index,
+            faces,
             context: ScaleContext::new(),
             size_px,
             metrics,
@@ -77,7 +99,7 @@ impl Font {
     /// Changes the size, for example after the display's scale factor changed.
     pub fn set_size(&mut self, size_pt: f32, scale_factor: f64) {
         self.size_px = size_px(size_pt, scale_factor);
-        if let Some(font) = FontRef::from_index(&self.data, self.index) {
+        if let Some(font) = FontRef::from_index(&self.data, self.faces[0]) {
             self.metrics = cell_metrics(&font, self.size_px);
         }
     }
@@ -86,11 +108,16 @@ impl Font {
         self.metrics
     }
 
+    /// Whether the font file has a face of its own for `style`, not the regular one.
+    pub fn has_face(&self, style: FaceStyle) -> bool {
+        style == FaceStyle::REGULAR || self.faces[style.slot()] != self.faces[0]
+    }
+
     /// Rasterizes `ch` into `out` as `width × height` coverage bytes, one cell.
     ///
     /// The glyph sits on the baseline and is clipped to the cell. A character the font
     /// lacks is drawn as the font's `.notdef` glyph. `out` is resized and overwritten.
-    pub fn rasterize(&mut self, ch: char, out: &mut Vec<u8>) {
+    pub fn rasterize(&mut self, ch: char, style: FaceStyle, out: &mut Vec<u8>) {
         let CellMetrics {
             width,
             height,
@@ -99,7 +126,7 @@ impl Font {
         out.clear();
         out.resize(width as usize * height as usize, 0);
 
-        let Some(font) = FontRef::from_index(&self.data, self.index) else {
+        let Some(font) = FontRef::from_index(&self.data, self.faces[style.slot()]) else {
             return;
         };
         let glyph = font.charmap().map(ch);
@@ -140,9 +167,12 @@ fn size_px(size_pt: f32, scale_factor: f64) -> f32 {
     size_pt * scale_factor as f32
 }
 
-/// The index of the regular (upright, normal weight) face of a font file or collection.
-fn regular_face(data: &[u8]) -> Option<usize> {
-    let regular = Attributes::new(swash::Stretch::NORMAL, Weight::NORMAL, Style::Normal);
+/// The face indices of a font file or collection, by [`FaceStyle::slot`].
+///
+/// A style without a match uses the regular face, or the first face if there is no
+/// regular one.
+fn find_faces(data: &[u8]) -> Option<[usize; 4]> {
+    let mut found: [Option<usize>; 4] = [None; 4];
     let mut first = None;
     for index in 0.. {
         let Some(font) = FontRef::from_index(data, index) else {
@@ -150,11 +180,15 @@ fn regular_face(data: &[u8]) -> Option<usize> {
         };
         first.get_or_insert(index);
         let attributes = font.attributes();
-        if attributes.weight() == regular.weight() && attributes.style() == regular.style() {
-            return Some(index);
+        let bold = attributes.weight() == Weight::BOLD;
+        let italic = matches!(attributes.style(), Style::Italic | Style::Oblique(_));
+        if attributes.weight() != Weight::NORMAL && !bold {
+            continue;
         }
+        found[FaceStyle { bold, italic }.slot()].get_or_insert(index);
     }
-    first
+    let regular = found[0].or(first)?;
+    Some(found.map(|face| face.unwrap_or(regular)))
 }
 
 fn cell_metrics(font: &FontRef, size_px: f32) -> CellMetrics {
@@ -186,7 +220,7 @@ mod tests {
 
     fn glyph(font: &mut Font, ch: char) -> Vec<u8> {
         let mut out = Vec::new();
-        font.rasterize(ch, &mut out);
+        font.rasterize(ch, FaceStyle::REGULAR, &mut out);
         out
     }
 
@@ -267,5 +301,65 @@ mod tests {
         let mut font = font(2.0);
         let unmapped = glyph(&mut font, '\u{e0b0}');
         assert_eq!(unmapped.len(), glyph(&mut font, 'A').len());
+    }
+
+    fn ink(bitmap: &[u8]) -> u64 {
+        bitmap.iter().map(|&value| u64::from(value)).sum()
+    }
+
+    const BOLD: FaceStyle = FaceStyle {
+        bold: true,
+        italic: false,
+    };
+    const ITALIC: FaceStyle = FaceStyle {
+        bold: false,
+        italic: true,
+    };
+
+    #[test]
+    fn every_style_rasterizes_one_cell_with_ink() {
+        let mut font = font(2.0);
+        let metrics = font.cell_metrics();
+        let expected = metrics.width as usize * metrics.height as usize;
+        for style in [
+            FaceStyle::REGULAR,
+            BOLD,
+            ITALIC,
+            FaceStyle {
+                bold: true,
+                italic: true,
+            },
+        ] {
+            let mut out = Vec::new();
+            font.rasterize('A', style, &mut out);
+            assert_eq!(out.len(), expected, "{style:?}");
+            assert!(out.iter().any(|&value| value > 0), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn bold_has_more_ink_and_italic_differs_from_regular() {
+        let mut font = font(2.0);
+        if !font.has_face(BOLD) || !font.has_face(ITALIC) {
+            return;
+        }
+        let (mut regular, mut bold, mut italic) = (Vec::new(), Vec::new(), Vec::new());
+        font.rasterize('l', FaceStyle::REGULAR, &mut regular);
+        font.rasterize('l', BOLD, &mut bold);
+        font.rasterize('l', ITALIC, &mut italic);
+        assert!(ink(&bold) > ink(&regular));
+        assert_ne!(italic, regular);
+    }
+
+    #[test]
+    fn menlo_has_all_four_faces() {
+        let font = font(2.0);
+        if std::path::Path::new("/System/Library/Fonts/Menlo.ttc").exists() {
+            assert!(font.has_face(BOLD) && font.has_face(ITALIC));
+            assert!(font.has_face(FaceStyle {
+                bold: true,
+                italic: true
+            }));
+        }
     }
 }

@@ -2,4 +2,4 @@
 
 mod font;
 
-pub use font::{CellMetrics, Font, FontError};
+pub use font::{CellMetrics, FaceStyle, Font, FontError};

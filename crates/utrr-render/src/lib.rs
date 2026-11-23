@@ -4,6 +4,7 @@ mod atlas;
 mod color;
 mod grid;
 mod layout;
+mod palette;
 mod renderer;
 
 pub use color::Rgb;
