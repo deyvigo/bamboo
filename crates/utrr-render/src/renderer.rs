@@ -138,8 +138,8 @@ impl Renderer {
         self.grid.set_focused(focused);
     }
 
-    /// Sets the blink phase of the cursor. Changing it uploads a single cell on the
-    /// next [`Self::update`].
+    /// Sets the blink phase of the cursor. It only decides whether the cursor is drawn;
+    /// nothing is uploaded.
     pub fn set_blink_on(&mut self, blink_on: bool) {
         self.grid.set_blink_on(blink_on);
     }

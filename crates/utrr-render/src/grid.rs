@@ -196,10 +196,25 @@ pub(crate) struct GridRenderer {
     /// Rebuild every row on the next frame, for example after the atlas changed.
     force_all: bool,
     cursor_state: CursorState,
-    /// The cursor state changed since the last frame, so its cell must be redrawn.
-    cursor_dirty: bool,
+    /// One instance: the cell under the cursor, drawn over the grid.
+    cursor_buffer: wgpu::Buffer,
+    /// What `cursor_buffer` was built for, to rewrite it only when that changes.
+    cursor_key: Option<CursorKey>,
+    /// The terminal shows the cursor (not hidden with `?25l`) as of the last `prepare`.
+    cursor_visible: bool,
+    /// The terminal asked for a blinking cursor as of the last `prepare`.
+    cursor_blinks: bool,
     #[cfg(test)]
     stats: PrepareStats,
+}
+
+/// What the instance in the cursor buffer depends on, besides the cell's own content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CursorKey {
+    row: usize,
+    col: usize,
+    shape: CursorShape,
+    focused: bool,
 }
 
 /// What the last frames uploaded; tests use it to check that blinking is cheap.
@@ -207,7 +222,8 @@ pub(crate) struct GridRenderer {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PrepareStats {
     pub rows_rebuilt: usize,
-    pub cells_patched: usize,
+    /// Writes of the cursor's instance.
+    pub cursor_writes: usize,
 }
 
 impl GridRenderer {
@@ -231,6 +247,13 @@ impl GridRenderer {
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cell instances"),
             size: (settings.rows * settings.cols * INSTANCE_SIZE) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let cursor_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cursor instance"),
+            size: INSTANCE_SIZE as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -326,7 +349,10 @@ impl GridRenderer {
                 focused: true,
                 blink_on: true,
             },
-            cursor_dirty: false,
+            cursor_buffer,
+            cursor_key: None,
+            cursor_visible: true,
+            cursor_blinks: true,
             #[cfg(test)]
             stats: PrepareStats::default(),
         };
@@ -399,6 +425,7 @@ impl GridRenderer {
         self.row_bytes = vec![0; cols * INSTANCE_SIZE];
         self.dirty_rows = Vec::with_capacity(rows);
         self.force_all = true;
+        self.cursor_key = None;
     }
 
     /// Rebuilds the font, atlas and padding for a new display scale factor.
@@ -428,18 +455,13 @@ impl GridRenderer {
     /// Tells the renderer whether the window has the keyboard focus. Without it the
     /// cursor is drawn as a hollow outline and does not blink.
     pub fn set_focused(&mut self, focused: bool) {
-        if self.cursor_state.focused != focused {
-            self.cursor_state.focused = focused;
-            self.cursor_dirty = true;
-        }
+        self.cursor_state.focused = focused;
     }
 
-    /// Sets the blink phase. It only matters while the cursor blinks and has focus.
+    /// Sets the blink phase. It only decides whether the cursor is drawn: nothing is
+    /// uploaded to the GPU, so blinking costs no memory beyond presenting the frame.
     pub fn set_blink_on(&mut self, blink_on: bool) {
-        if self.cursor_state.blink_on != blink_on {
-            self.cursor_state.blink_on = blink_on;
-            self.cursor_dirty = true;
-        }
+        self.cursor_state.blink_on = blink_on;
     }
 
     #[cfg(test)]
@@ -454,7 +476,8 @@ impl GridRenderer {
 
     /// Uploads the instances of the damaged rows and clears the terminal's damage.
     ///
-    /// A change of the cursor state alone (focus or blink phase) uploads a single cell.
+    /// The grid is written without the cursor. The cursor's own instance is rewritten
+    /// only when it changed: it moved, changed shape or focus, or its row was rebuilt.
     pub fn prepare(&mut self, queue: &wgpu::Queue, terminal: &mut Terminal) {
         debug_assert_eq!(
             (terminal.rows(), terminal.cols()),
@@ -462,19 +485,6 @@ impl GridRenderer {
             "the terminal size must match the grid settings"
         );
         self.collect_dirty_rows(terminal);
-
-        // A row that is rebuilt anyway already shows the new cursor state.
-        let cursor_row = terminal.cursor().0;
-        let patch_cursor =
-            std::mem::take(&mut self.cursor_dirty) && !self.dirty_rows.contains(&cursor_row);
-        if patch_cursor && self.write_cursor_cell(queue, terminal).is_err() {
-            // The atlas has no room for the glyph: the row path knows how to recover.
-            self.dirty_rows.push(cursor_row);
-        }
-        if self.dirty_rows.is_empty() {
-            return;
-        }
-
         let mut degrade = false;
         let mut index = 0;
         while index < self.dirty_rows.len() {
@@ -491,8 +501,26 @@ impl GridRenderer {
             }
             index += 1;
         }
-        self.force_all = false;
-        terminal.clear_damage();
+        if !self.dirty_rows.is_empty() {
+            self.force_all = false;
+            terminal.clear_damage();
+        }
+
+        // The glyph under the cursor may have changed if its row was rebuilt, and an
+        // atlas reset rebuilds every row and reassigns every glyph slot.
+        let (cursor_row, cursor_col) = terminal.cursor();
+        let cursor_row_rebuilt = self.dirty_rows.contains(&cursor_row);
+        self.cursor_visible = terminal.cursor_visible();
+        self.cursor_blinks = terminal.cursor_style().blinking;
+        let key = CursorKey {
+            row: cursor_row,
+            col: cursor_col,
+            shape: terminal.cursor_style().shape,
+            focused: self.cursor_state.focused,
+        };
+        if cursor_row_rebuilt || self.cursor_key != Some(key) {
+            self.write_cursor(queue, terminal, key);
+        }
     }
 
     fn collect_dirty_rows(&mut self, terminal: &Terminal) {
@@ -504,28 +532,27 @@ impl GridRenderer {
         }
     }
 
-    /// How the cell at `(row, col)` shows the cursor, or `None` when the cursor is not
-    /// drawn there: hidden, elsewhere, or in the "off" phase of a blink.
-    fn cursor_draw_at(&self, terminal: &Terminal, row: usize, col: usize) -> Option<CursorDraw> {
-        if !terminal.cursor_visible() || terminal.cursor() != (row, col) {
-            return None;
+    /// How the cursor looks when it is drawn: hollow without focus, otherwise the shape
+    /// the program asked for.
+    fn cursor_draw(key: CursorKey) -> CursorDraw {
+        if !key.focused {
+            return CursorDraw::Hollow;
         }
-        let CursorState { focused, blink_on } = self.cursor_state;
-        if !focused {
-            return Some(CursorDraw::Hollow);
-        }
-        let style = terminal.cursor_style();
-        if style.blinking && !blink_on {
-            return None;
-        }
-        Some(match style.shape {
+        match key.shape {
             CursorShape::Block => CursorDraw::Block,
             CursorShape::Underline => CursorDraw::Underline,
             CursorShape::Bar => CursorDraw::Bar,
-        })
+        }
     }
 
-    /// Resolves one cell into the instance the GPU reads.
+    /// Whether the cursor is drawn in this frame, given the last `prepare` and the
+    /// current focus and blink phase.
+    fn cursor_shown(&self) -> bool {
+        let CursorState { focused, blink_on } = self.cursor_state;
+        self.cursor_visible && (!focused || !self.cursor_blinks || blink_on)
+    }
+
+    /// Resolves one cell into the instance the GPU reads, with `cursor` drawn on it.
     ///
     /// With `degrade`, a glyph that does not fit in a full atlas is drawn blank instead
     /// of failing.
@@ -533,11 +560,10 @@ impl GridRenderer {
         &mut self,
         queue: &wgpu::Queue,
         terminal: &Terminal,
-        row: usize,
-        col: usize,
+        (row, col): (usize, usize),
+        cursor: Option<CursorDraw>,
         degrade: bool,
     ) -> Result<CellInstance, AtlasFull> {
-        let cursor = self.cursor_draw_at(terminal, row, col);
         let settings = &self.settings;
         let cell = terminal.grid().cell(row, col);
         let mut look = CellLook::new(
@@ -570,7 +596,7 @@ impl GridRenderer {
         })
     }
 
-    /// Builds the instances of one row and uploads them.
+    /// Builds the instances of one row, without the cursor, and uploads them.
     fn write_row(
         &mut self,
         queue: &wgpu::Queue,
@@ -579,7 +605,7 @@ impl GridRenderer {
         degrade: bool,
     ) -> Result<(), AtlasFull> {
         for col in 0..self.settings.cols {
-            let instance = self.cell_instance(queue, terminal, row, col, degrade)?;
+            let instance = self.cell_instance(queue, terminal, (row, col), None, degrade)?;
             instance.write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
         }
         let offset = (row * self.settings.cols * INSTANCE_SIZE) as u64;
@@ -591,23 +617,27 @@ impl GridRenderer {
         Ok(())
     }
 
-    /// Uploads only the instance of the cell under the cursor.
-    fn write_cursor_cell(
-        &mut self,
-        queue: &wgpu::Queue,
-        terminal: &Terminal,
-    ) -> Result<(), AtlasFull> {
-        let (row, col) = terminal.cursor();
-        let instance = self.cell_instance(queue, terminal, row, col, false)?;
+    /// Builds the cell under the cursor, with the cursor drawn on it, into its buffer.
+    fn write_cursor(&mut self, queue: &wgpu::Queue, terminal: &Terminal, key: CursorKey) {
+        // The rows were written just before, so the glyph is in the atlas; if the atlas
+        // is somehow full, the cell is drawn blank rather than failing.
+        let Ok(instance) = self.cell_instance(
+            queue,
+            terminal,
+            (key.row, key.col),
+            Some(Self::cursor_draw(key)),
+            true,
+        ) else {
+            return;
+        };
         let mut bytes = [0u8; INSTANCE_SIZE];
         instance.write(&mut bytes);
-        let offset = ((row * self.settings.cols + col) * INSTANCE_SIZE) as u64;
-        queue.write_buffer(&self.instance_buffer, offset, &bytes);
+        queue.write_buffer(&self.cursor_buffer, 0, &bytes);
+        self.cursor_key = Some(key);
         #[cfg(test)]
         {
-            self.stats.cells_patched += 1;
+            self.stats.cursor_writes += 1;
         }
-        Ok(())
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -615,6 +645,10 @@ impl GridRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         pass.draw(0..6, 0..(self.settings.rows * self.settings.cols) as u32);
+        if self.cursor_shown() {
+            pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
+            pass.draw(0..6, 0..1);
+        }
     }
 }
 
@@ -1405,6 +1439,25 @@ mod gpu_tests {
         snapshot("colors", &harness.frame_after(&text));
     }
 
+    #[test]
+    fn the_cursor_glyph_survives_an_atlas_reset() {
+        let mut harness = harness!(24, 80);
+        // More distinct characters than the atlas holds; the cursor ends on the first.
+        let text: String = ('\u{0100}'..).take(24 * 80 - 1).collect();
+        harness.feed(&text);
+        harness.feed("\x1b[1;1H");
+        let frame = harness.frame();
+
+        let mut reference = harness!(24, 80);
+        reference.feed("\u{0100}\u{0101}\x1b[1;1H");
+        let expected = reference.frame();
+        assert_eq!(frame.cell(0, 0), expected.cell(0, 0));
+        assert!(
+            !all_equal(&frame.cell(0, 0), CURSOR),
+            "the glyph is drawn on the block"
+        );
+    }
+
     // --- cursor shapes, focus and blinking ---
 
     /// The thickness of the strips and the outline: the same as an underline's.
@@ -1572,7 +1625,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn blinking_off_hides_the_cursor_and_on_shows_it_by_uploading_one_cell() {
+    fn blinking_off_hides_the_cursor_and_on_shows_it_without_uploading_anything() {
         let mut harness = harness!(4, 12);
         harness.feed("Hi");
         let on = harness.frame();
@@ -1581,27 +1634,75 @@ mod gpu_tests {
         harness.grid.reset_stats();
         harness.grid.set_blink_on(false);
         let off = harness.frame();
-        assert_eq!(
-            harness.grid.stats(),
-            PrepareStats {
-                rows_rebuilt: 0,
-                cells_patched: 1
-            }
-        );
+        assert_eq!(harness.grid.stats(), PrepareStats::default());
         assert!(all_equal(&off.cell(0, 2), BACKGROUND));
         assert_eq!(changed_cells(&on, &off, 4, 12), [(0, 2)]);
 
-        harness.grid.reset_stats();
         harness.grid.set_blink_on(true);
         let back = harness.frame();
+        assert_eq!(harness.grid.stats(), PrepareStats::default());
+        assert_eq!(back.pixels, on.pixels);
+    }
+
+    #[test]
+    fn many_blink_cycles_never_write_a_buffer() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = harness.frame();
+        harness.grid.reset_stats();
+        for cycle in 0..20 {
+            harness.grid.set_blink_on(cycle % 2 == 1);
+            let _ = harness.frame();
+        }
+        assert_eq!(harness.grid.stats(), PrepareStats::default());
+    }
+
+    #[test]
+    fn moving_the_cursor_rewrites_its_instance_once() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = harness.frame();
+        harness.grid.reset_stats();
+        harness.feed("\x1b[3;5H");
+        let frame = harness.frame();
+        assert_eq!(
+            harness.grid.stats(),
+            PrepareStats {
+                rows_rebuilt: 2,
+                cursor_writes: 1
+            },
+            "the rows the cursor left and entered, and one cursor write"
+        );
+        assert!(all_equal(&frame.cell(2, 4), CURSOR));
+        assert!(
+            all_equal(&frame.cell(0, 2), BACKGROUND),
+            "the old position is clear"
+        );
+    }
+
+    #[test]
+    fn a_focus_change_rewrites_only_the_cursor_instance() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = harness.frame();
+        harness.grid.reset_stats();
+        harness.grid.set_focused(false);
+        let _ = harness.frame();
         assert_eq!(
             harness.grid.stats(),
             PrepareStats {
                 rows_rebuilt: 0,
-                cells_patched: 1
+                cursor_writes: 1
             }
         );
-        assert_eq!(back.pixels, on.pixels);
+        harness.grid.reset_stats();
+        harness.grid.set_focused(false);
+        let _ = harness.frame();
+        assert_eq!(
+            harness.grid.stats(),
+            PrepareStats::default(),
+            "no change, no write"
+        );
     }
 
     #[test]
@@ -1628,7 +1729,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn a_blink_toggle_does_not_upload_twice_when_the_row_is_damaged() {
+    fn typing_while_the_phase_is_off_rebuilds_the_row_and_writes_the_cursor_once() {
         let mut harness = harness!(4, 12);
         harness.feed("Hi");
         let _ = harness.frame();
@@ -1640,8 +1741,9 @@ mod gpu_tests {
             harness.grid.stats(),
             PrepareStats {
                 rows_rebuilt: 1,
-                cells_patched: 0
-            }
+                cursor_writes: 1
+            },
+            "the row and the cursor that moved with the text"
         );
         assert_eq!(count(&frame.cell(0, 3), CURSOR), 0, "the phase is off");
     }

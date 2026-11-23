@@ -19,7 +19,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::blink::{BLINK_INTERVAL, Blink};
+use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
 const INITIAL_ROWS: usize = 24;
@@ -130,7 +130,7 @@ impl Gui {
             grid: (rows, cols),
             modifiers: ModifiersState::empty(),
             focused: true,
-            blink: Blink::new(BLINK_INTERVAL, Instant::now()),
+            blink: Blink::new(BLINK_INTERVAL, BLINK_TIMEOUT, Instant::now()),
         };
         gui.update_min_window_size();
         Ok(gui)
@@ -225,13 +225,23 @@ impl Gui {
 
     /// Flips the blink phase when its interval has elapsed and returns the deadline the
     /// event loop must wake up for, or `None` when nothing blinks.
+    ///
+    /// With a timeout configured, once the cursor has gone without activity for that
+    /// long it is left on and the loop goes back to sleep: no more frames, so the GPU
+    /// can release its memory.
     fn advance_blink(&mut self) -> Option<Instant> {
+        let now = Instant::now();
         let active = self.blink_active();
-        if active && self.blink.tick(Instant::now()) {
-            self.renderer.set_blink_on(self.blink.is_on());
+        if active && !self.blink.expired(now) {
+            if self.blink.tick(now) {
+                self.renderer.set_blink_on(self.blink.is_on());
+                self.window.request_redraw();
+            }
+        } else if self.blink.settle() {
+            self.renderer.set_blink_on(true);
             self.window.request_redraw();
         }
-        self.blink.deadline(active)
+        self.blink.deadline(active, now)
     }
 
     fn set_focused(&mut self, focused: bool) {
