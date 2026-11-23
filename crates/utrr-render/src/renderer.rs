@@ -25,12 +25,32 @@ pub fn surface_extent(width: u32, height: u32) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
+/// The alpha mode of the surface for an opacity: opaque while the background is, so the
+/// window costs no compositing, and transparent otherwise. Metal offers no other modes.
+fn alpha_mode_for(
+    opacity: f32,
+    supported: &[wgpu::CompositeAlphaMode],
+) -> Option<wgpu::CompositeAlphaMode> {
+    let wanted = if opacity < 1.0 {
+        wgpu::CompositeAlphaMode::PostMultiplied
+    } else {
+        wgpu::CompositeAlphaMode::Opaque
+    };
+    // Without the one asked for, the surface still works with the first it offers.
+    supported
+        .contains(&wanted)
+        .then_some(wanted)
+        .or_else(|| supported.first().copied())
+}
+
 /// Owns the GPU objects needed to present frames to a window surface.
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    /// The alpha modes the surface supports.
+    alpha_modes: Vec<wgpu::CompositeAlphaMode>,
     /// Whether `config` has been applied to the surface with a non-zero size.
     configured: bool,
     grid: GridRenderer,
@@ -76,9 +96,7 @@ impl Renderer {
             .present_modes
             .first()
             .ok_or(RendererError::UnsupportedSurface)?;
-        let alpha_mode = *caps
-            .alpha_modes
-            .first()
+        let alpha_mode = alpha_mode_for(settings.opacity, &caps.alpha_modes)
             .ok_or(RendererError::UnsupportedSurface)?;
         tracing::info!(?format, ?present_mode, "surface format selected");
 
@@ -99,6 +117,7 @@ impl Renderer {
                 alpha_mode,
                 view_formats: vec![],
             },
+            alpha_modes: caps.alpha_modes,
             configured: false,
         };
         renderer.resize(width, height);
@@ -187,6 +206,21 @@ impl Renderer {
             .set_colors(&self.queue, background, foreground, cursor, palette);
     }
 
+    /// Changes the opacity of the default background, from 0 to 1. Every row is rebuilt on
+    /// the next frame; the glyph atlas is not touched. Crossing 1 switches the surface
+    /// between opaque and transparent.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.grid.set_opacity(opacity);
+        if let Some(mode) = alpha_mode_for(opacity, &self.alpha_modes)
+            && mode != self.config.alpha_mode
+        {
+            self.config.alpha_mode = mode;
+            if self.configured {
+                self.surface.configure(&self.device, &self.config);
+            }
+        }
+    }
+
     /// Uploads what changed in `terminal` since the last call and clears its damage.
     ///
     /// Call it while holding the terminal, then [`Self::present`] without holding it.
@@ -231,7 +265,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.grid.background().to_wgpu()),
+                        load: wgpu::LoadOp::Clear(self.grid.clear_color()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -258,6 +292,23 @@ mod tests {
         assert_eq!(surface_extent(0, 600), None);
         assert_eq!(surface_extent(800, 0), None);
         assert_eq!(surface_extent(0, 0), None);
+    }
+
+    #[test]
+    fn the_surface_is_opaque_until_the_background_is_not() {
+        use wgpu::CompositeAlphaMode::{Opaque, PostMultiplied};
+        let metal = [Opaque, PostMultiplied];
+        assert_eq!(alpha_mode_for(1.0, &metal), Some(Opaque));
+        assert_eq!(alpha_mode_for(0.99, &metal), Some(PostMultiplied));
+        assert_eq!(alpha_mode_for(0.0, &metal), Some(PostMultiplied));
+    }
+
+    #[test]
+    fn a_surface_without_the_mode_asked_for_uses_the_first_it_offers() {
+        use wgpu::CompositeAlphaMode::{Opaque, PreMultiplied};
+        assert_eq!(alpha_mode_for(0.5, &[Opaque]), Some(Opaque));
+        assert_eq!(alpha_mode_for(1.0, &[PreMultiplied]), Some(PreMultiplied));
+        assert_eq!(alpha_mode_for(0.5, &[]), None);
     }
 
     #[test]

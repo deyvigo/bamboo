@@ -26,11 +26,24 @@ pub struct GridSettings {
     pub cursor: Rgb,
     /// The 256 colors a program picks by index.
     pub palette: Palette,
+    /// How much of the default background shows, from 0 to 1. Text, colored backgrounds
+    /// and the cursor stay opaque.
+    pub opacity: f32,
 }
 
 /// Packs a color as `0xAABBGGRR`, with full opacity.
 pub(crate) fn pack_color(color: Rgb) -> u32 {
-    u32::from(color.r) | u32::from(color.g) << 8 | u32::from(color.b) << 16 | 0xff00_0000
+    pack_color_alpha(color, 255)
+}
+
+/// Packs a color as `0xAABBGGRR` with the given alpha.
+pub(crate) fn pack_color_alpha(color: Rgb, alpha: u8) -> u32 {
+    u32::from(color.r) | u32::from(color.g) << 8 | u32::from(color.b) << 16 | u32::from(alpha) << 24
+}
+
+/// The alpha byte of an opacity from 0 to 1.
+pub(crate) fn alpha_byte(opacity: f32) -> u8 {
+    (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// One cell as the GPU reads it.
@@ -134,6 +147,11 @@ pub(crate) struct CellLook {
     pub underline_color: Rgb,
     pub decoration: u32,
     pub face: FaceStyle,
+    /// The background is the default one, which `background-opacity` makes translucent.
+    /// A color a program chose, and the swapped colors of inverse video, stay opaque.
+    pub default_bg: bool,
+    /// The text is hidden (SGR 8): no glyph is drawn.
+    pub hidden: bool,
 }
 
 impl CellLook {
@@ -153,6 +171,7 @@ impl CellLook {
         }
         // The underline follows the text color unless SGR 58 chose another one.
         let underline_color = palette::resolve(style.underline_color, fg, palette);
+        let inverse = style.attrs.contains(Attrs::INVERSE);
         Self {
             fg,
             bg,
@@ -165,6 +184,8 @@ impl CellLook {
                 bold: style.attrs.contains(Attrs::BOLD),
                 italic: style.attrs.contains(Attrs::ITALIC),
             },
+            default_bg: style.bg == utrr_term::Color::Default && !inverse,
+            hidden: style.attrs.contains(Attrs::HIDDEN),
         }
     }
 }
@@ -453,6 +474,32 @@ impl GridRenderer {
         self.default_colors().1
     }
 
+    /// The color the frame is cleared with: the background, premultiplied by its opacity
+    /// like the cells' pixels, so the margin matches the empty cells.
+    pub fn clear_color(&self) -> wgpu::Color {
+        let alpha = f64::from(alpha_byte(self.settings.opacity)) / 255.0;
+        let color = self.background().to_wgpu();
+        wgpu::Color {
+            r: color.r * alpha,
+            g: color.g * alpha,
+            b: color.b * alpha,
+            a: alpha,
+        }
+    }
+
+    /// Changes the opacity of the default background and rebuilds every row on the next
+    /// frame. The atlas keeps its glyphs.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        if alpha_byte(opacity) == alpha_byte(self.settings.opacity) {
+            self.settings.opacity = opacity;
+            return;
+        }
+        self.settings.opacity = opacity;
+        self.force_all = true;
+        // The cursor instance holds the background of its cell.
+        self.cursor_key = None;
+    }
+
     fn write_uniforms(&self, queue: &wgpu::Queue) {
         let metrics = self.font.cell_metrics();
         let bytes = uniform_bytes(
@@ -731,21 +778,33 @@ impl GridRenderer {
             look.fg = default_bg;
             look.bg = settings.cursor;
             look.underline_color = look.fg;
+            look.default_bg = false;
         }
-        let glyph = match self
-            .atlas
-            .slot_for(queue, &mut self.font, cell.ch, look.face)
-        {
-            Some(slot) => slot,
-            None if degrade => BLANK_SLOT,
-            None => return Err(AtlasFull),
+        // Hidden text draws nothing: in the background color it would be an opaque
+        // shape over a translucent background.
+        let glyph = if look.hidden {
+            BLANK_SLOT
+        } else {
+            match self
+                .atlas
+                .slot_for(queue, &mut self.font, cell.ch, look.face)
+            {
+                Some(slot) => slot,
+                None if degrade => BLANK_SLOT,
+                None => return Err(AtlasFull),
+            }
+        };
+        let bg_alpha = if look.default_bg {
+            alpha_byte(settings.opacity)
+        } else {
+            255
         };
         Ok(CellInstance {
             col: col as u16,
             row: row as u16,
             glyph,
             fg: pack_color(look.fg),
-            bg: pack_color(look.bg),
+            bg: pack_color_alpha(look.bg, bg_alpha),
             decoration: pack_color(look.underline_color) & 0x00ff_ffff
                 | (look.decoration
                     | match cursor {
@@ -1035,6 +1094,7 @@ mod gpu_tests {
                 foreground: FOREGROUND,
                 cursor: CURSOR,
                 palette: Palette::standard(),
+                opacity: 1.0,
             };
             let padding = scaled_padding(settings.padding_pt, SCALE);
             let size = grid_pixel_size(metrics, rows, cols, padding);
@@ -1116,7 +1176,7 @@ mod gpu_tests {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(self.grid.background().to_wgpu()),
+                            load: wgpu::LoadOp::Clear(self.grid.clear_color()),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -2412,5 +2472,196 @@ mod gpu_tests {
                 assert_eq!(frame.pixels, full.pixels, "{shape:?} at level {level}");
             }
         }
+    }
+
+    // --- background-opacity (H4.5) ---
+
+    /// The alpha byte of an opacity of 0.8.
+    const ALPHA_80: u8 = 204;
+
+    /// What an opaque `color` looks like in the premultiplied pixels the shader writes
+    /// over a background of `alpha`.
+    fn premultiplied(color: Rgb, alpha: u8) -> Pixel {
+        let scale = |channel: u8| (f32::from(channel) * f32::from(alpha) / 255.0).round() as u8;
+        [scale(color.r), scale(color.g), scale(color.b), alpha]
+    }
+
+    fn near(a: Pixel, b: Pixel) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1)
+    }
+
+    fn all_near(cell: &[Pixel], expected: Pixel) -> bool {
+        cell.iter().all(|&candidate| near(candidate, expected))
+    }
+
+    fn translucent(harness: &mut Harness, opacity: f32) {
+        harness.grid.set_opacity(opacity);
+    }
+
+    #[test]
+    fn the_default_background_and_the_padding_take_the_opacity() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.8);
+        let frame = harness.frame();
+        let expected = premultiplied(BACKGROUND, ALPHA_80);
+        assert!(
+            near(frame.at(0, 0), expected),
+            "padding: {:?}",
+            frame.at(0, 0)
+        );
+        assert!(all_near(&frame.cell(2, 5), expected), "an empty cell");
+    }
+
+    #[test]
+    fn an_opacity_of_zero_is_fully_transparent() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.0);
+        let frame = harness.frame();
+        assert_eq!(frame.at(0, 0), [0, 0, 0, 0]);
+        assert!(frame.cell(2, 5).iter().all(|&p| p == [0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn text_stays_opaque_and_its_edges_leave_no_halo() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.8);
+        let frame = harness.frame_after("Hi");
+        let cell = frame.cell(0, 0);
+        assert!(cell.contains(&pixel(FOREGROUND)), "full coverage is opaque");
+        for p in cell {
+            assert!(
+                p[3] >= ALPHA_80,
+                "never less opaque than the background: {p:?}"
+            );
+            assert!(
+                p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3],
+                "premultiplied: {p:?}"
+            );
+            // Un-premultiplied, the edge is a mix of the two colors: no dark halo.
+            for (channel, (bg, fg)) in [
+                (BACKGROUND.r, FOREGROUND.r),
+                (BACKGROUND.g, FOREGROUND.g),
+                (BACKGROUND.b, FOREGROUND.b),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let straight = f32::from(p[channel]) * 255.0 / f32::from(p[3]);
+                let (low, high) = (f32::from(bg.min(fg)), f32::from(bg.max(fg)));
+                assert!(
+                    straight >= low - 2.0 && straight <= high + 2.0,
+                    "channel {channel} of {p:?}: {straight}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colored_and_inverse_backgrounds_stay_opaque() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.5);
+        let frame = harness.frame_after(
+            "\x1b[41m \x1b[0m\x1b[48;5;21m \x1b[0m\x1b[48;2;1;2;3m \x1b[0m\x1b[7m \x1b[0m",
+        );
+        for col in 0..2 {
+            let cell = frame.cell(0, col);
+            assert!(cell.iter().all(|p| p[3] == 255), "column {col}");
+            assert!(cell.iter().all(|&p| p == cell[0]), "column {col}");
+        }
+        assert!(all_equal(&frame.cell(0, 2), Rgb { r: 1, g: 2, b: 3 }));
+        assert!(all_equal(&frame.cell(0, 3), FOREGROUND), "inverse video");
+        assert!(
+            near(frame.cell(0, 5)[0], premultiplied(BACKGROUND, 128)),
+            "the cells around stay translucent"
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_opaque() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.5);
+        let frame = harness.frame_after("Hi");
+        assert!(all_equal(&frame.cell(0, 2), CURSOR));
+    }
+
+    #[test]
+    fn a_reversed_screen_makes_its_new_background_translucent() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.8);
+        let frame = harness.frame_after("\x1b[?5h");
+        assert!(near(frame.at(0, 0), premultiplied(FOREGROUND, ALPHA_80)));
+        assert!(all_near(
+            &frame.cell(2, 5),
+            premultiplied(FOREGROUND, ALPHA_80)
+        ));
+    }
+
+    #[test]
+    fn hidden_text_draws_nothing_over_a_translucent_background() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.8);
+        let frame = harness.frame_after("\x1b[8mHi");
+        assert!(all_near(
+            &frame.cell(0, 0),
+            premultiplied(BACKGROUND, ALPHA_80)
+        ));
+    }
+
+    #[test]
+    fn an_opacity_of_one_leaves_every_pixel_opaque() {
+        let mut harness = harness!(4, 12);
+        let frame = harness.frame_after("Hi\x1b[41m x\x1b[0m\x1b[4mu\x1b[9ms");
+        assert!(frame.pixels.chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn a_new_opacity_rebuilds_every_row_without_touching_the_atlas() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[41m x");
+        harness.frame();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        translucent(&mut harness, 0.8);
+        harness.grid.reset_stats();
+        let frame = harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds, "the atlas stays");
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4, "every row is rebuilt");
+        assert!(frame.cell(0, 0).contains(&pixel(FOREGROUND)), "text");
+        assert!(all_near(
+            &frame.cell(2, 5),
+            premultiplied(BACKGROUND, ALPHA_80)
+        ));
+        // Back to opaque restores the pixels of before.
+        translucent(&mut harness, 1.0);
+        let back = harness.frame();
+        assert!(all_equal(&back.cell(2, 5), BACKGROUND));
+        assert_eq!(back.at(0, 0), pixel(BACKGROUND));
+    }
+
+    #[test]
+    fn the_same_opacity_rebuilds_nothing() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.8);
+        harness.frame();
+        translucent(&mut harness, 0.8);
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+        // A change below one step of the alpha byte is the same frame too.
+        translucent(&mut harness, 0.8 + 0.0001);
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+    }
+
+    #[test]
+    fn a_translucent_frame_still_matches_a_full_redraw_after_partial_updates() {
+        let mut harness = harness!(4, 12);
+        translucent(&mut harness, 0.8);
+        harness.frame();
+        harness.feed("one\r\n\x1b[41mtwo\x1b[0m");
+        let partial = harness.frame();
+        harness.grid.force_all = true;
+        let full = harness.frame();
+        assert_eq!(partial.pixels, full.pixels);
     }
 }
