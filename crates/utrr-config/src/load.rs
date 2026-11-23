@@ -77,20 +77,34 @@ fn candidates(env: &dyn Fn(&str) -> Option<String>) -> Vec<(PathBuf, bool)> {
     paths
 }
 
+/// The places a configuration file may be, in order of priority: what a watcher has to
+/// keep an eye on.
+pub fn candidate_paths_with(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    candidates(env).into_iter().map(|(path, _)| path).collect()
+}
+
+/// [`candidate_paths_with`] on the real environment.
+pub fn candidate_paths() -> Vec<PathBuf> {
+    candidate_paths_with(&|name| std::env::var(name).ok())
+}
+
 /// Finds and reads the configuration, looking at `$UTRR_CONFIG`,
 /// `$XDG_CONFIG_HOME/utrr/utrr.conf` and `~/.config/utrr/utrr.conf`, and using the first
 /// file that exists. `env` and `read` stand for the environment and the file system.
-pub fn load_with(
+///
+/// The configuration is `None` when no file was read: none exists, or the one that does
+/// cannot be read. A caller that already has a configuration keeps it then.
+pub fn read_config_with(
     env: &dyn Fn(&str) -> Option<String>,
     read: &dyn Fn(&Path) -> io::Result<String>,
-) -> (Config, Vec<Warning>) {
+) -> (Option<Config>, Vec<Warning>) {
     let mut warnings = Vec::new();
     for (path, explicit) in candidates(env) {
         match read(&path) {
             Ok(text) => {
                 let (config, mut found) = parse(&text);
                 warnings.append(&mut found);
-                return (config, warnings);
+                return (Some(config), warnings);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if explicit {
@@ -108,18 +122,33 @@ pub fn load_with(
                     line: None,
                     message: format!("cannot read {}: {error}", path.display()),
                 });
-                return (Config::default(), warnings);
+                return (None, warnings);
             }
         }
     }
-    (Config::default(), warnings)
+    (None, warnings)
+}
+
+/// Like [`read_config_with`], with the default configuration when no file was read.
+pub fn load_with(
+    env: &dyn Fn(&str) -> Option<String>,
+    read: &dyn Fn(&Path) -> io::Result<String>,
+) -> (Config, Vec<Warning>) {
+    let (config, warnings) = read_config_with(env, read);
+    (config.unwrap_or_default(), warnings)
+}
+
+/// [`read_config_with`] on the real environment and file system.
+pub fn read_config() -> (Option<Config>, Vec<Warning>) {
+    read_config_with(&|name| std::env::var(name).ok(), &|path| {
+        std::fs::read_to_string(path)
+    })
 }
 
 /// [`load_with`] on the real environment and file system.
 pub fn load() -> (Config, Vec<Warning>) {
-    load_with(&|name| std::env::var(name).ok(), &|path| {
-        std::fs::read_to_string(path)
-    })
+    let (config, warnings) = read_config();
+    (config.unwrap_or_default(), warnings)
 }
 
 #[cfg(test)]
@@ -473,5 +502,80 @@ mod tests {
         assert_eq!(again, config);
         assert!(text.contains("palette = 4=#123456\n"));
         assert!(text.contains("palette = 200=#abcdef\n"));
+    }
+
+    // --- reload (H4.2: R1, R4, R5) ---
+
+    #[test]
+    fn the_candidate_paths_follow_the_order_of_priority() {
+        assert_eq!(
+            candidate_paths_with(&env(ENV)),
+            [
+                PathBuf::from("/custom/my.conf"),
+                PathBuf::from("/xdg/utrr/utrr.conf"),
+                PathBuf::from("/home/me/.config/utrr/utrr.conf"),
+            ]
+        );
+        assert!(candidate_paths_with(&env(&[])).is_empty());
+        let skipped = [("UTRR_CONFIG", ""), ("HOME", "/home/me")];
+        assert_eq!(
+            candidate_paths_with(&env(&skipped)),
+            [PathBuf::from("/home/me/.config/utrr/utrr.conf")]
+        );
+    }
+
+    #[test]
+    fn reading_gives_the_file_that_exists() {
+        let (config, warnings) = read_config_with(&env(ENV), &files(ALL));
+        assert_eq!(config.map(|config| config.font_size), Some(10.0));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn reading_gives_nothing_when_no_file_exists_so_the_caller_keeps_its_configuration() {
+        let (config, warnings) = read_config_with(&env(&ENV[1..]), &files(&[]));
+        assert_eq!(config, None);
+        assert!(warnings.is_empty());
+        let (config, warnings) = read_config_with(&env(ENV), &files(&[]));
+        assert_eq!(config, None);
+        assert_eq!(warnings.len(), 1, "the missing $UTRR_CONFIG is reported");
+    }
+
+    #[test]
+    fn reading_gives_nothing_for_an_unreadable_file() {
+        let read = |_: &Path| -> io::Result<String> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        let (config, warnings) = read_config_with(&env(ENV), &read);
+        assert_eq!(config, None);
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_file_that_appears_with_more_priority_takes_over() {
+        let (config, _) = read_config_with(&env(ENV), &files(&ALL[1..]));
+        assert_eq!(config.map(|config| config.font_size), Some(11.0));
+        let (config, _) = read_config_with(&env(ENV), &files(ALL));
+        assert_eq!(config.map(|config| config.font_size), Some(10.0));
+    }
+
+    #[test]
+    fn reading_keeps_the_warnings_of_the_lines() {
+        let read = |_: &Path| -> io::Result<String> { Ok("font-size = 9\nbogus\n".to_string()) };
+        let (config, warnings) = read_config_with(&env(&ENV[2..]), &read);
+        assert_eq!(config.map(|config| config.font_size), Some(9.0));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].line, Some(2));
+    }
+
+    #[test]
+    fn every_key_says_whether_it_applies_live() {
+        let template = default_template();
+        assert_eq!(
+            template
+                .matches("# Applied as soon as the file is saved.")
+                .count(),
+            crate::keys::KEYS.len()
+        );
     }
 }
