@@ -1,8 +1,10 @@
 use utrr_font::{CellMetrics, Font};
 use utrr_term::Terminal;
 
+use crate::color::Rgb;
 use crate::grid::GridRenderer;
 pub use crate::grid::{BlinkStyle, GridSettings};
+use crate::palette::Palette;
 
 /// Errors raised while setting up the GPU.
 #[derive(Debug, thiserror::Error)]
@@ -166,6 +168,23 @@ impl Renderer {
     pub fn set_scale_factor(&mut self, scale_factor: f64) {
         self.grid
             .set_scale_factor(&self.device, &self.queue, scale_factor);
+    }
+
+    /// Changes the font size, in points: the font and the glyph atlas are built again.
+    pub fn set_font_size(&mut self, size_pt: f32) {
+        self.grid.set_font_size(&self.device, &self.queue, size_pt);
+    }
+
+    /// Changes the window padding, in points. The glyph atlas is not touched.
+    pub fn set_padding_pt(&mut self, padding_pt: (f32, f32)) {
+        self.grid.set_padding_pt(&self.queue, padding_pt);
+    }
+
+    /// Changes the default colors, the cursor color and the palette. Every row is rebuilt
+    /// on the next frame; the glyph atlas is not touched.
+    pub fn set_colors(&mut self, background: Rgb, foreground: Rgb, cursor: Rgb, palette: Palette) {
+        self.grid
+            .set_colors(&self.queue, background, foreground, cursor, palette);
     }
 
     /// Uploads what changed in `terminal` since the last call and clears its damage.

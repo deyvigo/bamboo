@@ -246,6 +246,9 @@ pub(crate) struct GridRenderer {
     blink_style: BlinkStyle,
     #[cfg(test)]
     stats: PrepareStats,
+    /// Times the atlas was created again, as a font or scale change does.
+    #[cfg(test)]
+    atlas_rebuilds: usize,
 }
 
 /// What the instance in the cursor buffer depends on, besides the cell's own content.
@@ -399,6 +402,8 @@ impl GridRenderer {
             blink_style: BlinkStyle::Blink,
             #[cfg(test)]
             stats: PrepareStats::default(),
+            #[cfg(test)]
+            atlas_rebuilds: 0,
         };
         renderer.write_uniforms(queue);
         renderer
@@ -498,9 +503,29 @@ impl GridRenderer {
             return;
         }
         self.settings.scale_factor = scale_factor;
-        self.font.set_size(self.settings.font_size_pt, scale_factor);
-        self.padding = scaled_padding(self.settings.padding_pt, scale_factor);
+        self.rebuild_font(device, queue);
+    }
+
+    /// Rebuilds the font and the atlas for a new font size, in points. It is the only
+    /// change of the configuration that touches the atlas.
+    pub fn set_font_size(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size_pt: f32) {
+        if size_pt == self.settings.font_size_pt {
+            return;
+        }
+        self.settings.font_size_pt = size_pt;
+        self.rebuild_font(device, queue);
+    }
+
+    /// Sizes the font, padding and atlas from the current settings.
+    fn rebuild_font(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.font
+            .set_size(self.settings.font_size_pt, self.settings.scale_factor);
+        self.padding = scaled_padding(self.settings.padding_pt, self.settings.scale_factor);
         self.atlas = GlyphAtlas::new(device, self.font.cell_metrics());
+        #[cfg(test)]
+        {
+            self.atlas_rebuilds += 1;
+        }
         self.bind_group = Self::create_bind_group(
             device,
             &self.bind_group_layout,
@@ -508,6 +533,38 @@ impl GridRenderer {
             &self.atlas,
         );
         self.force_all = true;
+        self.write_uniforms(queue);
+    }
+
+    /// Changes the window padding, in points. The atlas stays as it is.
+    pub fn set_padding_pt(&mut self, queue: &wgpu::Queue, padding_pt: (f32, f32)) {
+        if padding_pt == self.settings.padding_pt {
+            return;
+        }
+        self.settings.padding_pt = padding_pt;
+        self.padding = scaled_padding(padding_pt, self.settings.scale_factor);
+        self.force_all = true;
+        self.write_uniforms(queue);
+    }
+
+    /// Changes the default colors, the cursor color and the palette, and rebuilds every
+    /// row on the next frame. The atlas keeps its glyphs: they are drawn in white and
+    /// colored by the shader.
+    pub fn set_colors(
+        &mut self,
+        queue: &wgpu::Queue,
+        background: Rgb,
+        foreground: Rgb,
+        cursor: Rgb,
+        palette: Palette,
+    ) {
+        self.settings.background = background;
+        self.settings.foreground = foreground;
+        self.settings.cursor = cursor;
+        self.settings.palette = palette;
+        self.force_all = true;
+        // The cursor instance holds its own colors.
+        self.cursor_key = None;
         self.write_uniforms(queue);
     }
 
@@ -1059,7 +1116,7 @@ mod gpu_tests {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(BACKGROUND.to_wgpu()),
+                            load: wgpu::LoadOp::Clear(self.grid.background().to_wgpu()),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -1377,6 +1434,169 @@ mod gpu_tests {
         );
         assert!(frame.cell(0, 3).contains(&pixel(custom)), "text in color 1");
         assert!(!frame.cell(0, 3).contains(&pixel(palette::indexed(1))));
+    }
+
+    fn other_palette(index: u8, color: Rgb) -> Palette {
+        let standard = Palette::standard();
+        let mut table = [Rgb::from_hex(0); 256];
+        for (slot, entry) in table.iter_mut().enumerate() {
+            *entry = standard.get(slot as u8);
+        }
+        table[usize::from(index)] = color;
+        Palette::new(table)
+    }
+
+    #[test]
+    fn new_colors_repaint_every_row_without_touching_the_atlas() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H\x1b[41m \x1b[0m\x1b[31mH");
+        let before = harness.frame();
+        assert!(all_equal(&before.cell(2, 5), BACKGROUND));
+        let rebuilds = harness.grid.atlas_rebuilds;
+        let (background, foreground, cursor) = (
+            Rgb::from_hex(0x102030),
+            Rgb::from_hex(0xe0e0d0),
+            Rgb::from_hex(0x00ff00),
+        );
+        let custom = Rgb::from_hex(0x123456);
+        harness.grid.set_colors(
+            &harness.queue,
+            background,
+            foreground,
+            cursor,
+            other_palette(1, custom),
+        );
+        harness.grid.reset_stats();
+        let after = harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds, "the atlas stays");
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4, "every row is rebuilt");
+        assert_eq!(harness.grid.background(), background);
+        assert_eq!(after.at(0, 0), pixel(background), "the padding");
+        assert!(all_equal(&after.cell(2, 5), background));
+        assert!(after.cell(0, 0).contains(&pixel(foreground)), "text");
+        assert!(
+            all_equal(&after.cell(0, 1), custom),
+            "SGR 41 uses the new entry"
+        );
+        assert!(after.cell(0, 2).contains(&pixel(custom)), "text in color 1");
+    }
+
+    #[test]
+    fn a_new_cursor_color_reaches_the_cursor() {
+        let mut harness = harness!(4, 12);
+        let _ = harness.frame();
+        let cursor = Rgb::from_hex(0x00ff00);
+        harness.grid.set_colors(
+            &harness.queue,
+            BACKGROUND,
+            FOREGROUND,
+            cursor,
+            Palette::standard(),
+        );
+        let frame = harness.frame();
+        assert!(frame.cell(0, 0).contains(&pixel(cursor)));
+        assert!(!frame.cell(0, 0).contains(&pixel(CURSOR)));
+    }
+
+    #[test]
+    fn new_colors_keep_working_under_a_reversed_screen() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[?5h");
+        let _ = harness.frame();
+        let background = Rgb::from_hex(0x102030);
+        harness.grid.set_colors(
+            &harness.queue,
+            background,
+            FOREGROUND,
+            CURSOR,
+            Palette::standard(),
+        );
+        let frame = harness.frame();
+        assert_eq!(harness.grid.background(), FOREGROUND);
+        assert!(all_equal(&frame.cell(2, 5), FOREGROUND));
+        harness.feed("\x1b[?5l");
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(2, 5), background));
+    }
+
+    #[test]
+    fn new_padding_moves_the_grid_without_touching_the_atlas() {
+        let mut harness = harness!(4, 12);
+        let _ = harness.frame();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        let before = harness.grid.padding();
+        harness.grid.set_padding_pt(&harness.queue, (16.0, 12.0));
+        let after = harness.grid.padding();
+        assert_eq!(after, scaled_padding((16.0, 12.0), SCALE));
+        assert!(after.0 > before.0 && after.1 > before.1);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds);
+        harness.grid.reset_stats();
+        harness.padding = after;
+        harness.size = grid_pixel_size(harness.metrics, 4, 12, after);
+        harness
+            .grid
+            .set_surface_size(&harness.queue, harness.size.0, harness.size.1);
+        harness.feed("H");
+        let frame = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4);
+        assert_eq!(frame.at(0, 0), pixel(BACKGROUND), "the padding");
+        assert!(frame.cell(0, 0).contains(&pixel(FOREGROUND)), "text moved");
+    }
+
+    #[test]
+    fn the_same_padding_or_font_size_does_nothing() {
+        let mut harness = harness!(4, 12);
+        let _ = harness.frame();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness.grid.set_padding_pt(&harness.queue, (8.0, 6.0));
+        harness
+            .grid
+            .set_font_size(&harness.device, &harness.queue, 14.0);
+        harness.grid.reset_stats();
+        let _ = harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds);
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+    }
+
+    #[test]
+    fn a_new_font_size_rebuilds_the_atlas_and_changes_the_cell() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H");
+        let _ = harness.frame();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        let before = harness.grid.cell_metrics();
+        harness
+            .grid
+            .set_font_size(&harness.device, &harness.queue, 20.0);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds + 1);
+        let after = harness.grid.cell_metrics();
+        assert!(after.width > before.width && after.height > before.height);
+        harness.metrics = after;
+        harness.size = grid_pixel_size(after, 4, 12, harness.padding);
+        harness
+            .grid
+            .set_surface_size(&harness.queue, harness.size.0, harness.size.1);
+        harness.grid.reset_stats();
+        let frame = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4);
+        assert!(
+            frame.cell(0, 0).contains(&pixel(FOREGROUND)),
+            "the glyph is drawn again with the new font"
+        );
+    }
+
+    #[test]
+    fn a_new_scale_factor_still_rebuilds_the_atlas() {
+        let mut harness = harness!(4, 12);
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness
+            .grid
+            .set_scale_factor(&harness.device, &harness.queue, SCALE + 1.0);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds + 1);
+        harness
+            .grid
+            .set_scale_factor(&harness.device, &harness.queue, SCALE + 1.0);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds + 1, "same factor");
     }
 
     #[test]
