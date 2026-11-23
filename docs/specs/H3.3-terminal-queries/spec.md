@@ -42,12 +42,12 @@ Las aplicaciones preguntan al terminal quién es, dónde tiene el cursor, cuánt
 | Colores `OSC 10` y `OSC 11` | R7, R10 | Tests de `utrr-term`: la respuesta con terminador BEL y con `ESC \`, el formato de 16 bits, el silencio sin colores y que fijar un valor no se responde ni cambia nada | Pasa (tests de `utrr-term`; falla si el terminador no sigue al de la consulta) |
 | Las consultas no tocan el estado | R1 | Test de `utrr-term`: el cursor, el lápiz, la pantalla y `damaged_rows` no cambian | Pasa (test de `utrr-term`) |
 | La cola está acotada y ordenada | R1, R9, R12 | Tests de `utrr-term`: varias consultas seguidas responden en orden, el desbordamiento descarta sin cambiar lo ya guardado y `ESC c` conserva lo pendiente | Pasa (tests de `utrr-term`; falla sin el límite) |
-| La aplicación responde al PTY | R10, R11 | `scripts/queries.sh` en uTrr: envía cada consulta y muestra la respuesta recibida, que debe coincidir con la tabla del script | Pendiente |
+| La aplicación responde al PTY | R10, R11 | `scripts/queries.sh` en uTrr: envía cada consulta y muestra la respuesta recibida, que debe coincidir con la tabla del script | Pasa (`scripts/queries.sh` en uTrr: 15 de 15 `ok`) |
 | `vttest` | R2–R6 | Manual con `vttest` (instalarlo es decisión del usuario): los menús 1 (cursor), 2 (pantalla) y 6 (informes del terminal); las desviaciones se anotan en el diseño y cada una se corrige o se aplaza con su motivo | Aplazada: se retoma cuando exista el tamaño de fuente (con la fuente actual, demasiado grande, `vttest` necesita demasiado espacio) |
 | DECALN | R13 | Tests de `utrr-term`: rellena de `E`, reinicia región, DECOM y cursor, daña todas las filas e ignora `ESC # 3/4/5/6` | Pasa |
 | DECCOLM | R14 | Tests de `utrr-term`: ignorado sin `?40`, con `?40` cambia a 132 y a 80 columnas, limpia, reinicia región, DECOM y cursor, y `ESC c` olvida `?40` | Pasa |
 | Memoria | R9 | El `footprint` en reposo no cambia respecto a `main` y la cola no retiene memoria al vaciarse | Pasa (`release`, 30 s: 75 MB y +0,10 s de CPU, igual que antes; la cola vacía no retiene memoria) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones tomadas
 Aprobadas por el usuario junto con la spec, incluido instalar `vttest` para la comprobación (y desinstalarlo después).
