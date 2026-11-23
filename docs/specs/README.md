@@ -30,6 +30,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H1.1 Shell en un PTY | [H1.1-pty-shell](H1.1-pty-shell/spec.md) | Verificada |
 | H1.2 Texto en una rejilla | [H1.2-text-grid](H1.2-text-grid/spec.md) | Verificada |
 | H1.3 Tamaño del terminal | [H1.3-terminal-size](H1.3-terminal-size/spec.md) | Verificada |
+| H1.4 Cierre de sesión | [H1.4-shell-exit](H1.4-shell-exit/spec.md) | Verificada |
 
 ### Estados
 

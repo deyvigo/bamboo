@@ -5,7 +5,7 @@ Desarrollo incremental: cada incremento termina con una **demo ejecutable** y un
 | # | Incremento | Demo | Estado |
 |---|---|---|---|
 | 0 | [Esqueleto](historias/incremento-00-esqueleto.md) | Ventana con fondo de color | Terminado |
-| 1 | [Una shell que funciona](historias/incremento-01-shell.md) | Escribir `ls` y ver la salida | En curso |
+| 1 | [Una shell que funciona](historias/incremento-01-shell.md) | Escribir `ls` y ver la salida | Terminado |
 | 2 | [Colores y cursor](historias/incremento-02-colores-cursor.md) | `ls --color`, truecolor, cursores | Pendiente |
 | 3 | [Aplicaciones a pantalla completa](historias/incremento-03-pantalla-completa.md) | `vim`, `htop`, `less` | Pendiente |
 | 4 | [Configuración `.conf` básica](historias/incremento-04-config.md) | Cambiar fuente y colores en caliente | Pendiente |
