@@ -14,4 +14,4 @@
 - [x] `utrr-term` y `utrr-input`: LNM (`CSI 20 h`/`l`), con tests (R18)
 - [x] `vttest`, menús 1, 2 y 6, con las desviaciones anotadas en el diseño
 - [x] Comprobar el `footprint` en reposo (R9)
-- [ ] fmt, clippy, test y CI en verde (todos), también en `fix/vttest-deviations`
+- [x] fmt, clippy, test y CI en verde (todos), también en `fix/vttest-deviations`

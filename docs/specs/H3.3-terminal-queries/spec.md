@@ -2,7 +2,7 @@
 
 Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pantalla-completa.md#h33-consultas-del-terminal)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Las aplicaciones preguntan al terminal quién es, dónde tiene el cursor, cuánto mide y de qué colores es, escribiendo una secuencia en la salida y leyendo la respuesta de la entrada. `Terminal` entiende esas consultas y deja las respuestas en una cola; la aplicación las escribe en el PTY.
@@ -55,7 +55,7 @@ Las aplicaciones preguntan al terminal quién es, dónde tiene el cursor, cuánt
 | DECALN | R13 | Tests de `utrr-term`: rellena de `E`, reinicia región, DECOM y cursor, daña todas las filas e ignora `ESC # 3/4/5/6` | Pasa |
 | DECCOLM | R14 | Tests de `utrr-term`: ignorado sin `?40`, con `?40` cambia a 132 y a 80 columnas, limpia, reinicia región, DECOM y cursor, y `ESC c` olvida `?40` | Pasa |
 | Memoria | R9 | El `footprint` en reposo no cambia respecto a `main` y la cola no retiene memoria al vaciarse | Pasa (`release`, 30 s: 75 MB y +0,10 s de CPU, igual que antes; la cola vacía no retiene memoria) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente (los tests locales pasan; falta la CI de esta rama) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones tomadas
 Aprobadas por el usuario junto con la spec, incluido instalar `vttest` para la comprobación (y desinstalarlo después).
