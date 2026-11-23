@@ -38,7 +38,11 @@ Ejemplo de prueba: `echo '-> => != === >= <= |>'`.
 - **Emoji en color:** un emoji (por ejemplo 😀) sale en color, ocupando dos celdas, con la imagen de la fuente de emoji del sistema (Apple Color Emoji) escalada para caber en el par sin deformarse. El color del texto no lo cambia; el fondo de las celdas y el subrayado se dibujan igual. Las imágenes van a un atlas de color aparte que solo se crea al aparecer el primer emoji (1 MB con las celdas habituales); una sesión sin emoji no lo gasta.
 - **Límites de los emoji:** solo salen en color los que da el sistema. Las secuencias (banderas, parejas y familias con ZWJ, tonos de piel y selectores de variación `U+FE0E`/`U+FE0F`) se escriben como caracteres sueltos, cada uno en su celda, hasta la historia de los combinantes. Si pones una fuente de emoji en `font-family`, sus glifos no se dibujan en color.
 - Los iconos Nerd Font se resuelven por fallback: con una `font-family` de respaldo que los tenga, o con una Nerd Font instalada si el sistema la encuentra. Un icono de la zona privada más ancho que una celda sigue sobre la celda de al lado si está vacía (si hay algo escrito, se recorta a su celda).
-- **Box drawing y Powerline** (U+2500–U+259F y símbolos de separador) se dibujan de forma procedural para que encajen sin huecos entre celdas, independientemente de la fuente.
+- **Líneas, bloques y separadores:** los caracteres de caja (`U+2500`–`U+257F`), los bloques (`U+2580`–`U+259F`) y los separadores de Powerline `U+E0B0`–`U+E0B7` (triángulos, flechas y semicírculos) se dibujan con código y no con el glifo de la fuente, aunque la fuente lo tenga. Así encajan sin huecos entre celdas, en filas y en columnas, con cualquier fuente, tamaño o `line-height`, y no piden fuentes de respaldo.
+  - **Grosor:** una línea clara mide un octavo del ancho de la celda, redondeado y de al menos 1 píxel; la gruesa mide el doble, y una doble son dos líneas claras con un hueco de una entre ellas. Las líneas rectas y los bloques caen en píxeles enteros; las diagonales, los arcos y Powerline se suavizan.
+  - **Sombras:** `░ ▒ ▓` son una cobertura uniforme del 25, 50 y 75 % del color del texto, no una trama de puntos.
+  - **Estilo:** el color es el del texto; la negrita y la cursiva no los cambian.
+  - **Límites:** el resto de separadores de Powerline Extra (`U+E0B8` en adelante), el braille y los sextantes los sigue dibujando la fuente. No hay clave para elegir el grosor ni para volver al glifo de la fuente. `scripts/boxes.sh` los imprime para comprobarlos en la ventana.
 
 ## Ajustes
 
