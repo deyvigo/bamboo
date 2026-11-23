@@ -29,6 +29,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H0.2 Ventana nativa | [H0.2-native-window](H0.2-native-window/spec.md) | En curso |
 | H1.1 Shell en un PTY | [H1.1-pty-shell](H1.1-pty-shell/spec.md) | Verificada |
 | H1.2 Texto en una rejilla | [H1.2-text-grid](H1.2-text-grid/spec.md) | Verificada |
+| H1.3 Tamaño del terminal | [H1.3-terminal-size](H1.3-terminal-size/spec.md) | Verificada |
 
 ### Estados
 
