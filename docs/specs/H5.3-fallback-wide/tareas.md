@@ -25,4 +25,4 @@
 - [x] `utrr-font`: rasterizar a RGBA y escalar al par, con tests (R16, R17, R20)
 - [x] `utrr-render`: atlas de color perezoso, bit en la instancia y `grid.wgsl`, con tests con la GPU (R16, R18, R19)
 - [x] Documentación (R21), comprobación manual y `footprint` sin y con emoji
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] fmt, clippy, test y CI en verde de cada fase

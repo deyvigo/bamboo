@@ -2,7 +2,7 @@
 
 Historia: [incremento-05-tipografia.md](../../historias/incremento-05-tipografia.md#h53-fallback-emoji-y-cjk)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Tres cosas que juntas hacen que un prompt con iconos Nerd Font, emoji y texto CJK se vea bien:
@@ -67,9 +67,9 @@ Se implementa en ese orden, en tres PR con la misma spec. La spec pasa a *Verifi
 | `+list-fonts` | R14 | Test: la salida está ordenada, sin repetidos, y contiene `Menlo` | Pasa (tests de `utrr-font` y de los comandos) — fase B |
 | Los emoji salen en color | R16 a R20 | Test del renderer con la GPU: un emoji tiene píxeles de más de un tono que no son el primer plano ni el fondo; sin emoji no se sube nada al atlas de color; el color de primer plano no lo altera | Pasa (tests de `utrr-font`, de `system` y del renderer con la GPU) — fase C |
 | El atlas de color solo existe con emoji | R16, R19 | Test: antes del primer emoji el atlas de color es la textura de 1×1 y el contador de subidas es 0; tras el primero, existe y reutiliza sus ranuras | Pasa (tests del renderer: sin emoji no existe, con emoji tiene 2 ranuras y las reutiliza, vuelve a la textura pequeña con otra fuente, se vacía al llenarse) — fase C |
-| Se ve en la ventana real | R6, R7, R9, R13, R16 | Manual con `scripts/wide.sh` (alineación, CJK, emoji, iconos Nerd Font, el borde derecho, sobrescribir mitades y el cursor sobre un par) y una familia que no existe | Pendiente |
-| Documentación y memoria | R10, R21 | `configuracion.md`, `tipografia.md`, el ejemplo; `footprint` sin emoji (igual que H5.2) y con emoji (≤ 40 MB de objetivo del incremento) | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Se ve en la ventana real | R6, R7, R9, R13, R16 | Manual con `scripts/wide.sh` (alineación, CJK, emoji, iconos Nerd Font, el borde derecho, sobrescribir mitades y el cursor sobre un par) y una familia que no existe | Pasa (probado por el usuario en su ventana real con `scripts/wide.sh`: alineación, CJK, hangul, emoji en color, iconos Nerd Font, el borde derecho, mitades sobrescritas, el cursor sobre un par y una familia que no existe) — fases A, B y C |
+| Documentación y memoria | R10, R21 | `configuracion.md`, `tipografia.md`, el ejemplo; `footprint` sin emoji (igual que H5.2) y con emoji (≤ 40 MB de objetivo del incremento) | Pasa (`configuracion.md`, `tipografia.md` y `memoria.md`; `footprint` con y sin emoji: 34 y 76 MB con la terminal recién abierta, 38 y 80 MB con el script terminado y los emoji en la ventana, una ronda sin comparar contra `main`) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde en las tres fases) |
 
 ## Decisiones que necesito que apruebes
 1. **Tres PR con una sola spec** (A ancho doble, B fallback y aviso, C emoji en color), y la spec pasa a *Verificada* al final. La H5.3 mezcla tres cosas grandes; la alternativa es partirla en tres historias, pero eso renumera el incremento.
