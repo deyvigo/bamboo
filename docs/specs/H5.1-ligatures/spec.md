@@ -2,7 +2,7 @@
 
 Historia: [incremento-05-tipografia.md](../../historias/incremento-05-tipografia.md#h51-ligaduras)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 El terminal dibuja las ligaduras de la fuente de programación elegida. Las celdas consecutivas de una fila con el mismo estilo se shapean juntas con las características OpenType de `font-features`; una ligadura de N caracteres ocupa N celdas y se dibuja una sola vez. Para poder probarlo con Fira Code y JetBrains Mono, `font-family` elige la fuente principal por nombre (hoy es Menlo fija). `font-features` se aplica en caliente (H4.2).
@@ -39,7 +39,7 @@ El terminal dibuja las ligaduras de la fuente de programación elegida. Las celd
 | Elegir la fuente por nombre | R1 | Tests de búsqueda de familia (encontrada, inexistente con aviso, caras faltantes); manual con `font-family = JetBrains Mono` | Pasa (tests de `load_family`; probado por el usuario con `font-family = FantasqueSansM Nerd Font`) |
 | Documentación | R9 | `configuracion.md`, `tipografia.md` y el ejemplo | Pasa (`configuracion.md`, `tipografia.md`; el ejemplo se valida) |
 | Memoria | R8 | `footprint` en `release` con Menlo y con una fuente de ligaduras; se anota en `memoria.md` | Pasa con una salvedad (FantasqueSansM: 73 MB y 30 MB, pico 115 MB; Menlo no se midió; ver `memoria.md`) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa en local (fmt, clippy y test); falta la CI |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (fmt, clippy y test en local y la CI en verde) |
 
 ## Decisiones que necesito que apruebes
 1. **`font-family` se aplica a medias aquí.** Hace falta elegir la fuente principal para ver ligaduras (ahora es Menlo fija y no hay Fira Code ni JetBrains Mono instaladas en esta máquina). El fallback, el aviso por familia inexistente en una lista y `+list-fonts` siguen en H5.3. La alternativa es adelantar todo H5.3, pero mezcla dos historias.

@@ -10,5 +10,5 @@
 - [x] Actualizar `configuracion.md`, `tipografia.md` y el ejemplo (R9)
 - [x] Comprobación manual en la ventana real, con FantasqueSansM Nerd Font (R1, R4, R7)
 - [x] `footprint` con una fuente de ligaduras, anotado en `memoria.md` (R8); Menlo sin medir
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
 - [x] Añadir JetBrains Mono Regular y su licencia a `crates/utrr-font/tests/fonts/` y usarla en los tests
