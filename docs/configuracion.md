@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features` y la primera `font-family`. Las demás líneas de `font-family` (el fallback) se leen y se validan, pero no se usan hasta H5.3. El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor` y la primera `font-family`. Las demás líneas de `font-family` (el fallback) se leen y se validan, pero no se usan hasta H5.3. El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -38,7 +38,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `font-weight` | enum | `regular` | Peso del texto normal |
 | `font-weight-bold` | enum | `bold` | Peso del texto en negrita |
 | `font-features` | lista | `calt, liga` | Características OpenType separadas por comas; el prefijo `-` desactiva (`-liga, -calt`). Se aplica al guardar |
-| `font-ligatures-cursor` | `break` \| `keep` | `break` | Romper la ligadura bajo el cursor (llega en H5.2; hasta entonces la ligadura se queda entera) |
+| `font-ligatures-cursor` | `keep` \| `break` | `keep` | Qué hace una ligadura cuando el cursor está encima: `keep` la deja entera y `break` dibuja sus caracteres sueltos, para editarlos. Rompe mientras el cursor es visible, sin mirar el parpadeo ni el foco. Se aplica al guardar |
 | `line-height` | número | `1.0` | Multiplicador de altura de línea |
 | `letter-spacing` | número | `0` | Espaciado adicional en píxeles |
 

@@ -47,6 +47,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H4.5 Transparencia | [H4.5-background-opacity](H4.5-background-opacity/spec.md) | Verificada |
 | H4.6 Estilo del parpadeo del cursor | [H4.6-cursor-blink-style](H4.6-cursor-blink-style/spec.md) | Verificada |
 | H5.1 Ligaduras | [H5.1-ligatures](H5.1-ligatures/spec.md) | Verificada |
+| H5.2 Edición con ligaduras | [H5.2-ligature-break](H5.2-ligature-break/spec.md) | En curso |
 
 ### Estados
 
