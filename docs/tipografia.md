@@ -8,9 +8,11 @@ font-family = Symbols Nerd Font    # fallback
 font-size = 14
 ```
 
-La primera `font-family` es la principal; las siguientes se consultan en orden cuando falta un glifo. Si ninguna tiene el carácter, se usa una fuente del sistema (emoji, CJK). Si una familia no existe se muestra un aviso con su nombre.
+La primera `font-family` es la principal; las siguientes se consultan en orden cuando falta un glifo. Si ninguna tiene el carácter, se usa una fuente que da el sistema (CJK, símbolos, emoji), y si nadie lo tiene se dibuja el `.notdef` de la principal. Si una familia no existe se salta y se avisa por su nombre en el log y en el título de la ventana (`font family not found: X`).
 
-> **Estado (H5.1):** solo se usa la primera `font-family`, buscada por nombre en `/System/Library/Fonts`, `/Library/Fonts` y `~/Library/Fonts` (y sus subcarpetas); si no existe se usa Menlo y se avisa en el log. El fallback entre familias llega en H5.3. Las fuentes variables se dibujan con su peso por defecto: la negrita real de una variable llega en H5.5. `utrr +list-fonts` lista las disponibles.
+Las familias se buscan por nombre en `/System/Library/Fonts`, `/Library/Fonts` y `~/Library/Fonts` (y sus subcarpetas); si ninguna existe se usa Menlo. Una familia de respaldo no se abre hasta que un carácter la necesita, así que una sesión de texto normal no gasta memoria en ellas. `utrr +list-fonts` lista las disponibles.
+
+> **Límites del respaldo:** la fuente que da el sistema se dibuja con CoreText, con una sola cara (sin su negrita ni su cursiva), sin ligaduras ni `font-features`, y al tamaño de la celda de la principal. Las fuentes variables se dibujan con su peso por defecto: la negrita real de una variable llega en H5.5.
 
 ## Ligaduras
 
@@ -33,8 +35,8 @@ Ejemplo de prueba: `echo '-> => != === >= <= |>'`.
 ## Caracteres anchos y símbolos
 
 - Los caracteres de doble ancho (CJK, emoji) ocupan 2 celdas, calculado con `unicode-width`. En la rejilla son una celda izquierda con el carácter y una derecha vacía con su mismo estilo; el glifo se dibuja repartido en las dos y el cursor sobre cualquiera de las dos mitades cubre el par. Si queda en la última columna, pasa a la línea siguiente (con auto-wrap) o se descarta. Escribir, borrar o insertar sobre una mitad deja la otra en blanco. Los caracteres de ancho ambiguo ocupan una celda, y los de ancho cero y los combinantes siguen ocupando una (hasta una historia propia).
-- **Estado (H5.3 fase A):** el ancho doble ya funciona, pero hasta la fase B (fallback) la fuente por defecto no tiene glifos CJK ni emoji y se ven como el cuadro `.notdef`; los emoji en color llegan con la fase C.
-- Los iconos Nerd Font se resuelven por fallback.
+- **Estado (H5.3 fase B):** CJK, hangul, símbolos e iconos salen del fallback. Los emoji se dibujan como una silueta del color del texto; en color llegan con la fase C.
+- Los iconos Nerd Font se resuelven por fallback: con una `font-family` de respaldo que los tenga, o con una Nerd Font instalada si el sistema la encuentra. Un icono de la zona privada más ancho que una celda sigue sobre la celda de al lado si está vacía (si hay algo escrito, se recorta a su celda).
 - **Box drawing y Powerline** (U+2500–U+259F y símbolos de separador) se dibujan de forma procedural para que encajen sin huecos entre celdas, independientemente de la fuente.
 
 ## Ajustes
