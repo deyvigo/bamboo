@@ -154,6 +154,7 @@ impl Gui {
         }
 
         renderer.set_blink_style(settings.blink_style);
+        renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
         let mut terminal = Terminal::new(rows, cols);
         terminal.set_default_cursor_style(settings.cursor_style);
@@ -287,6 +288,10 @@ impl Gui {
             if changes.font_features {
                 self.renderer.set_font_features(&new.font_features);
             }
+        }
+        if changes.ligatures_cursor {
+            self.renderer
+                .set_break_at_cursor(new.break_ligatures_at_cursor);
         }
         if changes.colors {
             self.renderer.set_colors(
