@@ -1,6 +1,6 @@
 # Tareas H5.3
 
-- [ ] Aprobar las decisiones de la spec
+- [x] Aprobar las decisiones de la spec
 - [x] `scripts/wide.sh` para probar a mano los caracteres anchos
 
 **A. Ancho doble**
@@ -10,7 +10,7 @@
 - [x] `utrr-render`: celdas `WIDE`/`SPACER` en `shape_row`, con tests con la GPU (R6, R8)
 - [x] `utrr-render` y `grid.wgsl`: el cursor sobre el par, con tests (R7)
 - [x] Documentación de la fase A
-- [ ] Comprobación manual de la fase A con `scripts/wide.sh` y CI en verde
+- [x] Comprobación manual de la fase A con `scripts/wide.sh` y CI en verde
 
 **B. Fallback y aviso**
 - [x] Sonda de CoreText para el respaldo del sistema (decisión 2): sirve para elegir y para dibujar, no para abrir el archivo
@@ -19,10 +19,10 @@
 - [x] `utrr-app`: avisos de familia ausente en el log y el título, con tests (R13)
 - [x] `utrr +list-fonts`, con tests (R14)
 - [x] Documentación de la fase B
-- [ ] Comprobación manual de la fase B con `scripts/wide.sh` y una familia inexistente, y CI en verde
+- [x] Comprobación manual de la fase B con `scripts/wide.sh` y una familia inexistente, y CI en verde
 
 **C. Emoji en color**
-- [ ] `utrr-font`: rasterizar a RGBA y escalar al par, con tests (R16, R17, R20)
-- [ ] `utrr-render`: atlas de color perezoso, bit en la instancia y `grid.wgsl`, con tests con la GPU (R16, R18, R19)
-- [ ] Documentación (R21), comprobación manual y `footprint` sin y con emoji
+- [x] `utrr-font`: rasterizar a RGBA y escalar al par, con tests (R16, R17, R20)
+- [x] `utrr-render`: atlas de color perezoso, bit en la instancia y `grid.wgsl`, con tests con la GPU (R16, R18, R19)
+- [x] Documentación (R21), comprobación manual y `footprint` sin y con emoji
 - [ ] fmt, clippy, test y CI en verde de cada fase
