@@ -47,8 +47,6 @@ pub(crate) const PENDING: &[&str] = &[
     "line-height",
     "letter-spacing",
     "selection-background",
-    "background-opacity",
-    "background-blur",
     "window-save-state",
     "tab-bar-height",
     "tab-show-close-button",
@@ -125,6 +123,12 @@ fn boolean(text: &str) -> Result<bool, Invalid> {
         _ => Err(Invalid),
     }
 }
+
+/// The intensity `background-blur = true` stands for, the one Ghostty uses.
+const BLUR_TRUE: u32 = 20;
+
+/// The highest `background-blur` intensity.
+const BLUR_MAX: u32 = 100;
 
 fn color(text: &str) -> Result<Color, Invalid> {
     Color::parse(text).map_err(|_| Invalid)
@@ -321,6 +325,47 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.cursor_blink = Config::default().cursor_blink,
         show: |config| vec![config.cursor_blink.to_string()],
+    },
+    Key {
+        name: "background-opacity",
+        description: "How much of the default background shows: 1 is opaque and 0 is invisible. Text, colored backgrounds and the cursor stay opaque.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 1",
+        template: "background-opacity = 1",
+        apply: |config, value| {
+            let opacity: f32 = value.parse().map_err(|_| Invalid)?;
+            if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+                return Err(Invalid);
+            }
+            config.background_opacity = opacity;
+            Ok(())
+        },
+        reset: |config| config.background_opacity = Config::default().background_opacity,
+        show: |config| vec![config.background_opacity.to_string()],
+    },
+    Key {
+        name: "background-blur",
+        description: "Blurs what is behind the window. It shows only when background-opacity is below 1. `true` is intensity 20.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "true, false or a whole number from 0 to 100",
+        template: "background-blur = false",
+        apply: |config, value| {
+            config.background_blur = match value {
+                "true" => BLUR_TRUE,
+                "false" => 0,
+                _ => integer(value, BLUR_MAX)?,
+            };
+            Ok(())
+        },
+        reset: |config| config.background_blur = Config::default().background_blur,
+        show: |config| {
+            vec![match config.background_blur {
+                0 => "false".to_string(),
+                blur => blur.to_string(),
+            }]
+        },
     },
 ];
 
