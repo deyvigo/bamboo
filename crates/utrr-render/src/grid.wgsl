@@ -1,3 +1,6 @@
+// The steps of the expand animation of the cursor, see `CURSOR_STEPS` in grid.rs.
+const CURSOR_STEPS: f32 = 16.0;
+
 // Draws one quad per terminal cell. Each quad samples the glyph atlas for the cell's
 // coverage and mixes the background and foreground colors with it, then draws the
 // underline, the strikethrough and the cursor over the result.
@@ -9,7 +12,7 @@ struct Uniforms {
     slots_per_row: u32,
     baseline: u32,
     cursor_color: u32, // 0xAABBGGRR
-    padding: u32,
+    background: u32,   // 0xAABBGGRR, the terminal background
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -30,10 +33,15 @@ struct VertexOutput {
     @location(2) @interpolate(flat) fg: u32,
     @location(3) @interpolate(flat) bg: u32,
     @location(4) @interpolate(flat) decoration: u32,
+    @location(5) @interpolate(flat) fraction: f32,
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutput {
+fn vs_main(
+    @builtin(vertex_index) index: u32,
+    @builtin(instance_index) instance_index: u32,
+    instance: Instance,
+) -> VertexOutput {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
@@ -53,6 +61,9 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutpu
     out.fg = instance.fg;
     out.bg = instance.bg;
     out.decoration = instance.decoration;
+    // Only the animated cursor instances use it: their index in the cursor buffer is the
+    // animation step.
+    out.fraction = f32(instance_index) / CURSOR_STEPS;
     return out;
 }
 
@@ -136,9 +147,23 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // The cursor goes last so it also covers an underline. Code 1, the block, is drawn on
-    // the CPU by swapping the colors.
+    // the CPU by swapping the colors, except when it is animated (bit 31).
     let cursor = (frag.decoration >> 28u) & 7u;
-    if cursor >= 2u {
+    let animated = (frag.decoration >> 31u) == 1u;
+    // Whether the pixel is inside the animated band: centered vertically, except for the
+    // underline, which is centered horizontally.
+    var inside = true;
+    if animated {
+        if cursor == 2u {
+            inside = abs(p.x - u.cell.x * 0.5) < frag.fraction * u.cell.x * 0.5;
+        } else {
+            inside = abs(p.y - u.cell.y * 0.5) < frag.fraction * u.cell.y * 0.5;
+        }
+    }
+    if animated && cursor == 1u && inside {
+        color = mix(unpack(u.cursor_color), unpack(u.background), coverage);
+    }
+    if cursor >= 2u && inside {
         let t = thickness();
         let bottom = p.y >= u.cell.y - t;
         let left = p.x < t;

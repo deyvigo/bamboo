@@ -2,7 +2,7 @@ use utrr_font::{CellMetrics, Font};
 use utrr_term::Terminal;
 
 use crate::grid::GridRenderer;
-pub use crate::grid::GridSettings;
+pub use crate::grid::{BlinkStyle, GridSettings};
 
 /// Errors raised while setting up the GPU.
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +142,17 @@ impl Renderer {
     /// nothing is uploaded.
     pub fn set_blink_on(&mut self, blink_on: bool) {
         self.grid.set_blink_on(blink_on);
+    }
+
+    /// Sets how much of the blinking cursor shows, from 0 (hidden) to 1 (full size).
+    /// Nothing is uploaded.
+    pub fn set_cursor_level(&mut self, level: f32) {
+        self.grid.set_cursor_level(level);
+    }
+
+    /// Chooses how the cursor blinks.
+    pub fn set_blink_style(&mut self, style: BlinkStyle) {
+        self.grid.set_blink_style(style);
     }
 
     /// The size of one grid cell in physical pixels.

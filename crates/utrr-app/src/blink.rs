@@ -3,6 +3,13 @@ use std::time::{Duration, Instant};
 /// How long the cursor stays on and off while it blinks.
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
+/// How long a change of phase takes with the expand style: the cursor shrinks or grows
+/// during it and stays still the rest of the phase.
+pub const EXPAND_TRANSITION: Duration = Duration::from_millis(150);
+
+/// How often the loop wakes up to draw a frame while the cursor is animating.
+pub const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
 /// How long without activity (keys, output, focus) before the cursor stops blinking and
 /// stays on. `None` blinks forever. Presenting a frame every interval keeps the GPU's
 /// working memory resident (about 42 MB), so the configuration file will let the user
@@ -18,24 +25,36 @@ pub const BLINK_TIMEOUT: Option<Duration> = None;
 pub struct Blink {
     interval: Duration,
     timeout: Option<Duration>,
+    /// How long a flip takes to show; zero flips at once.
+    transition: Duration,
     on: bool,
     next: Instant,
     last_activity: Instant,
+    /// When the phase last flipped, while its transition may still be running.
+    last_flip: Option<Instant>,
 }
 
 impl Blink {
     /// Starts in the "on" phase, with activity just now.
-    pub fn new(interval: Duration, timeout: Option<Duration>, now: Instant) -> Self {
+    pub fn new(
+        interval: Duration,
+        timeout: Option<Duration>,
+        transition: Duration,
+        now: Instant,
+    ) -> Self {
         Self {
             interval,
             timeout,
+            transition,
             on: true,
             next: now + interval,
             last_activity: now,
+            last_flip: None,
         }
     }
 
-    /// Whether the cursor is in the "on" phase.
+    /// Whether the cursor is in the "on" phase. The app reads [`Self::level`] instead.
+    #[cfg(test)]
     pub fn is_on(&self) -> bool {
         self.on
     }
@@ -47,6 +66,8 @@ impl Blink {
         self.on = true;
         self.next = now + self.interval;
         self.last_activity = now;
+        // Full size at once, without a transition.
+        self.last_flip = None;
     }
 
     /// Whether the cursor has gone without activity for the whole timeout. Never true
@@ -59,6 +80,7 @@ impl Blink {
     /// Leaves the cursor on without registering activity. Returns whether the phase
     /// changed, which means the cursor must be redrawn.
     pub fn settle(&mut self) -> bool {
+        self.last_flip = None;
         !std::mem::replace(&mut self.on, true)
     }
 
@@ -72,19 +94,50 @@ impl Blink {
         }
         self.on = !self.on;
         self.next = now + self.interval;
+        self.last_flip = Some(now);
         true
     }
 
+    /// How much of the cursor shows, from 0 (hidden) to 1 (full size). Without a
+    /// transition it is 1 while on and 0 while off. With one, it follows a smooth curve
+    /// during the transition that starts at each flip.
+    pub fn level(&self, now: Instant) -> f32 {
+        let target = if self.on { 1.0 } else { 0.0 };
+        let Some(flip) = self.last_flip else {
+            return target;
+        };
+        if self.transition.is_zero() {
+            return target;
+        }
+        let progress = (now.saturating_duration_since(flip).as_secs_f32()
+            / self.transition.as_secs_f32())
+        .min(1.0);
+        // Smoothstep: slow at both ends.
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        if self.on { eased } else { 1.0 - eased }
+    }
+
+    /// Whether a transition is still running.
+    pub fn animating(&self, now: Instant) -> bool {
+        self.last_flip
+            .is_some_and(|flip| now.saturating_duration_since(flip) < self.transition)
+    }
+
     /// When the event loop must wake up next: the next flip or the end of the timeout,
-    /// whichever comes first. `None` when the cursor does not blink (`active` is false)
+    /// whichever comes first, or the next frame while a transition is running. `None` when the cursor does not blink (`active` is false)
     /// or has already timed out, so nothing needs a timer.
     pub fn deadline(&self, active: bool, now: Instant) -> Option<Instant> {
         if !active || self.expired(now) {
             return None;
         }
-        Some(match self.timeout {
+        let wake = match self.timeout {
             Some(timeout) => self.next.min(self.last_activity + timeout),
             None => self.next,
+        };
+        Some(if self.animating(now) {
+            wake.min(now + FRAME_INTERVAL)
+        } else {
+            wake
         })
     }
 }
@@ -98,12 +151,15 @@ mod tests {
 
     fn blink() -> (Blink, Instant) {
         let start = Instant::now();
-        (Blink::new(INTERVAL, Some(TIMEOUT), start), start)
+        (
+            Blink::new(INTERVAL, Some(TIMEOUT), Duration::ZERO, start),
+            start,
+        )
     }
 
     fn forever() -> (Blink, Instant) {
         let start = Instant::now();
-        (Blink::new(INTERVAL, None, start), start)
+        (Blink::new(INTERVAL, None, Duration::ZERO, start), start)
     }
 
     fn ms(value: u64) -> Duration {
@@ -257,5 +313,97 @@ mod tests {
     #[test]
     fn the_app_blinks_forever_by_default() {
         assert_eq!(BLINK_TIMEOUT, None);
+    }
+
+    const TRANSITION: Duration = Duration::from_millis(100);
+
+    fn expanding() -> (Blink, Instant) {
+        let start = Instant::now();
+        (Blink::new(INTERVAL, None, TRANSITION, start), start)
+    }
+
+    #[test]
+    fn without_a_transition_the_level_is_on_or_off() {
+        let (mut blink, start) = blink();
+        assert_eq!(blink.level(start), 1.0);
+        assert!(blink.tick(start + INTERVAL));
+        assert_eq!(blink.level(start + INTERVAL), 0.0);
+        assert!(!blink.animating(start + INTERVAL));
+    }
+
+    #[test]
+    fn the_level_is_full_before_the_first_flip() {
+        let (blink, start) = expanding();
+        assert_eq!(blink.level(start), 1.0);
+        assert!(!blink.animating(start));
+    }
+
+    #[test]
+    fn a_flip_off_shrinks_the_cursor_during_the_transition() {
+        let (mut blink, start) = expanding();
+        let flip = start + INTERVAL;
+        assert!(blink.tick(flip));
+        assert_eq!(blink.level(flip), 1.0, "it starts at full size");
+        assert!(blink.animating(flip));
+        let middle = blink.level(flip + TRANSITION / 2);
+        assert!((middle - 0.5).abs() < 1e-6, "{middle}");
+        assert_eq!(blink.level(flip + TRANSITION), 0.0);
+        assert!(!blink.animating(flip + TRANSITION));
+        assert_eq!(blink.level(flip + INTERVAL / 2), 0.0, "still while off");
+    }
+
+    #[test]
+    fn a_flip_on_grows_the_cursor_during_the_transition() {
+        let (mut blink, start) = expanding();
+        assert!(blink.tick(start + INTERVAL));
+        let flip = start + INTERVAL * 2;
+        assert!(blink.tick(flip));
+        assert_eq!(blink.level(flip), 0.0, "it starts hidden");
+        let middle = blink.level(flip + TRANSITION / 2);
+        assert!((middle - 0.5).abs() < 1e-6, "{middle}");
+        assert_eq!(blink.level(flip + TRANSITION), 1.0);
+    }
+
+    #[test]
+    fn the_level_never_goes_backwards_during_a_transition() {
+        let (mut blink, start) = expanding();
+        assert!(blink.tick(start + INTERVAL));
+        let flip = start + INTERVAL * 2;
+        assert!(blink.tick(flip));
+        let mut previous = -1.0;
+        for step in 0..=20u32 {
+            let level = blink.level(flip + TRANSITION * step / 20);
+            assert!(level >= previous, "step {step}");
+            assert!((0.0..=1.0).contains(&level));
+            previous = level;
+        }
+    }
+
+    #[test]
+    fn activity_cancels_the_transition() {
+        let (mut blink, start) = expanding();
+        let flip = start + INTERVAL;
+        assert!(blink.tick(flip));
+        let now = flip + TRANSITION / 2;
+        blink.reset(now);
+        assert_eq!(blink.level(now), 1.0);
+        assert!(!blink.animating(now));
+    }
+
+    #[test]
+    fn it_wakes_up_every_frame_during_a_transition_and_only_at_the_flip_after_it() {
+        let (mut blink, start) = expanding();
+        let flip = start + INTERVAL;
+        assert!(blink.tick(flip));
+        assert_eq!(blink.deadline(true, flip), Some(flip + FRAME_INTERVAL));
+        let after = flip + TRANSITION;
+        assert_eq!(blink.deadline(true, after), Some(flip + INTERVAL));
+        assert_eq!(blink.deadline(false, flip), None);
+    }
+
+    #[test]
+    fn the_expand_transition_fits_in_the_blink_interval() {
+        assert!(EXPAND_TRANSITION < BLINK_INTERVAL);
+        assert!(FRAME_INTERVAL < EXPAND_TRANSITION);
     }
 }
