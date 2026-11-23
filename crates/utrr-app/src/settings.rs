@@ -75,17 +75,36 @@ pub fn window_title(warnings: &[Warning], main: Option<&Path>) -> String {
     }
 }
 
-/// The warnings for the font families that were not found, which the window shows
-/// besides the ones of the configuration.
-pub fn missing_font_warnings(missing: &[String]) -> Vec<Warning> {
-    missing
+/// The missing families the window must tell about: the ones `families` names before the
+/// font that ended up as the main one, which the user wanted to see and does not. If none
+/// was found, all of them. A fallback family that is missing only goes to the log.
+pub fn missing_before_main(families: &[String], missing: &[String]) -> Vec<String> {
+    families
         .iter()
-        .map(|family| Warning {
-            file: None,
-            line: None,
-            message: format!("font family not found: {family}"),
-        })
+        .take_while(|family| missing.contains(family))
+        .cloned()
         .collect()
+}
+
+/// [`window_title`] plus the font families `font-family` names that are not installed,
+/// each by its name: they are not configuration errors, so they are not counted with
+/// them and `utrr +validate-config` does not know them.
+pub fn window_title_with_fonts(
+    warnings: &[Warning],
+    missing: &[String],
+    main: Option<&Path>,
+) -> String {
+    let title = window_title(warnings, main);
+    let fonts = match missing {
+        [] => return title,
+        [family] => format!("font family not found: {family}"),
+        many => format!("fonts not found: {}", many.join(", ")),
+    };
+    if warnings.is_empty() {
+        format!("{title}: {fonts}")
+    } else {
+        format!("{title}; {fonts}")
+    }
 }
 
 /// What differs between two [`Settings`], so a reload touches only that.
@@ -328,34 +347,53 @@ mod tests {
         assert!(both.diff(&both.clone()).is_empty());
     }
 
+    fn names(families: &[&str]) -> Vec<String> {
+        families.iter().map(|name| (*name).to_string()).collect()
+    }
+
     #[test]
-    fn a_missing_family_is_a_warning_with_its_name() {
-        assert!(missing_font_warnings(&[]).is_empty());
-        let warnings = missing_font_warnings(&["Fira Code".to_string(), "Nope".to_string()]);
-        let messages: Vec<_> = warnings.iter().map(|w| w.message.as_str()).collect();
+    fn the_title_names_every_missing_family() {
+        assert_eq!(window_title_with_fonts(&[], &[], None), "uTrr");
         assert_eq!(
-            messages,
-            [
-                "font family not found: Fira Code",
-                "font family not found: Nope"
-            ]
+            window_title_with_fonts(&[], &names(&["asdasd"]), None),
+            "uTrr: font family not found: asdasd"
         );
-        assert!(
-            warnings
-                .iter()
-                .all(|w| w.file.is_none() && w.line.is_none())
+        assert_eq!(
+            window_title_with_fonts(&[], &names(&["asdasd", "Symbols Nerd Font"]), None),
+            "uTrr: fonts not found: asdasd, Symbols Nerd Font"
         );
     }
 
     #[test]
-    fn the_title_names_one_missing_family_and_counts_several() {
-        let one = missing_font_warnings(&["Nope".to_string()]);
+    fn only_the_families_before_the_main_font_are_told_about() {
+        let all = names(&["Fantasque", "Symbols"]);
+        assert!(missing_before_main(&all, &names(&["Symbols"])).is_empty());
         assert_eq!(
-            window_title(&one, None),
-            "uTrr: configuration error: font family not found: Nope"
+            missing_before_main(&all, &names(&["Fantasque"])),
+            ["Fantasque"]
         );
-        let two = missing_font_warnings(&["A".to_string(), "B".to_string()]);
-        assert!(window_title(&two, None).starts_with("uTrr: 2 configuration errors"));
+        assert_eq!(
+            missing_before_main(&all, &names(&["Fantasque", "Symbols"])),
+            ["Fantasque", "Symbols"]
+        );
+        assert!(missing_before_main(&all, &[]).is_empty());
+        assert!(missing_before_main(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn missing_families_are_not_counted_as_configuration_errors() {
+        let title = window_title_with_fonts(&[], &names(&["A", "B", "C"]), None);
+        assert!(!title.contains("configuration error"), "{title}");
+        assert!(!title.contains("validate-config"), "{title}");
+    }
+
+    #[test]
+    fn the_title_keeps_the_configuration_errors_and_adds_the_families() {
+        let broken = warnings("font-sze = 12\n");
+        let only_config = window_title_with_fonts(&broken, &[], None);
+        assert_eq!(only_config, window_title(&broken, None));
+        let both = window_title_with_fonts(&broken, &names(&["Nope"]), None);
+        assert_eq!(both, format!("{only_config}; font family not found: Nope"));
     }
 
     #[test]

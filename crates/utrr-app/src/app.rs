@@ -25,7 +25,7 @@ use winit::{
 use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::pointer::{self, Pointer};
-use crate::settings::{Changes, Settings, missing_font_warnings, window_title};
+use crate::settings::{Changes, Settings, missing_before_main, window_title_with_fonts};
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -70,7 +70,7 @@ struct Gui {
     /// What the title is made of: the mistakes of the configuration, the families
     /// `font-family` names that are not installed and the main file for the first.
     config_warnings: Vec<utrr_config::Warning>,
-    font_warnings: Vec<utrr_config::Warning>,
+    missing_fonts: Vec<String>,
     main_config: Option<PathBuf>,
     renderer: Renderer,
     terminal: SharedTerminal,
@@ -109,7 +109,7 @@ impl Gui {
         config_files: &[PathBuf],
     ) -> anyhow::Result<Self> {
         let main_config = config_files.first().cloned();
-        let title = window_title(&config_warnings, main_config.as_deref());
+        let title = window_title_with_fonts(&config_warnings, &[], main_config.as_deref());
         let attributes = Window::default_attributes()
             .with_title(&title)
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
@@ -120,7 +120,7 @@ impl Gui {
         let scale_factor = window.scale_factor();
 
         // Size the window to fit the grid exactly, now that the cell size is known.
-        let (font, font_warnings) = load_font(settings, scale_factor)?;
+        let (font, missing_fonts) = load_font(settings, scale_factor)?;
         let size = initial_window_size(&font, scale_factor, settings.padding_pt);
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
@@ -185,7 +185,7 @@ impl Gui {
             window,
             title,
             config_warnings,
-            font_warnings,
+            missing_fonts,
             main_config,
             renderer,
             terminal,
@@ -272,13 +272,11 @@ impl Gui {
     /// Sets the title the mistakes of the configuration and the missing font families
     /// make. The window is only touched when the title changes.
     fn refresh_title(&mut self) {
-        let all: Vec<_> = self
-            .config_warnings
-            .iter()
-            .chain(&self.font_warnings)
-            .cloned()
-            .collect();
-        let title = window_title(&all, self.main_config.as_deref());
+        let title = window_title_with_fonts(
+            &self.config_warnings,
+            &self.missing_fonts,
+            self.main_config.as_deref(),
+        );
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
@@ -298,9 +296,9 @@ impl Gui {
             // A new family may have another cell size: the font is loaded at the new size
             // and brings the features along.
             match load_font(&new, self.window.scale_factor()) {
-                Ok((font, warnings)) => {
+                Ok((font, missing)) => {
                     self.renderer.set_font(font);
-                    self.font_warnings = warnings;
+                    self.missing_fonts = missing;
                     self.refresh_title();
                 }
                 Err(error) => tracing::warn!(%error, "keeping the font in use"),
@@ -613,19 +611,20 @@ const OPTION_AS_META: OptionAsMeta = OptionAsMeta::None;
 
 /// Loads the fonts the settings ask for, with their features.
 ///
-/// A family that is not installed is logged by name, returned as a warning for the title of
-/// the window and left out; if none is installed the system's monospace font is the main one.
+/// A family that is not installed is logged by name and left out; if none is installed the
+/// system's monospace font is the main one. Returns the ones the title of the window tells
+/// about: those named before the main font (see [`missing_before_main`]).
 fn load_font(
     settings: &Settings,
     scale_factor: f64,
-) -> Result<(Font, Vec<utrr_config::Warning>), utrr_font::FontError> {
+) -> Result<(Font, Vec<String>), utrr_font::FontError> {
     let (mut font, missing) =
         Font::load_families(&settings.font_family, settings.font_size_pt, scale_factor)?;
     for family in &missing {
         tracing::warn!(family, "font family not found");
     }
     font.set_features(&settings.font_features);
-    Ok((font, missing_font_warnings(&missing)))
+    Ok((font, missing_before_main(&settings.font_family, &missing)))
 }
 
 /// How long a change of the blink phase takes to show with `style`.
