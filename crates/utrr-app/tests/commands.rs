@@ -63,7 +63,7 @@ fn a_mistake_in_the_file_is_reported_with_its_line_and_the_rest_applies() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(output.status.code(), Some(0));
     assert!(
-        text(&output.stderr).contains("line 2"),
+        text(&output.stderr).contains(":2:"),
         "{}",
         text(&output.stderr)
     );
@@ -91,4 +91,67 @@ fn an_unknown_option_exits_with_code_2() {
     let output = utrr(&["+show-config", "--nope"], None);
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("unknown option `--nope`"));
+}
+
+#[test]
+fn validate_config_says_valid_for_a_good_file_and_opens_no_window() {
+    let path = config_file("valid", "font-size = 12\n# comment\ntheme = dark\n");
+    let output = utrr(&["+validate-config"], Some(&path));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stdout), format!("{}: valid\n", path.display()));
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+}
+
+#[test]
+fn validate_config_reports_each_mistake_as_file_line_message_and_exits_with_1() {
+    let path = config_file(
+        "broken",
+        "font-sze = 12\nbackground = #000000\ncursor-style = line\n",
+    );
+    let output = utrr(&["+validate-config"], Some(&path));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output.status.code(), Some(1));
+    let shown = path.display();
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "{shown}:1: unknown key `font-sze`; did you mean `font-size`?\n\
+             {shown}:3: `cursor-style` expects block, bar or underline, found `line`\n"
+        )
+    );
+    assert_eq!(text(&output.stdout), format!("{shown}: 2 errors\n"));
+}
+
+#[test]
+fn validate_config_with_a_path_checks_that_file() {
+    let path = config_file("given", "bogus\n");
+    let output = utrr(&["+validate-config", path.to_str().unwrap()], None);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains(":1: expected `key = value`"));
+}
+
+#[test]
+fn validate_config_with_a_missing_path_exits_with_1() {
+    let output = utrr(&["+validate-config", "/nonexistent/utrr.conf"], None);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).starts_with("/nonexistent/utrr.conf: cannot read the file"));
+}
+
+#[test]
+fn validate_config_without_any_file_is_valid() {
+    let output = utrr(&["+validate-config"], None);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout),
+        "no configuration file found; the defaults apply\n"
+    );
+}
+
+#[test]
+fn validate_config_with_a_wrong_use_exits_with_2() {
+    let output = utrr(&["+validate-config", "--strict"], None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("usage: utrr +validate-config [FILE]"));
 }

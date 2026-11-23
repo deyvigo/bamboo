@@ -23,7 +23,7 @@ use winit::{
 
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::pointer::{self, Pointer};
-use crate::settings::{Changes, Settings};
+use crate::settings::{Changes, Settings, window_title};
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -63,6 +63,8 @@ fn lock(terminal: &SharedTerminal) -> MutexGuard<'_, Terminal> {
 
 struct Gui {
     window: Arc<Window>,
+    /// The title the window has now: it says whether the configuration has mistakes.
+    title: String,
     renderer: Renderer,
     terminal: SharedTerminal,
     /// Set while an `Output` event is queued, so output bursts wake the loop once.
@@ -96,9 +98,10 @@ impl Gui {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<UserEvent>,
         settings: &Settings,
+        title: String,
     ) -> anyhow::Result<Self> {
         let attributes = Window::default_attributes()
-            .with_title("uTrr")
+            .with_title(&title)
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
             .with_inner_size(PROVISIONAL_SIZE);
         let window = Arc::new(event_loop.create_window(attributes)?);
@@ -162,6 +165,7 @@ impl Gui {
 
         let gui = Self {
             window,
+            title,
             renderer,
             terminal,
             output_pending,
@@ -206,14 +210,15 @@ impl Gui {
     /// configuration as it is.
     fn reload_config(&mut self) {
         let started = Instant::now();
-        let (config, warnings) = utrr_config::read_config();
-        for warning in warnings {
+        let loaded = utrr_config::read_config();
+        for warning in &loaded.warnings {
             tracing::warn!("configuration: {warning}");
         }
-        let Some(config) = config else {
+        let Some(config) = loaded.config else {
             tracing::warn!("configuration: no file could be read, keeping the current one");
             return;
         };
+        self.show_config_errors(&loaded.warnings);
         let changes = self.apply_settings(Settings::from_config(&config));
         if changes.is_empty() {
             tracing::info!("configuration reloaded: nothing changed");
@@ -223,6 +228,16 @@ impl Gui {
                 elapsed_us = started.elapsed().as_micros() as u64,
                 "configuration reloaded"
             );
+        }
+    }
+
+    /// Puts the mistakes of the configuration in the title of the window, or takes them
+    /// out when there are none. The window is only touched when the title changes.
+    fn show_config_errors(&mut self, warnings: &[utrr_config::Warning]) {
+        let title = window_title(warnings);
+        if title != self.title {
+            self.window.set_title(&title);
+            self.title = title;
         }
     }
 
@@ -705,15 +720,22 @@ fn start_config_watch(
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     settings: Settings,
+    /// The mistakes of the configuration at startup, until the window shows them.
+    warnings: Vec<utrr_config::Warning>,
     gui: Option<Gui>,
     error: Option<anyhow::Error>,
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>, settings: Settings) -> Self {
+    pub fn new(
+        proxy: EventLoopProxy<UserEvent>,
+        settings: Settings,
+        warnings: Vec<utrr_config::Warning>,
+    ) -> Self {
         Self {
             proxy,
             settings,
+            warnings,
             gui: None,
             error: None,
         }
@@ -730,7 +752,8 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gui.is_some() {
             return;
         }
-        match Gui::new(event_loop, self.proxy.clone(), &self.settings) {
+        let title = window_title(&std::mem::take(&mut self.warnings));
+        match Gui::new(event_loop, self.proxy.clone(), &self.settings, title) {
             Ok(gui) => self.gui = Some(gui),
             Err(error) => {
                 self.error = Some(error);
