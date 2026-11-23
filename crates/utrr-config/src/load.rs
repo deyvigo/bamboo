@@ -300,6 +300,14 @@ mod tests {
             "window-padding-x = 1.5",
             "cursor-style = ibeam",
             "cursor-blink = yes",
+            "background-opacity = 1.1",
+            "background-opacity = -0.1",
+            "background-opacity = NaN",
+            "background-opacity = 80%",
+            "background-blur = 101",
+            "background-blur = -1",
+            "background-blur = 1.5",
+            "background-blur = yes",
             "palette = 256=#000000",
             "palette = x=#000000",
             "palette = 1=000000",
@@ -339,7 +347,7 @@ mod tests {
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
             "shell = /bin/zsh\nkeybind = cmd+t=new_tab\nsidebar-width = 220\nmacos-option-as-alt = left\n\
-             font-features = calt, liga\nbackground-opacity = 0.9\n",
+             font-features = calt, liga\nline-height = 1.2\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config, Config::default());
@@ -540,6 +548,20 @@ mod tests {
         assert!(text.contains("palette = 200=#abcdef\n"));
     }
 
+    #[test]
+    fn the_transparency_reads_back_and_is_in_the_template() {
+        let (config, _) = parse("background-opacity = 0.8\nbackground-blur = true\n");
+        let text = effective(&config);
+        assert!(text.contains("background-opacity = 0.8\n"), "{text}");
+        assert!(text.contains("background-blur = 20\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        let default = effective(&Config::default());
+        assert!(default.contains("background-blur = false\n"), "{default}");
+        let template = crate::default_template();
+        assert!(template.contains("\nbackground-opacity = 1\n"));
+        assert!(template.contains("\nbackground-blur = false\n"));
+    }
+
     // --- reload (H4.2: R1, R4, R5) ---
 
     #[test]
@@ -656,6 +678,51 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn the_opacity_takes_a_fraction_from_0_to_1() {
+        for (text, expected) in [
+            ("background-opacity = 0", 0.0),
+            ("background-opacity = 0.8", 0.8),
+            ("background-opacity = .5", 0.5),
+            ("background-opacity = 1", 1.0),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.background_opacity, expected, "{text}");
+        }
+        let (config, _) = parse("background-opacity = 0.5\nbackground-opacity =\n");
+        assert_eq!(config.background_opacity, 1.0);
+    }
+
+    #[test]
+    fn the_blur_takes_true_false_or_an_intensity() {
+        for (text, expected) in [
+            ("background-blur = false", 0),
+            ("background-blur = true", 20),
+            ("background-blur = 0", 0),
+            ("background-blur = 30", 30),
+            ("background-blur = 100", 100),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.background_blur, expected, "{text}");
+        }
+        let (config, _) = parse("background-blur = 30\nbackground-blur =\n");
+        assert_eq!(config.background_blur, 0);
+    }
+
+    #[test]
+    fn the_transparency_keys_are_no_longer_silently_ignored() {
+        assert_eq!(
+            only_warning("background-opacity = 5"),
+            "`background-opacity` expects a number from 0 to 1, found `5`"
+        );
+        assert_eq!(
+            only_warning("background-blur = 500"),
+            "`background-blur` expects true, false or a whole number from 0 to 100, found `500`"
+        );
     }
 
     #[test]

@@ -26,6 +26,10 @@ pub struct Config {
     pub padding: (u32, u32),
     pub cursor_shape: CursorShape,
     pub cursor_blink: bool,
+    /// How much of the default background shows, from 0 (invisible) to 1 (opaque).
+    pub background_opacity: f32,
+    /// The blur intensity behind the window, from 0 (none) to 100.
+    pub background_blur: u32,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -76,6 +80,8 @@ impl Default for Config {
             padding: (8, 6),
             cursor_shape: CursorShape::Block,
             cursor_blink: true,
+            background_opacity: 1.0,
+            background_blur: 0,
         }
     }
 }
@@ -101,6 +107,8 @@ mod tests {
         assert_eq!(config.padding, (8, 6));
         assert_eq!(config.cursor_shape, CursorShape::Block);
         assert!(config.cursor_blink);
+        assert_eq!(config.background_opacity, 1.0);
+        assert_eq!(config.background_blur, 0);
         assert!(config.font_family.is_empty());
     }
 

@@ -132,18 +132,26 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
     let local = min(vec2<i32>(frag.local), cell - vec2<i32>(1, 1));
     let slot = vec2<i32>(i32(frag.glyph % u.slots_per_row), i32(frag.glyph / u.slots_per_row));
     let coverage = textureLoad(atlas, slot * cell + local, 0).r;
-    var color = mix(unpack(frag.bg), unpack(frag.fg), coverage);
+    // The output is premultiplied by its alpha. Only the default background of a cell is
+    // translucent: the text, the lines and the cursor are drawn over it fully opaque.
+    let bg_alpha = f32(frag.bg >> 24u) / 255.0;
+    var color = mix(unpack(frag.bg) * bg_alpha, unpack(frag.fg), coverage);
+    var alpha = mix(bg_alpha, 1.0, coverage);
 
     let shape = (frag.decoration >> 24u) & 7u;
     let strikethrough = ((frag.decoration >> 27u) & 1u) == 1u;
     let p = vec2<f32>(local) + vec2<f32>(0.5, 0.5);
     if shape != 0u {
-        color = mix(color, unpack(frag.decoration), underline(shape, p));
+        let line_coverage = underline(shape, p);
+        color = mix(color, unpack(frag.decoration), line_coverage);
+        alpha = mix(alpha, 1.0, line_coverage);
     }
     if strikethrough {
         let thickness = thickness();
         let top = f32(u.baseline) - round(u.cell.y * 0.3);
-        color = mix(color, unpack(frag.fg), line(p.y, top, thickness));
+        let line_coverage = line(p.y, top, thickness);
+        color = mix(color, unpack(frag.fg), line_coverage);
+        alpha = mix(alpha, 1.0, line_coverage);
     }
 
     // The cursor goes last so it also covers an underline. Code 1, the block, is drawn on
@@ -162,6 +170,7 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
     }
     if animated && cursor == 1u && inside {
         color = mix(unpack(u.cursor_color), unpack(u.background), coverage);
+        alpha = 1.0;
     }
     if cursor >= 2u && inside {
         let t = thickness();
@@ -177,7 +186,8 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
         }
         if hit {
             color = unpack(u.cursor_color);
+            alpha = 1.0;
         }
     }
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(color, alpha);
 }

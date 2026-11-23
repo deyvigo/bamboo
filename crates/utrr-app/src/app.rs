@@ -22,6 +22,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::pointer::{self, Pointer};
 use crate::settings::{Changes, Settings, window_title};
@@ -105,6 +106,8 @@ impl Gui {
         let attributes = Window::default_attributes()
             .with_title(&title)
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
+            .with_transparent(settings.transparent())
+            .with_titlebar_transparent(true)
             .with_inner_size(PROVISIONAL_SIZE);
         let window = Arc::new(event_loop.create_window(attributes)?);
         let scale_factor = window.scale_factor();
@@ -142,8 +145,13 @@ impl Gui {
                 foreground: settings.foreground,
                 cursor: settings.cursor,
                 palette: settings.palette.clone(),
+                opacity: settings.opacity,
             },
         )?;
+        appearance::set_background(&window, settings.background, settings.opacity);
+        if settings.blur > 0 {
+            appearance::set_blur(&window, settings.blur);
+        }
 
         renderer.set_blink_style(CURSOR_BLINK_STYLE);
 
@@ -278,6 +286,18 @@ impl Gui {
         }
         if changes.padding {
             self.renderer.set_padding_pt(new.padding_pt);
+        }
+        if changes.opacity {
+            self.renderer.set_opacity(new.opacity);
+            if new.transparent() != self.settings.transparent() {
+                self.window.set_transparent(new.transparent());
+            }
+        }
+        if changes.colors || changes.opacity {
+            appearance::set_background(&self.window, new.background, new.opacity);
+        }
+        if changes.blur {
+            appearance::set_blur(&self.window, new.blur);
         }
         if changes.cursor_style {
             lock(&self.terminal).set_default_cursor_style(new.cursor_style);

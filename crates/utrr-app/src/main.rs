@@ -1,4 +1,5 @@
 mod app;
+mod appearance;
 mod blink;
 mod commands;
 mod pointer;

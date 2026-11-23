@@ -17,6 +17,10 @@ pub struct Settings {
     pub cursor: Rgb,
     pub palette: Palette,
     pub cursor_style: CursorStyle,
+    /// How much of the default background shows, from 0 to 1.
+    pub opacity: f32,
+    /// The blur intensity behind the window, from 0 (none) to 100.
+    pub blur: u32,
 }
 
 fn rgb(color: utrr_config::Color) -> Rgb {
@@ -70,11 +74,21 @@ pub struct Changes {
     /// The only change that builds the glyph atlas again.
     pub font_size: bool,
     pub cursor_style: bool,
+    pub opacity: bool,
+    pub blur: bool,
 }
 
 impl Changes {
     pub fn is_empty(self) -> bool {
         self == Self::default()
+    }
+}
+
+impl Settings {
+    /// Whether the window has to be transparent: only with a background that is not
+    /// opaque, so an opaque window costs no compositing.
+    pub fn transparent(&self) -> bool {
+        self.opacity < 1.0
     }
 }
 
@@ -89,6 +103,8 @@ impl Settings {
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
             cursor_style: self.cursor_style != new.cursor_style,
+            opacity: self.opacity != new.opacity,
+            blur: self.blur != new.blur,
         }
     }
 
@@ -112,6 +128,8 @@ impl Settings {
                 },
                 blinking: config.cursor_blink,
             },
+            opacity: config.background_opacity,
+            blur: config.background_blur,
         }
     }
 }
@@ -179,6 +197,35 @@ mod tests {
         assert_ne!(default.palette, custom.palette);
         let again = settings("palette = 1=#010203\npalette = 255=#040506\n");
         assert_eq!(custom.palette, again.palette);
+    }
+
+    // --- transparency (H4.5) ---
+
+    #[test]
+    fn the_transparency_comes_from_the_file() {
+        let default = settings("");
+        assert_eq!((default.opacity, default.blur), (1.0, 0));
+        let custom = settings("background-opacity = 0.8\nbackground-blur = true\n");
+        assert_eq!((custom.opacity, custom.blur), (0.8, 20));
+        assert_eq!(settings("background-blur = 45\n").blur, 45);
+    }
+
+    #[test]
+    fn the_window_is_transparent_only_below_an_opacity_of_one() {
+        assert!(!settings("").transparent());
+        assert!(!settings("background-opacity = 1\nbackground-blur = 30\n").transparent());
+        assert!(settings("background-opacity = 0.99\n").transparent());
+        assert!(settings("background-opacity = 0\n").transparent());
+    }
+
+    #[test]
+    fn the_opacity_is_not_part_of_the_background_color() {
+        // OSC 11 answers with the color the terminal is given: a program decides if the
+        // background is light or dark from it, whatever the opacity.
+        let opaque = settings("background = #123456\n");
+        let clear = settings("background = #123456\nbackground-opacity = 0.3\n");
+        assert_eq!(opaque.background, clear.background);
+        assert!(!opaque.diff(&clear).colors);
     }
 
     // --- what a reload has to apply (H4.2: R4, R6) ---
@@ -257,6 +304,27 @@ mod tests {
                     ..Changes::default()
                 },
             ),
+            (
+                "background-opacity = 0.8\n",
+                Changes {
+                    opacity: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "background-blur = 30\n",
+                Changes {
+                    blur: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "background-blur = true\n",
+                Changes {
+                    blur: true,
+                    ..Changes::default()
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(base.diff(&settings(text)), expected, "{text}");
@@ -266,7 +334,8 @@ mod tests {
     #[test]
     fn several_changes_are_all_reported() {
         let changes = settings("").diff(&settings(
-            "font-size = 20\nwindow-padding-x = 1\nbackground = #000000\ncursor-style = bar\n",
+            "font-size = 20\nwindow-padding-x = 1\nbackground = #000000\ncursor-style = bar\n\
+             background-opacity = 0.5\nbackground-blur = 10\n",
         ));
         assert_eq!(
             changes,
@@ -275,6 +344,8 @@ mod tests {
                 padding: true,
                 font_size: true,
                 cursor_style: true,
+                opacity: true,
+                blur: true,
             }
         );
         assert!(!changes.is_empty());
