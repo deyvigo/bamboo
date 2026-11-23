@@ -1,6 +1,6 @@
 use vte::{Params, Perform};
 
-use crate::{Attrs, Cell, Color, Grid, Style, StyleTable, Underline};
+use crate::{Attrs, Cell, Color, CursorStyle, Grid, Style, StyleTable, Underline};
 
 /// Columns between tab stops.
 const TAB_WIDTH: usize = 8;
@@ -22,6 +22,7 @@ pub struct Terminal {
     /// The last column was written; the next printable character wraps first.
     pending_wrap: bool,
     cursor_visible: bool,
+    cursor_style: CursorStyle,
     damaged: Vec<bool>,
     /// The style given to the next characters, set by SGR.
     pen: Style,
@@ -42,6 +43,7 @@ impl Terminal {
             saved_cursor: Cursor::default(),
             pending_wrap: false,
             cursor_visible: true,
+            cursor_style: CursorStyle::DEFAULT,
             damaged: vec![true; rows],
             pen: Style::default(),
             pen_index: Some(0),
@@ -73,6 +75,11 @@ impl Terminal {
 
     pub fn cursor_visible(&self) -> bool {
         self.cursor_visible
+    }
+
+    /// The shape and blinking the program asked for with DECSCUSR.
+    pub fn cursor_style(&self) -> CursorStyle {
+        self.cursor_style
     }
 
     /// The rows that changed since the last call to [`Self::clear_damage`].
@@ -204,6 +211,7 @@ impl Terminal {
         self.saved_cursor = Cursor::default();
         self.pending_wrap = false;
         self.cursor_visible = true;
+        self.cursor_style = CursorStyle::DEFAULT;
         self.damage_all();
     }
 
@@ -490,6 +498,17 @@ impl Perform for Terminal {
             }
             return;
         }
+        if intermediates == b" " {
+            // DECSCUSR: a missing parameter means 0, and an unknown value is ignored.
+            if action == 'q'
+                && let Some(style) = CursorStyle::from_decscusr(mode(params) as u16)
+                && style != self.cursor_style
+            {
+                self.cursor_style = style;
+                self.damage_row(self.cursor.row);
+            }
+            return;
+        }
         if !intermediates.is_empty() {
             return;
         }
@@ -545,6 +564,7 @@ mod tests {
     use vte::Parser;
 
     use super::*;
+    use crate::CursorShape;
 
     fn term(input: &str) -> Terminal {
         let mut terminal = Terminal::new(24, 80);
@@ -1152,5 +1172,119 @@ mod tests {
         assert_eq!(style_at(&terminal, 0, 5), Style::default());
         assert_eq!(style_at(&terminal, 1, 0).fg, Color::Indexed(4));
         assert_eq!(style_at(&terminal, 1, 6).fg, Color::Indexed(2));
+    }
+
+    // --- cursor style (DECSCUSR) ---
+
+    fn cursor_style(terminal: &Terminal) -> (CursorShape, bool) {
+        let style = terminal.cursor_style();
+        (style.shape, style.blinking)
+    }
+
+    #[test]
+    fn the_cursor_starts_as_a_blinking_block() {
+        let terminal = Terminal::new(24, 80);
+        assert_eq!(cursor_style(&terminal), (CursorShape::Block, true));
+    }
+
+    #[test]
+    fn decscusr_sets_the_shape_and_blinking() {
+        for (sequence, expected) in [
+            ("\x1b[1 q", (CursorShape::Block, true)),
+            ("\x1b[2 q", (CursorShape::Block, false)),
+            ("\x1b[3 q", (CursorShape::Underline, true)),
+            ("\x1b[4 q", (CursorShape::Underline, false)),
+            ("\x1b[5 q", (CursorShape::Bar, true)),
+            ("\x1b[6 q", (CursorShape::Bar, false)),
+        ] {
+            assert_eq!(cursor_style(&term(sequence)), expected, "{sequence:?}");
+        }
+    }
+
+    #[test]
+    fn decscusr_zero_and_a_missing_parameter_restore_the_default() {
+        assert_eq!(
+            cursor_style(&term("\x1b[6 q\x1b[0 q")),
+            (CursorShape::Block, true)
+        );
+        assert_eq!(
+            cursor_style(&term("\x1b[6 q\x1b[ q")),
+            (CursorShape::Block, true)
+        );
+    }
+
+    #[test]
+    fn an_unknown_decscusr_value_changes_nothing() {
+        assert_eq!(
+            cursor_style(&term("\x1b[6 q\x1b[7 q")),
+            (CursorShape::Bar, false)
+        );
+        assert_eq!(
+            cursor_style(&term("\x1b[5 q\x1b[99 q")),
+            (CursorShape::Bar, true)
+        );
+    }
+
+    #[test]
+    fn other_intermediates_do_not_change_the_cursor() {
+        // `CSI Ps ! q` and `CSI Ps " q` are different sequences; `CSI ? Ps SP q` is private.
+        for sequence in ["\x1b[6!q", "\x1b[6\"q", "\x1b[?6 q", "\x1b[6 p"] {
+            assert_eq!(
+                cursor_style(&term(sequence)),
+                (CursorShape::Block, true),
+                "{sequence:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decscusr_split_across_chunks() {
+        let mut terminal = Terminal::new(24, 80);
+        let mut processor = Processor::new();
+        processor.advance(&mut terminal, b"\x1b[");
+        processor.advance(&mut terminal, b"5");
+        processor.advance(&mut terminal, b" ");
+        processor.advance(&mut terminal, b"q");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, true));
+    }
+
+    #[test]
+    fn a_full_reset_restores_the_cursor_style() {
+        assert_eq!(
+            cursor_style(&term("\x1b[6 q\x1bc")),
+            (CursorShape::Block, true)
+        );
+    }
+
+    #[test]
+    fn hiding_the_cursor_keeps_its_style_and_showing_it_again_restores_it() {
+        let terminal = term("\x1b[5 q\x1b[?25l");
+        assert!(!terminal.cursor_visible());
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, true));
+        let terminal = term("\x1b[5 q\x1b[?25l\x1b[?25h");
+        assert!(terminal.cursor_visible());
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, true));
+    }
+
+    #[test]
+    fn changing_the_style_damages_only_the_cursor_row() {
+        let mut terminal = term("one\r\ntwo\r\nthree");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[6 q");
+        assert_eq!(terminal.damaged_rows().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn repeating_the_same_style_damages_nothing() {
+        let mut terminal = term("\x1b[6 q");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[6 q");
+        assert_eq!(terminal.damaged_rows().count(), 0);
+    }
+
+    #[test]
+    fn the_style_survives_text_and_cursor_movement() {
+        let terminal = term("\x1b[3 qhello\x1b[2;5H\x1b[31mred");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Underline, true));
     }
 }

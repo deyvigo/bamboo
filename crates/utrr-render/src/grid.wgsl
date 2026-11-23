@@ -1,6 +1,6 @@
 // Draws one quad per terminal cell. Each quad samples the glyph atlas for the cell's
 // coverage and mixes the background and foreground colors with it, then draws the
-// underline and the strikethrough over the result.
+// underline, the strikethrough and the cursor over the result.
 
 struct Uniforms {
     surface: vec2<f32>,
@@ -8,6 +8,8 @@ struct Uniforms {
     origin: vec2<f32>,
     slots_per_row: u32,
     baseline: u32,
+    cursor_color: u32, // 0xAABBGGRR
+    padding: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -18,7 +20,7 @@ struct Instance {
     @location(1) glyph: u32,    // atlas slot; 0 is blank
     @location(2) fg: u32,       // 0xAABBGGRR
     @location(3) bg: u32,
-    @location(4) decoration: u32, // underline color 0x00BBGGRR; decorations in the top byte
+    @location(4) decoration: u32, // underline color 0x00BBGGRR; decorations and cursor in the top byte
 };
 
 struct VertexOutput {
@@ -62,6 +64,11 @@ fn unpack(color: u32) -> vec3<f32> {
     ) / 255.0;
 }
 
+// The thickness, in pixels, of underlines and of the cursor's strips and outline.
+fn thickness() -> f32 {
+    return max(1.0, round(u.cell.y / 16.0));
+}
+
 // Coverage (0..1) of a horizontal line of `thickness` pixels whose top edge is at `top`,
 // for the pixel row `y`.
 fn line(y: f32, top: f32, thickness: f32) -> f32 {
@@ -73,7 +80,7 @@ fn line(y: f32, top: f32, thickness: f32) -> f32 {
 // has no room for it.
 fn underline(shape: u32, p: vec2<f32>) -> f32 {
     let height = u.cell.y;
-    let thickness = max(1.0, round(height / 16.0));
+    let thickness = thickness();
     let baseline = f32(u.baseline);
     // Rows the widest shape (double or curly) needs below its top edge.
     let extent = select(thickness, thickness * 3.0, shape == 2u || shape == 3u);
@@ -123,9 +130,29 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(color, unpack(frag.decoration), underline(shape, p));
     }
     if strikethrough {
-        let thickness = max(1.0, round(u.cell.y / 16.0));
+        let thickness = thickness();
         let top = f32(u.baseline) - round(u.cell.y * 0.3);
         color = mix(color, unpack(frag.fg), line(p.y, top, thickness));
+    }
+
+    // The cursor goes last so it also covers an underline. Code 1, the block, is drawn on
+    // the CPU by swapping the colors.
+    let cursor = (frag.decoration >> 28u) & 7u;
+    if cursor >= 2u {
+        let t = thickness();
+        let bottom = p.y >= u.cell.y - t;
+        let left = p.x < t;
+        var hit = false;
+        if cursor == 2u {
+            hit = bottom;
+        } else if cursor == 3u {
+            hit = left;
+        } else if cursor == 4u {
+            hit = left || bottom || p.y < t || p.x >= u.cell.x - t;
+        }
+        if hit {
+            color = unpack(u.cursor_color);
+        }
     }
     return vec4<f32>(color, 1.0);
 }

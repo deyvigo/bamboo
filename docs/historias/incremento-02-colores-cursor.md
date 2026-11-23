@@ -23,5 +23,14 @@ Como usuario, quiero que `option` funcione como Meta para atajos de zsh como `al
 - **CA**: `macos-option-as-alt` acepta `true`, `left`, `right` y `false`.
 - **CA**: con `false`, `option` compone caracteres especiales del teclado.
 
+### H2.4 Animación del parpadeo del cursor
+Como usuario, quiero un parpadeo animado del cursor, como el estilo *expand* de VS Code (el cursor crece desde el centro hacia arriba y abajo y vuelve a encogerse), sin gastar CPU en reposo.
+- **CA**: estilo `expand`: la altura del cursor se anima entre cero y la celda completa; la animación solo ocurre durante la transición y el resto del ciclo el cursor queda quieto.
+- **CA**: la animación solo redibuja la celda del cursor.
+- **CA**: la CPU en reposo con el cursor parpadeando se mide y se registra en [memoria.md](../memoria.md).
+- **CA**: el estilo se elige con `cursor-blink-style` (`blink` por defecto, `expand`). Hasta que exista el `.conf` (incremento 4) es una constante.
+- **Depende de**: H2.2. Se evalúa también un parpadeo suave (*smooth*) con desvanecimiento.
+
 ## Control de memoria
 - Verificar con `dhat` que la tabla de estilos no crece de forma ilimitada (se deduplican estilos iguales).
+- H2.2 y H2.4: medir la CPU en reposo con el cursor parpadeando.
