@@ -2,7 +2,7 @@
 
 Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pantalla-completa.md#h34-teclas-de-aplicación-y-ratón)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 `vim`, `htop`, `less` y `man` piden al terminal cómo quieren recibir las flechas, el teclado numérico, el ratón y el foco, con modos privados (`CSI ? Pm h` y `l`) y `ESC =` / `ESC >`. `Terminal` guarda esos modos; `utrr-input` traduce teclas y ratón a bytes según ellos; la aplicación (`utrr-app`) lee los modos y escribe los bytes en el PTY. Esta historia cierra el incremento 3.
@@ -59,7 +59,7 @@ Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pan
 | Mando de la aplicación | R4–R14 | `scripts/keys.sh` en uTrr: activa cada modo, lee los bytes que llegan y muestra si coinciden con lo esperado al pulsar teclas, hacer clic, arrastrar, usar la rueda y cambiar el foco | Pasa (16 pasos en uTrr; el teclado numérico con DECKPAM no se pudo pulsar a mano porque el teclado no tiene numpad, y queda cubierto por los tests de `utrr-input`) |
 | Demo del incremento | todos | A mano en uTrr: `vim` (flechas, `Delete`, `PageUp`, ratón para mover el cursor con `:set mouse=a`), `htop` (flechas, `F10`, clic y rueda), `less` (flechas, rueda, `q`) y `man` (rueda, `q`); la shell vuelve intacta | Pasa en `vim` (flechas, `PageUp`, `PageDown`, rueda y ratón) y `less` (rueda); `htop` no está instalado, y `F10`, el clic y la rueda que necesita los verificó `scripts/keys.sh`. `man` usa `less` |
 | Memoria | R15 | `footprint` con `vim` abierto y tras cerrarlo, registrado en [memoria.md](../../memoria.md) | Pasa (32 MB antes, 109 MB con `vim`, 75 MB tras cerrarlo, con el pico de 110 MB de siempre; no vuelve a 32 MB, ver memoria.md) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **Reparto de trabajo (R1, R7).** Los modos viven en `Terminal`; la codificación, en `utrr-input` (sin dependencia de winit, probada con tests); la aplicación solo traduce eventos de winit y escribe bytes. Es el mismo reparto que ya existe para las teclas.

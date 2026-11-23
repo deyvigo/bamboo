@@ -11,5 +11,5 @@
 - [x] `scripts/keys.sh` y comprobación manual en la ventana real (R4–R14)
 - [x] Demo: `vim` y `less` (`htop` no está instalado; `man` usa `less`)
 - [x] Memoria: `footprint` con `vim` abierto y tras cerrarlo, en `memoria.md` (R15)
-- [ ] Marcar H3.4 y el incremento 3 como terminados en la spec, el índice y la historia
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] Marcar H3.4 y el incremento 3 como terminados en la spec, el índice y la historia
+- [x] fmt, clippy, test y CI en verde (todos)
