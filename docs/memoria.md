@@ -48,6 +48,7 @@ Se completa al cerrar cada incremento.
 |---|---|---|---|
 | 0 | Ventana vacía | ≤ 32 MB | 31 MB |
 | 1 | 1 sesión | ≤ 35 MB | — |
+| 2 | 1 sesión con colores y estilos | ≤ 35 MB | 30 MB |
 | 3 | `vim` abierto y cerrado | vuelve al nivel previo | — |
 | 5 | Con ligaduras, Nerd Font y emoji | ≤ 40 MB | — |
 | 6 | 10 000 líneas × 200 col | ≤ 8 MB de historial | — |
@@ -60,3 +61,4 @@ Se completa al cerrar cada incremento.
 - **Incremento 1 (H1.4)**: con el hilo de espera del hijo y la sesión completa, 31 MB de `footprint` con la ventana por defecto y CPU en reposo 0,0 % (el hilo bloquea en `wait`, sin *polling*). Dentro del objetivo de 35 MB.
 - **Incremento 1 (H1.3), ventana maximizada**: 82–88 MB de `footprint` (unos 58 MB de `IOSurface`, la superficie a resolución Retina) y un pico de 171–173 MB mientras se arrastra el borde, porque cada cambio de tamaño reasigna los *drawables*. Es el valor esperado con dos *drawables* (el mínimo): crece con los píxeles de la ventana. El objetivo de 35 MB es solo para la ventana por defecto (26–31 MB). Si llega a ser un problema, revisar en el incremento 5 (por ejemplo, dibujar a menor resolución).
 - **Incremento 1**: el objetivo de ≤ 35 MB deja unos 4 MB sobre la base del incremento 0; hay que vigilarlo al añadir la sesión, el grid y el hilo lector.
+- **Incremento 2 (H2.1)**: compilación `release`, `footprint` con la ventana pequeña tras ejecutar `scripts/colors.sh` y `ls --color`: 30 MB (`MALLOC_SMALL` 12 MB, `IOSurface` 9 MB). El `IOSurface` crece con el tamaño de la ventana, como en el incremento 0. `phys_footprint_peak` marca 110 MB, un pico transitorio que no se ha investigado. La tabla de estilos se verifica con `dhat` (`crates/utrr-term/tests/style_table_memory.rs`): 100 000 líneas más con los mismos estilos dejan el heap vivo idéntico, y el test falla si se desactiva la deduplicación.

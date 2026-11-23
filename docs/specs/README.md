@@ -31,6 +31,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H1.2 Texto en una rejilla | [H1.2-text-grid](H1.2-text-grid/spec.md) | Verificada |
 | H1.3 Tamaño del terminal | [H1.3-terminal-size](H1.3-terminal-size/spec.md) | Verificada |
 | H1.4 Cierre de sesión | [H1.4-shell-exit](H1.4-shell-exit/spec.md) | Verificada |
+| H2.1 Colores y estilos | [H2.1-colors-styles](H2.1-colors-styles/spec.md) | En curso |
 
 ### Estados
 
