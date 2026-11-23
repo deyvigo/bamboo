@@ -75,6 +75,16 @@ pub const DEFAULT_FEATURES: [Feature; 2] = [
     },
 ];
 
+/// What [`Font::shape`] needs to know about the cells besides their characters.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShapeHints<'a> {
+    /// Cells where a ligature must not be.
+    pub breaks: &'a [usize],
+    /// Cells that are the left half of a wide character, sorted. The ink of their glyph
+    /// is shared between that cell and the next one, which holds the right half.
+    pub wide: &'a [usize],
+}
+
 /// A glyph that puts ink in a cell: `glyph` of the font, whose own cell is `dx` cells to
 /// the right of this one (so `dx` is negative for a glyph that starts in an earlier cell).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -311,20 +321,24 @@ impl Font {
     /// back over the first ones. Without features that apply, the result is the same as
     /// mapping each char alone.
     ///
-    /// `breaks` are cells where a ligature must not be: the cells of every substituted
-    /// glyph that covers one of them are shaped again, apart and without the features
-    /// that join characters, so each char shows its own glyph.
+    /// `hints.breaks` are cells where a ligature must not be: the cells of every
+    /// substituted glyph that covers one of them are shaped again, apart and without the
+    /// features that join characters, so each char shows its own glyph.
+    ///
+    /// `hints.wide` are the cells that start a wide character: its glyph is drawn across
+    /// that cell and the next one, and is cut at the edge of the pair instead of at the
+    /// edge of its own cell.
     pub fn shape(
         &mut self,
         chars: &[char],
         style: FaceStyle,
-        breaks: &[usize],
+        hints: ShapeHints<'_>,
         out: &mut Vec<CellGlyphs>,
     ) {
         let features = std::mem::take(&mut self.features);
-        self.shape_with(chars, style, &features, out);
-        if !breaks.is_empty() {
-            self.break_groups(chars, style, breaks, &features, out);
+        self.shape_with(chars, style, &features, hints.wide, out);
+        if !hints.breaks.is_empty() {
+            self.break_groups(chars, style, hints, &features, out);
         }
         self.features = features;
     }
@@ -335,10 +349,11 @@ impl Font {
         &mut self,
         chars: &[char],
         style: FaceStyle,
-        breaks: &[usize],
+        hints: ShapeHints<'_>,
         features: &[harfrust::Feature],
         out: &mut [CellGlyphs],
     ) {
+        let breaks = hints.breaks;
         let mut ranges: Vec<(usize, usize)> = self
             .groups
             .iter()
@@ -358,18 +373,35 @@ impl Font {
         }
         let plain = joining_features_off(features);
         let mut segment = Vec::new();
+        let mut wide = Vec::new();
         let mut done = 0;
         for (first, last) in merged {
             for (start, end, with) in [(done, first, features), (first, last + 1, &plain[..])] {
                 if start < end {
-                    self.shape_with(&chars[start..end], style, with, &mut segment);
+                    wide.clear();
+                    wide.extend(
+                        hints
+                            .wide
+                            .iter()
+                            .filter(|cell| (start..end).contains(cell))
+                            .map(|cell| cell - start),
+                    );
+                    self.shape_with(&chars[start..end], style, with, &wide, &mut segment);
                     out[start..end].copy_from_slice(&segment);
                 }
             }
             done = last + 1;
         }
         if done < chars.len() {
-            self.shape_with(&chars[done..], style, features, &mut segment);
+            wide.clear();
+            wide.extend(
+                hints
+                    .wide
+                    .iter()
+                    .filter(|cell| **cell >= done)
+                    .map(|cell| cell - done),
+            );
+            self.shape_with(&chars[done..], style, features, &wide, &mut segment);
             out[done..].copy_from_slice(&segment);
         }
     }
@@ -381,6 +413,7 @@ impl Font {
         chars: &[char],
         style: FaceStyle,
         features: &[harfrust::Feature],
+        wide: &[usize],
         out: &mut Vec<CellGlyphs>,
     ) {
         self.groups.clear();
@@ -439,15 +472,27 @@ impl Font {
             let Some(extents) = extents.filter(|e| e.width != 0 && e.height != 0) else {
                 continue;
             };
-            if plain {
+            let wide_cell = wide.binary_search(&cell).is_ok();
+            if plain && !wide_cell {
                 out[cell].push(Part { glyph, dx: 0 });
                 continue;
             }
             // The ink in pixels from the origin of the glyph's own cell.
             let left = (extents.x_bearing as f32 * ratio).round() as i64;
             let right = left + (extents.width as f32 * ratio).round().max(1.0) as i64;
-            let first = (left.div_euclid(width)).max(-(cell as i64));
-            let last = ((right - 1).div_euclid(width)).min((chars.len() - 1 - cell) as i64);
+            let (first, last) = if wide_cell {
+                // A wide character owns its cell and the next one, and nothing else.
+                (
+                    0,
+                    ((right - 1).div_euclid(width))
+                        .clamp(0, 1.min((chars.len() - 1 - cell) as i64)),
+                )
+            } else {
+                (
+                    (left.div_euclid(width)).max(-(cell as i64)),
+                    ((right - 1).div_euclid(width)).min((chars.len() - 1 - cell) as i64),
+                )
+            };
             // The group: the chars the glyph stands for and the cells its ink reaches.
             let reached = |step: i64| (cell as i64 + step) as usize;
             self.groups
@@ -811,7 +856,8 @@ mod tests {
     fn shaped_breaking(font: &mut Font, text: &str, breaks: &[usize]) -> Vec<CellGlyphs> {
         let chars: Vec<char> = text.chars().collect();
         let mut out = Vec::new();
-        font.shape(&chars, FaceStyle::REGULAR, breaks, &mut out);
+        let hints = ShapeHints { breaks, wide: &[] };
+        font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
         out
     }
 
@@ -1000,5 +1046,75 @@ mod tests {
         let whole = shaped(&mut font, "->");
         let _ = shaped_breaking(&mut font, "->", &[0]);
         assert_eq!(shaped(&mut font, "->"), whole);
+    }
+
+    /// A system font that has CJK, or `None` (the test is skipped) when it is missing.
+    fn cjk_font() -> Option<Font> {
+        let font = Font::load_file(Path::new("/Library/Fonts/Arial Unicode.ttf"), 14.0, 2.0);
+        if font.is_none() {
+            eprintln!("skipped: Arial Unicode is not installed");
+        }
+        font
+    }
+
+    fn shaped_wide(font: &mut Font, text: &str, wide: &[usize]) -> Vec<CellGlyphs> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let hints = ShapeHints { breaks: &[], wide };
+        font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_wide_character_shares_its_glyph_between_its_two_cells() {
+        let Some(mut font) = cjk_font() else { return };
+        let cells = shaped_wide(&mut font, "漢 x", &[0]);
+        let glyph = cells[0].parts()[0].glyph;
+        assert_eq!(cells[0].parts(), [Part { glyph, dx: 0 }]);
+        assert_eq!(cells[1].parts(), [Part { glyph, dx: -1 }]);
+        assert!(cells[2].parts().iter().all(|p| p.glyph != glyph));
+        // Without the hint the glyph is cut at its own cell.
+        let cut = shaped_wide(&mut font, "漢 x", &[]);
+        assert_eq!(cut[0].parts(), [Part { glyph, dx: 0 }]);
+        assert!(cut[1].is_blank());
+    }
+
+    #[test]
+    fn the_two_halves_of_a_wide_glyph_draw_all_of_its_ink() {
+        let Some(mut font) = cjk_font() else { return };
+        let cells = shaped_wide(&mut font, "漢 ", &[0]);
+        let cut = shaped_wide(&mut font, "漢 ", &[]);
+        let ink = |font: &mut Font, cell: &CellGlyphs| {
+            let mut bitmap = Vec::new();
+            font.rasterize_cell(cell, FaceStyle::REGULAR, &mut bitmap);
+            bitmap.iter().map(|&b| u64::from(b)).sum::<u64>()
+        };
+        let (left, right) = (ink(&mut font, &cells[0]), ink(&mut font, &cells[1]));
+        assert!(right > 0, "the right half has ink");
+        assert!(
+            left + right > ink(&mut font, &cut[0]),
+            "more than one cell of ink"
+        );
+    }
+
+    #[test]
+    fn a_wide_hint_on_a_narrow_glyph_changes_nothing() {
+        let mut font = font(1.0);
+        let plain = shaped_wide(&mut font, "ab", &[]);
+        assert_eq!(shaped_wide(&mut font, "ab", &[0]), plain);
+    }
+
+    #[test]
+    fn wide_cells_after_a_break_keep_their_pair() {
+        let Some(mut font) = cjk_font() else { return };
+        let chars: Vec<char> = "a漢 ".chars().collect();
+        let mut out = Vec::new();
+        let hints = ShapeHints {
+            breaks: &[0],
+            wide: &[1],
+        };
+        font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
+        let whole = shaped_wide(&mut font, "a漢 ", &[1]);
+        assert_eq!(out, whole);
     }
 }
