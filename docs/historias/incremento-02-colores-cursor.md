@@ -21,7 +21,8 @@ Como usuario, quiero que el cursor cambie de forma (bloque, barra, subrayado) cu
 ### H2.3 `option` como Meta
 Como usuario, quiero que `option` funcione como Meta para atajos de zsh como `alt+b` y `alt+f`.
 - **CA**: `macos-option-as-alt` acepta `true`, `left`, `right` y `false`.
-- **CA**: con `false`, `option` compone caracteres especiales del teclado.
+- **CA**: con `false` (el valor por defecto), `option` compone caracteres especiales del teclado.
+- **CA**: hasta que exista el `.conf` (incremento 4) el ajuste es una constante.
 
 ### H2.4 Animación del parpadeo del cursor
 Como usuario, quiero un parpadeo animado del cursor, como el estilo *expand* de VS Code (el cursor crece desde el centro hacia arriba y abajo y vuelve a encogerse), sin gastar CPU en reposo.

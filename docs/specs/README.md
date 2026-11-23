@@ -34,6 +34,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H1.4 Cierre de sesión | [H1.4-shell-exit](H1.4-shell-exit/spec.md) | Verificada |
 | H2.1 Colores y estilos | [H2.1-colors-styles](H2.1-colors-styles/spec.md) | Verificada |
 | H2.2 Cursor | [H2.2-cursor](H2.2-cursor/spec.md) | Verificada |
+| H2.3 `option` como Meta | [H2.3-option-as-meta](H2.3-option-as-meta/spec.md) | Verificada |
 
 ### Estados
 

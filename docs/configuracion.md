@@ -91,7 +91,7 @@ Sin archivo, uTrr arranca con los valores por defecto.
 | `shell-args` | lista | `-l` | Argumentos |
 | `shell-integration` | `auto` \| `zsh` \| `none` | `auto` | Ver [integracion-zsh.md](integracion-zsh.md) |
 | `working-directory` | `inherit` \| `home` \| ruta | `inherit` | Directorio de nuevas sesiones |
-| `macos-option-as-alt` | `true` \| `left` \| `right` \| `false` | `left` | `option` como Meta |
+| `macos-option-as-alt` | `true` \| `left` \| `right` \| `false` | `false` | `option` como Meta; con `false` compone caracteres especiales |
 
 ### Historial y memoria
 

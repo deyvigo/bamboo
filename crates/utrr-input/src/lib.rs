@@ -25,6 +25,36 @@ pub struct Modifiers {
     pub ctrl: bool,
     /// The platform key (`cmd` on macOS). Combinations with it are reserved for shortcuts.
     pub logo: bool,
+    /// An `option` key that acts as Meta is held: text is sent with `ESC` in front. See
+    /// [`OptionAsMeta`]. It is separate from `alt`, which only says that `option` is held.
+    pub meta: bool,
+}
+
+/// Which `option` keys act as Meta (`macos-option-as-alt`) instead of composing the
+/// special characters of the keyboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OptionAsMeta {
+    /// Neither: `option` composes characters (`option+1` types `|` on a Spanish keyboard).
+    #[default]
+    None,
+    /// Only the left `option`.
+    Left,
+    /// Only the right `option`.
+    Right,
+    /// Both.
+    Both,
+}
+
+impl OptionAsMeta {
+    /// Whether the held `option` keys make the key press a Meta one.
+    pub fn acts_as_meta(self, left_held: bool, right_held: bool) -> bool {
+        match self {
+            Self::None => false,
+            Self::Left => left_held,
+            Self::Right => right_held,
+            Self::Both => left_held || right_held,
+        }
+    }
 }
 
 impl Modifiers {
@@ -107,15 +137,23 @@ fn encode_text<'a>(text: &'a str, mods: Modifiers) -> Option<Cow<'a, [u8]>> {
     if text.is_empty() {
         return None;
     }
+    let mut bytes = Cow::Borrowed(text.as_bytes());
     if mods.ctrl {
         let mut chars = text.chars();
         if let (Some(ch), None) = (chars.next(), chars.next())
             && let Some(code) = control_code(ch)
         {
-            return Some(Cow::Owned(vec![code]));
+            bytes = Cow::Owned(vec![code]);
         }
     }
-    Some(Cow::Borrowed(text.as_bytes()))
+    if mods.meta {
+        // Meta is sent as an `ESC` prefix.
+        let mut prefixed = Vec::with_capacity(bytes.len() + 1);
+        prefixed.push(0x1b);
+        prefixed.extend_from_slice(&bytes);
+        bytes = Cow::Owned(prefixed);
+    }
+    Some(bytes)
 }
 
 /// The control byte for `Ctrl` + `ch`, if there is one.
@@ -142,6 +180,7 @@ mod tests {
         alt: false,
         ctrl: false,
         logo: false,
+        meta: false,
     };
     const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
 
@@ -200,6 +239,7 @@ mod tests {
             alt: true,
             ctrl: true,
             logo: false,
+            meta: false,
         };
         assert_eq!(bytes(Key::ArrowUp, shift), Some(b"\x1b[1;2A".to_vec()));
         assert_eq!(bytes(Key::ArrowUp, alt), Some(b"\x1b[1;3A".to_vec()));
@@ -288,6 +328,7 @@ mod tests {
             alt: true,
             ctrl: true,
             logo: true,
+            meta: false,
         };
         assert_eq!(bytes(Key::Backspace, all), Some(vec![0x15]));
         let shift = Modifiers {
@@ -295,5 +336,93 @@ mod tests {
             ..NONE
         };
         assert_eq!(bytes(Key::Backspace, shift), Some(vec![0x7f]));
+    }
+
+    const META: Modifiers = Modifiers {
+        alt: true,
+        meta: true,
+        ..NONE
+    };
+
+    #[test]
+    fn nothing_is_meta_by_default() {
+        assert_eq!(OptionAsMeta::default(), OptionAsMeta::None);
+        for (left, right) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(!OptionAsMeta::None.acts_as_meta(left, right));
+        }
+    }
+
+    #[test]
+    fn the_setting_chooses_which_option_is_meta() {
+        let table = [
+            // (setting, left held, right held, is meta)
+            (OptionAsMeta::Left, true, false, true),
+            (OptionAsMeta::Left, false, true, false),
+            (OptionAsMeta::Left, true, true, true),
+            (OptionAsMeta::Right, true, false, false),
+            (OptionAsMeta::Right, false, true, true),
+            (OptionAsMeta::Right, true, true, true),
+            (OptionAsMeta::Both, true, false, true),
+            (OptionAsMeta::Both, false, true, true),
+            (OptionAsMeta::Both, true, true, true),
+        ];
+        for (setting, left, right, expected) in table {
+            assert_eq!(
+                setting.acts_as_meta(left, right),
+                expected,
+                "{setting:?} left={left} right={right}"
+            );
+        }
+        for setting in [OptionAsMeta::Left, OptionAsMeta::Right, OptionAsMeta::Both] {
+            assert!(!setting.acts_as_meta(false, false), "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn meta_prefixes_text_with_escape() {
+        assert_eq!(bytes(Key::Text("b"), META), Some(b"\x1bb".to_vec()));
+        assert_eq!(bytes(Key::Text("f"), META), Some(b"\x1bf".to_vec()));
+        assert_eq!(bytes(Key::Text("."), META), Some(b"\x1b.".to_vec()));
+    }
+
+    #[test]
+    fn meta_keeps_shift_and_ctrl() {
+        let shift = Modifiers {
+            shift: true,
+            ..META
+        };
+        assert_eq!(bytes(Key::Text("B"), shift), Some(b"\x1bB".to_vec()));
+        let ctrl = Modifiers { ctrl: true, ..META };
+        assert_eq!(bytes(Key::Text("b"), ctrl), Some(vec![0x1b, 0x02]));
+    }
+
+    #[test]
+    fn meta_prefixes_multibyte_text() {
+        assert_eq!(
+            bytes(Key::Text("ñ"), META),
+            Some([&[0x1b][..], "ñ".as_bytes()].concat())
+        );
+    }
+
+    #[test]
+    fn without_meta_the_composed_text_goes_through_even_with_option_held() {
+        let option = Modifiers { alt: true, ..NONE };
+        assert_eq!(bytes(Key::Text("|"), option), Some(b"|".to_vec()));
+        assert_eq!(bytes(Key::Text("∫"), option), Some("∫".as_bytes().to_vec()));
+    }
+
+    #[test]
+    fn meta_with_cmd_sends_nothing() {
+        let cmd = Modifiers { logo: true, ..META };
+        assert_eq!(bytes(Key::Text("b"), cmd), None);
+    }
+
+    #[test]
+    fn meta_does_not_change_named_keys() {
+        assert_eq!(bytes(Key::Enter, META), Some(b"\r".to_vec()));
+        assert_eq!(bytes(Key::Tab, META), Some(b"\t".to_vec()));
+        assert_eq!(bytes(Key::Escape, META), Some(vec![0x1b]));
+        assert_eq!(bytes(Key::ArrowLeft, META), Some(b"\x1bb".to_vec()));
+        assert_eq!(bytes(Key::Backspace, META), Some(vec![0x1b, 0x7f]));
     }
 }
