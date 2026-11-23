@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use utrr_font::Font;
-use utrr_input::{Key, Modifiers};
+use utrr_input::{Key, Modifiers, OptionAsMeta};
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
     GridSettings, Renderer, Rgb, grid_dimensions, grid_pixel_size, min_window_size, scaled_padding,
@@ -15,7 +15,8 @@ use winit::{
     dpi::{LogicalSize, PhysicalSize},
     event::{ElementState, Ime, KeyEvent, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
-    keyboard::{Key as WinitKey, ModifiersState, NamedKey},
+    keyboard::{Key as WinitKey, ModifiersKeyState, ModifiersState, NamedKey},
+    platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
     window::{Window, WindowId},
 };
 
@@ -66,6 +67,9 @@ struct Gui {
     /// The `(rows, cols)` the terminal, the renderer and the PTY currently have.
     grid: (usize, usize),
     modifiers: ModifiersState,
+    /// Which `option` keys are held, to tell the left one from the right one.
+    left_option: bool,
+    right_option: bool,
     /// The window has the keyboard focus.
     focused: bool,
     blink: Blink,
@@ -75,6 +79,7 @@ impl Gui {
     fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>) -> anyhow::Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("uTrr")
+            .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
             .with_inner_size(PROVISIONAL_SIZE);
         let window = Arc::new(event_loop.create_window(attributes)?);
         let scale_factor = window.scale_factor();
@@ -129,6 +134,8 @@ impl Gui {
             pty,
             grid: (rows, cols),
             modifiers: ModifiersState::empty(),
+            left_option: false,
+            right_option: false,
             focused: true,
             blink: Blink::new(BLINK_INTERVAL, BLINK_TIMEOUT, Instant::now()),
         };
@@ -263,6 +270,7 @@ impl Gui {
             alt: self.modifiers.alt_key(),
             ctrl: self.modifiers.control_key(),
             logo: self.modifiers.super_key(),
+            meta: OPTION_AS_META.acts_as_meta(self.left_option, self.right_option),
         };
         let Some(key) = translate_key(event, mods) else {
             return;
@@ -270,6 +278,21 @@ impl Gui {
         if let Some(bytes) = utrr_input::encode(key, mods) {
             self.write_to_shell(&bytes);
         }
+    }
+}
+
+/// Which `option` keys act as Meta. The default does nothing special: `option` composes
+/// the characters of the keyboard. The configuration file will set it
+/// (`macos-option-as-alt`).
+const OPTION_AS_META: OptionAsMeta = OptionAsMeta::None;
+
+/// Tells winit which `option` keys must not compose characters.
+fn winit_option_as_alt(setting: OptionAsMeta) -> OptionAsAlt {
+    match setting {
+        OptionAsMeta::None => OptionAsAlt::None,
+        OptionAsMeta::Left => OptionAsAlt::OnlyLeft,
+        OptionAsMeta::Right => OptionAsAlt::OnlyRight,
+        OptionAsMeta::Both => OptionAsAlt::Both,
     }
 }
 
@@ -414,7 +437,11 @@ impl ApplicationHandler<UserEvent> for App {
                 gui.scale_factor_changed(scale_factor);
             }
             WindowEvent::Occluded(false) => gui.window.request_redraw(),
-            WindowEvent::ModifiersChanged(modifiers) => gui.modifiers = modifiers.state(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                gui.modifiers = modifiers.state();
+                gui.left_option = modifiers.lalt_state() == ModifiersKeyState::Pressed;
+                gui.right_option = modifiers.ralt_state() == ModifiersKeyState::Pressed;
+            }
             WindowEvent::Focused(focused) => gui.set_focused(focused),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 gui.restart_blink();
@@ -435,5 +462,29 @@ impl ApplicationHandler<UserEvent> for App {
             Some(deadline) => ControlFlow::WaitUntil(deadline),
             None => ControlFlow::Wait,
         });
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn option_composes_characters_by_default() {
+        assert_eq!(OPTION_AS_META, OptionAsMeta::None);
+        assert_eq!(winit_option_as_alt(OPTION_AS_META), OptionAsAlt::None);
+    }
+
+    #[test]
+    fn each_setting_maps_to_the_matching_winit_one() {
+        assert_eq!(
+            winit_option_as_alt(OptionAsMeta::Left),
+            OptionAsAlt::OnlyLeft
+        );
+        assert_eq!(
+            winit_option_as_alt(OptionAsMeta::Right),
+            OptionAsAlt::OnlyRight
+        );
+        assert_eq!(winit_option_as_alt(OptionAsMeta::Both), OptionAsAlt::Both);
     }
 }
