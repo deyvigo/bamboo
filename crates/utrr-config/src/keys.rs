@@ -14,6 +14,10 @@ pub(crate) enum Reload {
     Restart,
 }
 
+/// A value the key does not accept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Invalid;
+
 pub(crate) struct Key {
     pub name: &'static str,
     pub description: &'static str,
@@ -22,8 +26,9 @@ pub(crate) struct Key {
     pub values: &'static str,
     /// The line of the template: the default, or a commented example when there is none.
     pub template: &'static str,
-    /// Sets the key from the text after the `=`.
-    pub apply: fn(&mut Config, &str) -> Result<(), String>,
+    /// Sets the key from the text after the `=`. The caller words the error from `name`,
+    /// `values` and the text, so the message cannot differ from the template.
+    pub apply: fn(&mut Config, &str) -> Result<(), Invalid>,
     /// Puts the key back to its default (`key =` with no value).
     pub reset: fn(&mut Config),
     /// The lines `key = value` that give the value in `config` again.
@@ -64,26 +69,57 @@ pub(crate) const PENDING: &[&str] = &[
     "keybind-sequence-timeout",
 ];
 
+/// The distance of edition between two names: how many characters have to be inserted,
+/// removed or changed to get from one to the other.
+pub(crate) fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != *y))
+                .min(row[j] + 1)
+                .min(above + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// The key `name` was probably meant to be: the closest one, if it is at most two edits
+/// away and the name is not so short that anything would match. Keys that are documented
+/// but not applied yet are not proposed.
+pub(crate) fn suggest(name: &str) -> Option<&'static str> {
+    KEYS.iter()
+        .map(|key| (distance(name, key.name), key.name))
+        .filter(|(distance, _)| *distance <= 2 && *distance * 2 < name.len())
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, key)| key)
+}
+
 pub(crate) fn find(name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|key| key.name == name)
 }
 
-fn integer(text: &str, name: &str, max: u32) -> Result<u32, String> {
-    let value: u32 = text
-        .parse()
-        .map_err(|_| format!("`{name}` expects a whole number, found `{text}`"))?;
-    if value > max {
-        return Err(format!("`{name}` must be at most {max}, found {value}"));
-    }
-    Ok(value)
+fn integer(text: &str, max: u32) -> Result<u32, Invalid> {
+    text.parse()
+        .ok()
+        .filter(|value| *value <= max)
+        .ok_or(Invalid)
 }
 
-fn boolean(text: &str, name: &str) -> Result<bool, String> {
+fn boolean(text: &str) -> Result<bool, Invalid> {
     match text {
         "true" => Ok(true),
         "false" => Ok(false),
-        _ => Err(format!("`{name}` expects true or false, found `{text}`")),
+        _ => Err(Invalid),
     }
+}
+
+fn color(text: &str) -> Result<Color, Invalid> {
+    Color::parse(text).map_err(|_| Invalid)
 }
 
 pub(crate) static KEYS: &[Key] = &[
@@ -107,13 +143,9 @@ pub(crate) static KEYS: &[Key] = &[
         values: "a number from 4 to 128",
         template: "font-size = 14",
         apply: |config, value| {
-            let size: f32 = value
-                .parse()
-                .map_err(|_| format!("`font-size` expects a number, found `{value}`"))?;
+            let size: f32 = value.parse().map_err(|_| Invalid)?;
             if !size.is_finite() || !(4.0..=128.0).contains(&size) {
-                return Err(format!(
-                    "`font-size` must be from 4 to 128, found `{value}`"
-                ));
+                return Err(Invalid);
             }
             config.font_size = size;
             Ok(())
@@ -128,7 +160,7 @@ pub(crate) static KEYS: &[Key] = &[
         values: "#rrggbb",
         template: "background = #1a1b26",
         apply: |config, value| {
-            config.background = Color::parse(value)?;
+            config.background = color(value)?;
             Ok(())
         },
         reset: |config| config.background = Config::default().background,
@@ -141,7 +173,7 @@ pub(crate) static KEYS: &[Key] = &[
         values: "#rrggbb",
         template: "foreground = #c0caf5",
         apply: |config, value| {
-            config.foreground = Color::parse(value)?;
+            config.foreground = color(value)?;
             Ok(())
         },
         reset: |config| config.foreground = Config::default().foreground,
@@ -154,7 +186,7 @@ pub(crate) static KEYS: &[Key] = &[
         values: "#rrggbb",
         template: "# cursor-color = #c0caf5",
         apply: |config, value| {
-            config.cursor_color = Some(Color::parse(value)?);
+            config.cursor_color = Some(color(value)?);
             Ok(())
         },
         reset: |config| config.cursor_color = None,
@@ -170,17 +202,9 @@ pub(crate) static KEYS: &[Key] = &[
         values: "N=#rrggbb, with N from 0 to 255",
         template: "# palette = 1=#f7768e",
         apply: |config, value| {
-            let (index, color) = value
-                .split_once('=')
-                .ok_or_else(|| format!("`palette` expects N=#rrggbb, found `{value}`"))?;
-            let index: u32 = index.trim().parse().map_err(|_| {
-                format!("`palette` expects a number from 0 to 255 before `=`, found `{index}`")
-            })?;
-            let index = usize::try_from(index)
-                .ok()
-                .filter(|index| *index < 256)
-                .ok_or_else(|| format!("`palette` index must be from 0 to 255, found {index}"))?;
-            config.palette[index] = Color::parse(color.trim())?;
+            let (index, text) = value.split_once('=').ok_or(Invalid)?;
+            let index = integer(index.trim(), 255)?;
+            config.palette[index as usize] = color(text.trim())?;
             Ok(())
         },
         reset: |config| config.palette = default_palette(),
@@ -199,7 +223,7 @@ pub(crate) static KEYS: &[Key] = &[
         values: "a whole number from 0 to 256",
         template: "window-padding-x = 8",
         apply: |config, value| {
-            config.padding.0 = integer(value, "window-padding-x", 256)?;
+            config.padding.0 = integer(value, 256)?;
             Ok(())
         },
         reset: |config| config.padding.0 = Config::default().padding.0,
@@ -212,7 +236,7 @@ pub(crate) static KEYS: &[Key] = &[
         values: "a whole number from 0 to 256",
         template: "window-padding-y = 6",
         apply: |config, value| {
-            config.padding.1 = integer(value, "window-padding-y", 256)?;
+            config.padding.1 = integer(value, 256)?;
             Ok(())
         },
         reset: |config| config.padding.1 = Config::default().padding.1,
@@ -229,11 +253,7 @@ pub(crate) static KEYS: &[Key] = &[
                 "block" => CursorShape::Block,
                 "bar" => CursorShape::Bar,
                 "underline" => CursorShape::Underline,
-                _ => {
-                    return Err(format!(
-                        "`cursor-style` expects block, bar or underline, found `{value}`"
-                    ));
-                }
+                _ => return Err(Invalid),
             };
             Ok(())
         },
@@ -256,7 +276,7 @@ pub(crate) static KEYS: &[Key] = &[
         values: "true or false",
         template: "cursor-blink = true",
         apply: |config, value| {
-            config.cursor_blink = boolean(value, "cursor-blink")?;
+            config.cursor_blink = boolean(value)?;
             Ok(())
         },
         reset: |config| config.cursor_blink = Config::default().cursor_blink,
