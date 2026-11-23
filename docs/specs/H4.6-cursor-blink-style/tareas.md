@@ -5,6 +5,6 @@
 - [x] `utrr-app`: `Blink::set_transition`, el estilo desde la configuración en `Gui::new` y en `apply_settings`, con tests (R4, R5)
 - [x] `utrr-render`: test de que cambiar el estilo toca solo el buffer del cursor (R4)
 - [x] Actualizar `configuracion.md` y el ejemplo (R7)
-- [ ] Comprobación manual en la ventana real (R3, R4)
+- [x] Comprobación manual en la ventana real (R3, R4)
 - [x] `footprint` con `expand` y comparación con H2.4 (R6)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)

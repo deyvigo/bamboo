@@ -2,7 +2,7 @@
 
 Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h46-estilo-del-parpadeo-del-cursor)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Una clave nueva del `.conf`, `cursor-blink-style`, elige cómo parpadea el cursor: `blink` (se enciende y se apaga, como hasta ahora) o `expand` (se encoge hasta desaparecer desde su centro y vuelve a crecer, como en VS Code). Los dos estilos ya existen desde H2.4, donde el estilo es una constante; esta historia solo la lee del archivo. Se aplica en caliente (H4.2).
@@ -32,9 +32,9 @@ Una clave nueva del `.conf`, `cursor-blink-style`, elige cómo parpadea el curso
 | Con `blink` no cambia nada | R3 | Los tests de H2.2 y H2.4 siguen pasando sin tocarlos | Pasa (los tests de H2.2 y H2.4 siguen pasando sin tocarlos; `expand` a tamaño completo es idéntico a `blink`) |
 | Cambiarlo en caliente toca solo el cursor | R4 | Test del renderer: tras `set_blink_style` el siguiente frame no reconstruye filas, no toca el atlas y reescribe una vez el buffer del cursor; test de `apply_settings`/`Blink` del tiempo de la transición según el estilo | Pasa (test del renderer con la GPU y test de `Blink::set_transition`; tres recargas en la app real) |
 | Sin parpadeo no hay animación | R5 | Test: con `cursor-blink = false` y con `expand` no hay transición ni plazo del temporizador | Pasa (test: un cursor fijo no tiene plazo de temporizador con `expand`) |
-| Se ve en la ventana real | R3, R4 | Manual: con `cursor-blink-style = expand` el cursor se encoge y crece; cambiar a `blink` y volver en caliente | Pendiente |
+| Se ve en la ventana real | R3, R4 | Manual: con `cursor-blink-style = expand` el cursor se encoge y crece; cambiar a `blink` y volver en caliente | Pasa (probado por el usuario en su ventana real) |
 | Documentación y memoria | R6, R7 | `configuracion.md`, el ejemplo y `footprint` con `expand` sin cambios respecto a H2.4 | Pasa (`configuracion.md`, el ejemplo y `memoria.md`: 78,3 a 78,4 MB en los dos estilos) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **El nombre es `cursor-blink-style`.** Es el que ya anotaron la spec de H2.4 y los comentarios del código, y es el de Ghostty para esto (aunque allí tiene otros valores).
