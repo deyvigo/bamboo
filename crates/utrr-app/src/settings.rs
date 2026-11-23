@@ -10,8 +10,9 @@ use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    /// The main font family; `None` is the system's monospace font.
-    pub font_family: Option<String>,
+    /// The font families in order of preference: the first is the main font and the rest
+    /// are looked up for the characters it lacks. Empty is the system's monospace font.
+    pub font_family: Vec<String>,
     /// The OpenType features text is shaped with.
     pub font_features: Vec<Feature>,
     /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
@@ -74,6 +75,19 @@ pub fn window_title(warnings: &[Warning], main: Option<&Path>) -> String {
     }
 }
 
+/// The warnings for the font families that were not found, which the window shows
+/// besides the ones of the configuration.
+pub fn missing_font_warnings(missing: &[String]) -> Vec<Warning> {
+    missing
+        .iter()
+        .map(|family| Warning {
+            file: None,
+            line: None,
+            message: format!("font family not found: {family}"),
+        })
+        .collect()
+}
+
 /// What differs between two [`Settings`], so a reload touches only that.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -131,7 +145,7 @@ impl Settings {
             *target = rgb(*color);
         }
         Self {
-            font_family: config.font_family.first().cloned(),
+            font_family: config.font_family.clone(),
             font_features: config
                 .font_features
                 .iter()
@@ -275,13 +289,12 @@ mod tests {
     #[test]
     fn the_font_family_and_features_come_from_the_file() {
         let default = settings("");
-        assert_eq!(default.font_family, None);
+        assert!(default.font_family.is_empty());
         assert_eq!(tags(&default), ["calt", "liga"]);
         let custom = settings(
             "font-family = Fira Code\nfont-family = Symbols\nfont-features = -liga, -calt\n",
         );
-        // Only the first family is used until the fallback arrives (H5.3).
-        assert_eq!(custom.font_family.as_deref(), Some("Fira Code"));
+        assert_eq!(custom.font_family, ["Fira Code", "Symbols"]);
         assert_eq!(tags(&custom), ["-liga", "-calt"]);
     }
 
@@ -304,13 +317,45 @@ mod tests {
                 ..Changes::default()
             }
         );
-        // Another fallback family changes nothing yet.
+        // A fallback family changes the font, and so does their order.
         let first = settings("font-family = A\n");
+        let both = settings("font-family = A\nfont-family = B\n");
+        assert!(first.diff(&both).font_family);
         assert!(
-            first
-                .diff(&settings("font-family = A\nfont-family = B\n"))
-                .is_empty()
+            both.diff(&settings("font-family = B\nfont-family = A\n"))
+                .font_family
         );
+        assert!(both.diff(&both.clone()).is_empty());
+    }
+
+    #[test]
+    fn a_missing_family_is_a_warning_with_its_name() {
+        assert!(missing_font_warnings(&[]).is_empty());
+        let warnings = missing_font_warnings(&["Fira Code".to_string(), "Nope".to_string()]);
+        let messages: Vec<_> = warnings.iter().map(|w| w.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "font family not found: Fira Code",
+                "font family not found: Nope"
+            ]
+        );
+        assert!(
+            warnings
+                .iter()
+                .all(|w| w.file.is_none() && w.line.is_none())
+        );
+    }
+
+    #[test]
+    fn the_title_names_one_missing_family_and_counts_several() {
+        let one = missing_font_warnings(&["Nope".to_string()]);
+        assert_eq!(
+            window_title(&one, None),
+            "uTrr: configuration error: font family not found: Nope"
+        );
+        let two = missing_font_warnings(&["A".to_string(), "B".to_string()]);
+        assert!(window_title(&two, None).starts_with("uTrr: 2 configuration errors"));
     }
 
     #[test]
