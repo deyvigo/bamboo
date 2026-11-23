@@ -2,7 +2,7 @@
 
 Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h41-archivo-de-configuración)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 uTrr lee un archivo `.conf` al arrancar y aplica el tamaño de fuente, los colores, la paleta, el padding y el cursor. Sin archivo, o con claves mal escritas, arranca con los valores de hoy. `utrr +show-config` imprime la configuración efectiva y `utrr +show-config --default`, una plantilla comentada. El crate `utrr-config` guarda el parser, los valores por defecto y la búsqueda del archivo; no depende del renderer ni de la ventana.
@@ -68,7 +68,7 @@ Con `font-size` configurable, la ventana puede abrirse con una fuente pequeña: 
 | Los comandos | R15–R17 | Tests de integración de `utrr-app` que ejecutan `utrr +show-config --default`, `+show-config` y una acción desconocida; la plantilla vuelve a leerse y da los valores por defecto, y la salida efectiva vuelve a leerse y da lo mismo | Pasa (tests de `commands.rs` y de integración del binario) |
 | En la ventana real | R7–R13 | Manual: un `utrr.conf` con otro `font-size`, colores, una entrada de `palette` (se ve con `scripts/colors.sh`), padding y cursor; y sin archivo la ventana es igual a la de antes | Pasa (con `utrr-test.conf` se ven la fuente de 10 puntos, los colores, el padding, el cursor de barra roja y la paleta en `scripts/colors.sh`, con rojo en verde y azul en magenta; sin archivo la ventana se ve igual que antes) |
 | Memoria | R18 | `footprint` en reposo con y sin archivo, igual que en H3.4 | Pasa (27 MB con archivo y cursor fijo; 73 MB sin archivo con el cursor parpadeando y 31 MB en la lectura siguiente, como en H2.2; ver memoria.md) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **`font-family` se lee pero no se aplica (R7).** Hoy la fuente es Menlo fija, sin búsqueda por nombre; elegir una familia, su fallback y `+list-fonts` es el incremento 5. `font-size` sí se aplica ya, y con eso se puede probar `vttest`.

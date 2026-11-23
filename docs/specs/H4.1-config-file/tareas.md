@@ -10,4 +10,4 @@
 - [x] `utrr-app`: `+show-config`, `+show-config --default` y el error de las demás acciones, con tests de integración (R15–R17)
 - [x] Actualizar `configuracion.md` (comentarios, claves aplicadas, ubicación) y `ejemplos/utrr.conf` si hace falta
 - [x] Comprobación manual en la ventana real (R7–R13) y `footprint` (R18)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
