@@ -1850,6 +1850,27 @@ mod gpu_tests {
     }
 
     #[test]
+    fn menlo_draws_what_it_lacks_with_the_font_the_system_gives() {
+        let mut harness = harness!(4, 20);
+        let frame = harness.frame_after("\x1b[?25l漢한x");
+        for col in 0..4 {
+            assert!(count(&frame.cell(0, col), FOREGROUND) > 0, "column {col}");
+        }
+        assert!(count(&frame.cell(0, 4), FOREGROUND) > 0, "x");
+        assert!(all_equal(&frame.cell(0, 5), BACKGROUND));
+    }
+
+    #[test]
+    fn a_character_of_the_system_font_keeps_its_cell_when_the_rows_around_change() {
+        let mut harness = harness!(4, 20);
+        let first = harness.frame_after("\x1b[?25l漢");
+        let _ = harness.frame_after("\x1b[2;1Hxyz");
+        let again = harness.frame_after("\x1b[1;1H漢");
+        assert_eq!(first.cell(0, 0), again.cell(0, 0));
+        assert_eq!(first.cell(0, 1), again.cell(0, 1));
+    }
+
+    #[test]
     fn what_follows_a_wide_character_is_drawn_two_cells_later() {
         let Some(mut alone) = cjk_harness(4, 20) else {
             return;
