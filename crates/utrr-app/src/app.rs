@@ -124,7 +124,15 @@ impl Gui {
 
         renderer.set_blink_style(CURSOR_BLINK_STYLE);
 
-        let terminal: SharedTerminal = Arc::new(Mutex::new(Terminal::new(rows, cols)));
+        let mut terminal = Terminal::new(rows, cols);
+        // What the terminal needs to answer the queries of the programs.
+        terminal.set_default_colors(
+            [FOREGROUND.r, FOREGROUND.g, FOREGROUND.b],
+            [BACKGROUND.r, BACKGROUND.g, BACKGROUND.b],
+        );
+        let cell = renderer.cell_metrics();
+        terminal.set_cell_pixels(cell.width, cell.height);
+        let terminal: SharedTerminal = Arc::new(Mutex::new(terminal));
         let output_pending = Arc::new(AtomicBool::new(false));
         let pty = spawn_shell(&terminal, &output_pending, proxy, (rows, cols))?;
 
@@ -170,7 +178,25 @@ impl Gui {
     fn redraw(&mut self) {
         // The terminal is locked only while the instances are built, not while the
         // frame is presented, so the reader thread never waits for the display.
-        self.renderer.update(&mut lock(&self.terminal));
+        {
+            let mut terminal = lock(&self.terminal);
+            // A program can change the columns (DECCOLM) without the window changing;
+            // the renderer and the shell follow before the frame is built.
+            let size = (terminal.rows(), terminal.cols());
+            if size != self.grid {
+                self.renderer.resize_grid(size.0, size.1);
+                if let Err(error) = self.pty.resize(pty_size(size.0, size.1)) {
+                    tracing::warn!(%error, "failed to resize the shell's terminal");
+                }
+                self.grid = size;
+                tracing::info!(
+                    rows = size.0,
+                    cols = size.1,
+                    "terminal size changed by the program"
+                );
+            }
+            self.renderer.update(&mut terminal);
+        }
         self.window.pre_present_notify();
         if !self.renderer.present() {
             self.window.request_redraw();
@@ -182,6 +208,8 @@ impl Gui {
     /// The window keeps its size; the grid gets more or fewer cells instead.
     fn scale_factor_changed(&mut self, scale_factor: f64) {
         self.renderer.set_scale_factor(scale_factor);
+        let cell = self.renderer.cell_metrics();
+        lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
         self.update_min_window_size();
         self.sync_size();
     }
@@ -271,6 +299,16 @@ impl Gui {
         self.renderer.set_focused(focused);
         self.restart_blink();
         self.window.request_redraw();
+    }
+
+    /// Writes to the shell the replies to the queries the program made (device
+    /// attributes, cursor position, colors). It happens on this thread and not on the one
+    /// that reads the shell, which must never wait on a program that does not read.
+    fn flush_replies(&self) {
+        let replies = lock(&self.terminal).take_replies();
+        if !replies.is_empty() {
+            self.write_to_shell(&replies);
+        }
     }
 
     fn write_to_shell(&self, bytes: &[u8]) {
@@ -444,7 +482,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Output => {
                 if let Some(gui) = self.gui.as_mut() {
+                    // The flag goes down before the replies are taken, so a reply left by
+                    // the reader right after raises a new event instead of being lost.
                     gui.output_pending.store(false, Ordering::Release);
+                    gui.flush_replies();
                     gui.restart_blink();
                     gui.window.request_redraw();
                 }
