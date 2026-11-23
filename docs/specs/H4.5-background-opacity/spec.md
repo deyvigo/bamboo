@@ -2,7 +2,7 @@
 
 Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h45-transparencia)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Dos claves nuevas del `.conf` dan transparencia y desenfoque al fondo de la ventana:
@@ -57,12 +57,12 @@ La barra de título y los botones de la ventana se estilan igual que el fondo (R
 | Con la pantalla invertida | R4 | Test: con `?5` el fondo por defecto (ahora el color del texto) tiene la opacidad pedida | Pasa |
 | `OSC 11` no cambia | R7 | Test: la respuesta con opacidad menor que 1 es la de siempre | Pasa (la opacidad no entra en el color que recibe `Terminal`; test en `settings.rs`) |
 | Opacidad 1 es igual que hoy | R8 | Tests de píxeles: con `1` todos los píxeles de las pruebas existentes salen idénticos y con alfa 255; la superficie usa el modo opaco (test de la función que lo elige) | Pasa (todos los píxeles opacos y `alpha_mode_for` elige `Opaque`) |
-| La recarga cambia la opacidad y el desenfoque | R9, R10, R11 | Tests de `Settings::diff` (`opacity`, `blur`) y del renderer (cambiar la opacidad reconstruye las filas y no toca el atlas; cruzar el 1 cambia el modo de superficie); manual en la ventana | Pasa en tests y en la ventana con tres recargas sin errores; falta que la veas tú |
-| Transparencia y desenfoque en la ventana real | R4–R10 | Manual: con `background-opacity = 0.8` y `background-blur = 30` se ve lo de detrás, desenfocado; el texto es nítido; la barra de estado de `vim` es opaca; cambiar los valores y volver a `1` en caliente funciona | Pendiente |
+| La recarga cambia la opacidad y el desenfoque | R9, R10, R11 | Tests de `Settings::diff` (`opacity`, `blur`) y del renderer (cambiar la opacidad reconstruye las filas y no toca el atlas; cruzar el 1 cambia el modo de superficie); manual en la ventana | Pasa (tests, tres recargas en la app real y probado por el usuario en su ventana) |
+| Transparencia y desenfoque en la ventana real | R4–R10 | Manual: con `background-opacity = 0.8` y `background-blur = 30` se ve lo de detrás, desenfocado; el texto es nítido; la barra de estado de `vim` es opaca; cambiar los valores y volver a `1` en caliente funciona | Pasa (probado por el usuario en su ventana real) |
 | Coste en memoria | R12, R13 | `footprint` en reposo con y sin transparencia, con el cursor fijo, en `memoria.md` | Pasa (ver `memoria.md`: transparente 31,9 a 32,1 MB frente a 32,4 a 32,6 MB opaco) |
-| La barra de título sigue el fondo | R15 | Manual en la ventana real: con `background = #102040` y `background-opacity = 0.6` la barra y el contenido tienen el mismo color y translucidez, con el desenfoque a ambos lados; al cambiar el archivo cambian a la vez | Pendiente |
+| La barra de título sigue el fondo | R15 | Manual en la ventana real: con `background = #102040` y `background-opacity = 0.6` la barra y el contenido tienen el mismo color y translucidez, con el desenfoque a ambos lados; al cambiar el archivo cambian a la vez | Pasa (probado por el usuario en su ventana real) |
 | Documentación | R14 | `configuracion.md` y el ejemplo | Pasa (`configuracion.md`, sección Transparencia) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **Solo el fondo por defecto es translúcido, no los fondos explícitos (R4, R5).** Es lo que hace Ghostty por defecto y lo que protege la legibilidad: la barra de estado de `vim` o la selección de `htop` no deben dejar ver el escritorio a través de un texto de color. La alternativa (todo translúcido) es una opción aparte que se puede añadir más adelante.

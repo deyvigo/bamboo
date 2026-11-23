@@ -8,6 +8,6 @@
 - [x] `utrr-app`: `appearance.rs` con el desenfoque (R10) y el color de la barra de título (R15)
 - [x] `utrr-term`/`utrr-app`: comprobar que `OSC 11` no cambia con transparencia, con test (R7)
 - [x] Actualizar `configuracion.md` y el ejemplo (R14)
-- [ ] Comprobación manual en la ventana real, incluido el premultiplicado y la barra de título (R4–R10, R15)
+- [x] Comprobación manual en la ventana real, incluido el premultiplicado y la barra de título (R4–R10, R15)
 - [x] `footprint` con y sin transparencia, con el cursor fijo (R12, R13)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
