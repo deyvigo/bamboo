@@ -153,7 +153,7 @@ impl Gui {
             appearance::set_blur(&window, settings.blur);
         }
 
-        renderer.set_blink_style(CURSOR_BLINK_STYLE);
+        renderer.set_blink_style(settings.blink_style);
 
         let mut terminal = Terminal::new(rows, cols);
         terminal.set_default_cursor_style(settings.cursor_style);
@@ -192,7 +192,7 @@ impl Gui {
             blink: Blink::new(
                 BLINK_INTERVAL,
                 BLINK_TIMEOUT,
-                blink_transition(CURSOR_BLINK_STYLE),
+                blink_transition(settings.blink_style),
                 Instant::now(),
             ),
             cursor_level: 1.0,
@@ -301,6 +301,13 @@ impl Gui {
         }
         if changes.cursor_style {
             lock(&self.terminal).set_default_cursor_style(new.cursor_style);
+            self.restart_blink();
+        }
+        if changes.blink_style {
+            // The cursor goes back to full size, so no transition of the old style
+            // runs on with the time of the new one.
+            self.renderer.set_blink_style(new.blink_style);
+            self.blink.set_transition(blink_transition(new.blink_style));
             self.restart_blink();
         }
         if changes.font_size || changes.padding {
@@ -556,10 +563,6 @@ impl Gui {
 /// the characters of the keyboard. The configuration file will set it
 /// (`macos-option-as-alt`).
 const OPTION_AS_META: OptionAsMeta = OptionAsMeta::None;
-
-/// How the cursor blinks: on and off, or shrinking and growing from its center. The
-/// configuration file will set it (`cursor-blink-style`).
-const CURSOR_BLINK_STYLE: BlinkStyle = BlinkStyle::Blink;
 
 /// How long a change of the blink phase takes to show with `style`.
 fn blink_transition(style: BlinkStyle) -> Duration {
@@ -929,7 +932,7 @@ mod option_tests {
 
     #[test]
     fn the_cursor_blinks_on_and_off_by_default() {
-        assert_eq!(CURSOR_BLINK_STYLE, BlinkStyle::Blink);
+        assert_eq!(BlinkStyle::default(), BlinkStyle::Blink);
         assert_eq!(blink_transition(BlinkStyle::Blink), Duration::ZERO);
     }
 

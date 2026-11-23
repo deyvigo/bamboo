@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use utrr_config::{Config, CursorShape, Warning};
-use utrr_render::{Palette, Rgb};
+use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, Warning};
+use utrr_render::{BlinkStyle, Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,8 @@ pub struct Settings {
     pub cursor: Rgb,
     pub palette: Palette,
     pub cursor_style: CursorStyle,
+    /// How the cursor blinks, when it does.
+    pub blink_style: BlinkStyle,
     /// How much of the default background shows, from 0 to 1.
     pub opacity: f32,
     /// The blur intensity behind the window, from 0 (none) to 100.
@@ -74,6 +76,7 @@ pub struct Changes {
     /// The only change that builds the glyph atlas again.
     pub font_size: bool,
     pub cursor_style: bool,
+    pub blink_style: bool,
     pub opacity: bool,
     pub blur: bool,
 }
@@ -103,6 +106,7 @@ impl Settings {
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
             cursor_style: self.cursor_style != new.cursor_style,
+            blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
             blur: self.blur != new.blur,
         }
@@ -127,6 +131,10 @@ impl Settings {
                     CursorShape::Underline => TermCursorShape::Underline,
                 },
                 blinking: config.cursor_blink,
+            },
+            blink_style: match config.cursor_blink_style {
+                ConfigBlinkStyle::Blink => BlinkStyle::Blink,
+                ConfigBlinkStyle::Expand => BlinkStyle::Expand,
             },
             opacity: config.background_opacity,
             blur: config.background_blur,
@@ -197,6 +205,32 @@ mod tests {
         assert_ne!(default.palette, custom.palette);
         let again = settings("palette = 1=#010203\npalette = 255=#040506\n");
         assert_eq!(custom.palette, again.palette);
+    }
+
+    // --- the blink style (H4.6) ---
+
+    #[test]
+    fn the_blink_style_comes_from_the_file() {
+        assert_eq!(settings("").blink_style, BlinkStyle::Blink);
+        assert_eq!(
+            settings("cursor-blink-style = expand\n").blink_style,
+            BlinkStyle::Expand
+        );
+        assert_eq!(
+            settings("cursor-blink-style = blink\n").blink_style,
+            BlinkStyle::Blink
+        );
+    }
+
+    #[test]
+    fn the_blink_style_does_not_touch_the_cursor_style_of_a_program() {
+        // The style is only the application's: DECSCUSR changes the shape and whether it
+        // blinks, and `cursor_style` is what the terminal starts with.
+        let plain = settings("");
+        let expand = settings("cursor-blink-style = expand\n");
+        assert_eq!(plain.cursor_style, expand.cursor_style);
+        let changes = plain.diff(&expand);
+        assert!(changes.blink_style && !changes.cursor_style);
     }
 
     // --- transparency (H4.5) ---
@@ -305,6 +339,13 @@ mod tests {
                 },
             ),
             (
+                "cursor-blink-style = expand\n",
+                Changes {
+                    blink_style: true,
+                    ..Changes::default()
+                },
+            ),
+            (
                 "background-opacity = 0.8\n",
                 Changes {
                     opacity: true,
@@ -335,7 +376,7 @@ mod tests {
     fn several_changes_are_all_reported() {
         let changes = settings("").diff(&settings(
             "font-size = 20\nwindow-padding-x = 1\nbackground = #000000\ncursor-style = bar\n\
-             background-opacity = 0.5\nbackground-blur = 10\n",
+             cursor-blink-style = expand\nbackground-opacity = 0.5\nbackground-blur = 10\n",
         ));
         assert_eq!(
             changes,
@@ -344,6 +385,7 @@ mod tests {
                 padding: true,
                 font_size: true,
                 cursor_style: true,
+                blink_style: true,
                 opacity: true,
                 blur: true,
             }

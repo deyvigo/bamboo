@@ -77,6 +77,12 @@ impl Blink {
             .is_some_and(|timeout| now >= self.last_activity + timeout)
     }
 
+    /// Changes how long a flip takes to show, for a new blink style. The caller resets
+    /// the blink afterwards, so a transition of the old style does not run on.
+    pub fn set_transition(&mut self, transition: Duration) {
+        self.transition = transition;
+    }
+
     /// Leaves the cursor on without registering activity. Returns whether the phase
     /// changed, which means the cursor must be redrawn.
     pub fn settle(&mut self) -> bool {
@@ -399,6 +405,38 @@ mod tests {
         let after = flip + TRANSITION;
         assert_eq!(blink.deadline(true, after), Some(flip + INTERVAL));
         assert_eq!(blink.deadline(false, flip), None);
+    }
+
+    #[test]
+    fn a_new_transition_takes_effect_after_a_reset() {
+        let (mut blink, start) = blink();
+        let flip = start + INTERVAL;
+        assert!(blink.tick(flip));
+        assert_eq!(blink.level(flip + TRANSITION / 2), 0.0, "blink is abrupt");
+        blink.set_transition(TRANSITION);
+        let restarted = flip + TRANSITION / 2;
+        blink.reset(restarted);
+        let now = restarted + INTERVAL;
+        assert!(blink.tick(now));
+        let halfway = blink.level(now + TRANSITION / 2);
+        assert!(
+            halfway > 0.0 && halfway < 1.0,
+            "expand is gradual: {halfway}"
+        );
+        // And back: the old style has no transition at all.
+        blink.set_transition(Duration::ZERO);
+        blink.reset(now);
+        assert!(!blink.animating(now));
+        assert_eq!(blink.level(now), 1.0);
+    }
+
+    #[test]
+    fn a_steady_cursor_has_no_timer_whatever_the_style() {
+        let (mut blink, start) = expanding();
+        let flip = start + INTERVAL;
+        assert!(blink.tick(flip));
+        assert_eq!(blink.deadline(false, flip), None);
+        assert_eq!(blink.deadline(false, flip + TRANSITION), None);
     }
 
     #[test]

@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `background-opacity` y `background-blur`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity` y `background-blur`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -61,6 +61,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 |---|---|---|---|
 | `cursor-style` | `block` \| `bar` \| `underline` | `block` | Forma inicial |
 | `cursor-blink` | booleano | `true` | Parpadeo |
+| `cursor-blink-style` | `blink` \| `expand` | `blink` | Cómo parpadea: `blink` se enciende y se apaga; `expand` se encoge hasta desaparecer desde su centro y vuelve a crecer. Ver [Estilo del parpadeo](#estilo-del-parpadeo) |
 
 ### Ventana
 
@@ -130,7 +131,7 @@ Al recargar se compara la configuración nueva con la anterior y solo se actuali
 
 Con uTrr abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 60 ms (se esperan 50 ms sin cambios nuevos para agrupar los eventos de un guardado).
 
-- **Qué se aplica:** todas las claves que uTrr aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`). Ninguna necesita reinicio. `utrr +show-config --default` indica en cada clave si se aplica al guardar.
+- **Qué se aplica:** todas las claves que uTrr aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity` y `background-blur`). Ninguna necesita reinicio. `utrr +show-config --default` indica en cada clave si se aplica al guardar.
 - **La ventana no cambia de tamaño:** con otra fuente o padding, la cuadrícula gana o pierde filas y columnas, como al cambiar de pantalla.
 - **El cursor:** `cursor-style` y `cursor-blink` son el estilo por defecto. Si un programa cambió el cursor con `DECSCUSR` (por ejemplo, `vim`), se respeta hasta que pida el valor por defecto.
 - **Los errores no paran la recarga:** una línea inválida se registra con su número y el resto se aplica. Una clave que desaparece del archivo vuelve a su valor por defecto.
@@ -213,4 +214,16 @@ La **barra de título** y los botones de la ventana forman parte del fondo: la b
 - **`OSC 11`** sigue respondiendo el color de `background` tal cual: los programas deciden si el fondo es claro u oscuro por el color, y la opacidad no es parte de él.
 - Ambas se pueden poner en un tema o en un archivo incluido, y se aplican al guardar.
 - uTrr no admite todavía los valores `macos-glass-regular` y `macos-glass-clear` que acepta `background-blur` en Ghostty.
+
+## Estilo del parpadeo
+
+```
+cursor-blink-style = expand
+```
+
+- **`blink`** (el defecto) enciende y apaga el cursor cada 530 ms.
+- **`expand`** hace que, en cada cambio de fase, el cursor se encoja hasta desaparecer desde su centro y vuelva a crecer, en una transición suave de 150 ms. Con el bloque y la barra se anima el alto; con el subrayado, el ancho. El resto de la fase el cursor queda quieto.
+- **Qué cuesta `expand`:** mientras el cursor parpadea con la ventana con foco, uTrr dibuja unos 17 frames por segundo durante las transiciones. Medido en reposo: ≈ 3 % de un núcleo, frente a ≈ 0,3 % de `blink`. La memoria no cambia. Sin foco, con el cursor oculto o fijo, el coste es cero.
+- **Sin parpadeo no se anima nada:** con `cursor-blink = false`, o con un cursor fijo que pide un programa (`DECSCUSR`), el estilo no tiene efecto. El estilo solo se elige aquí: un programa cambia la forma y si parpadea, no el estilo.
+- **Al guardar el archivo** el cursor vuelve a tamaño completo y el parpadeo se reinicia con el estilo nuevo.
 
