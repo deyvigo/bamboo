@@ -2,7 +2,7 @@
 
 Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h43-errores-claros)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Hoy un error en el archivo `.conf` solo sale en el registro de `tracing`, que casi nadie mira. Esta historia lo hace visible y más útil:
@@ -52,9 +52,9 @@ Hoy un error en el archivo `.conf` solo sale en el registro de `tracing`, que ca
 | `+validate-config` valida el archivo | R4–R7 | Tests de `commands.rs` con cargador y lector inyectados: archivo válido (código 0, `valid`), con 1 y con varios errores (código 1, líneas `RUTA:LÍNEA: mensaje` en orden), sin archivo (0), `RUTA` que no existe (1), `$UTRR_CONFIG` inexistente (1), uso incorrecto (2) | Pasa (tests de `commands.rs` con lector inyectado y 6 pruebas con el binario real) |
 | Un error no impide aplicar lo demás | R11 | Test de `Settings`: un archivo con un valor inválido y un color válido da el color | Pasa |
 | El título refleja los errores | R8, R9 | Tests de la función pura que arma el título: sin errores, con uno, con varios; y que solo se cambia cuando difiere | Pasa (tests de `window_title`) |
-| Aviso en la ventana real | R8, R9 | Manual: con uTrr abierto, escribir `font-sze = 12`, guardar y ver el título; corregirlo y ver que vuelve a `uTrr`; dejar dos errores y ver la cuenta; el resto del archivo se sigue aplicando | Pendiente |
+| Aviso en la ventana real | R8, R9 | Manual: con uTrr abierto, escribir `font-sze = 12`, guardar y ver el título; corregirlo y ver que vuelve a `uTrr`; dejar dos errores y ver la cuenta; el resto del archivo se sigue aplicando | Pasa (probado por el usuario en su ventana real; el título se ve y se quita al corregir. Con el archivo borrado se conserva, como en R9) |
 | Documentación | R1–R9 | `configuracion.md` (la sección de errores y `+validate-config`) | Pasa |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **El aviso en la ventana es el título (R8).** uTrr aún no tiene interfaz propia: ni barra de pestañas ni *overlay*. Las alternativas: un diálogo del sistema, que interrumpe en cada guardado con errores y exige AppKit directo; escribir el mensaje en la rejilla, que ensucia lo que muestra la shell; o dibujar una barra en el renderer, que es mucho trabajo para una interfaz que se rehará con las pestañas. El título se ve sin interrumpir, no cuesta una dependencia ni memoria, y se quita solo al corregir. Su límite: no se ve si la ventana tiene el título oculto, y cuando los programas puedan cambiar el título (`OSC 0` y `OSC 2`) habrá que decidir cuál manda; mientras haya errores, el de configuración. Si prefieres un diálogo o una barra, se cambia solo R8 y R9.

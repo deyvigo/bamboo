@@ -7,6 +7,6 @@
 - [x] `utrr-app`: `+validate-config` y `+validate-config RUTA`, con tests (R4–R7)
 - [x] `utrr-app`: `window_title` y su uso al crear la ventana y al recargar, con tests (R8, R9)
 - [x] Actualizar `configuracion.md` (la sección de errores y la acción) (R1–R9)
-- [ ] Comprobación manual en la ventana real (R8, R9)
+- [x] Comprobación manual en la ventana real (R8, R9)
 - [x] `footprint` en reposo (R12)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
