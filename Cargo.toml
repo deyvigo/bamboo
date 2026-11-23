@@ -12,9 +12,11 @@ publish = false
 anyhow = "1"
 dhat = "0.3"
 memmap2 = "0.9"
+notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 pollster = "1"
 png = "0.18"
 rustix = { version = "1", default-features = false, features = ["std", "pty", "process", "termios", "stdio"] }
+signal-hook = "0.4"
 swash = "0.2"
 thiserror = "2"
 tracing = "0.1"
