@@ -207,7 +207,9 @@ background-blur = 30
 - las celdas con un fondo que eligió un programa (la barra de estado de `vim`, la selección de `htop`, `\e[41m`, `\e[48;5;N m` y `\e[48;2;R;G;B m`);
 - las celdas en vídeo inverso y el cursor.
 
-La **barra de título** y los botones de la ventana forman parte del fondo: la barra es transparente y toma el color de `background` y la opacidad, y el desenfoque la cubre. El título sigue a la vista. Con la pantalla invertida (`CSI ? 5 h`) la barra sigue el `background` de la configuración y el fondo por defecto pasa a ser el color del texto, y es ese el que se vuelve translúcido.
+La opacidad es la misma en toda la ventana: el velo lo pone el color de la ventana, que cubre la barra y el contenido, y uTrr no añade otro encima. Con `0.8` se ve el 80 % del fondo en las dos partes y no hay corte entre ellas (antes de H4.7 el contenido llevaba dos velos y se veía como 0,96; quien quiera aquel aspecto solo tiene que subir un poco el valor).
+
+La **barra de título** y los botones de la ventana forman parte del fondo: la barra es transparente y toma el color de `background` y la opacidad, y el desenfoque la cubre. El título sigue a la vista. Con la pantalla invertida (`CSI ? 5 h`) la barra sigue el `background` de la configuración y el fondo por defecto pasa a ser el color del texto, y es ese el que se vuelve translúcido (mientras dure, el contenido puede verse más opaco que la barra).
 
 - **Con `background-opacity = 1`** (el defecto) la ventana es opaca, igual que sin esta clave, y no cuesta nada. La ventana solo se vuelve transparente con una opacidad menor que 1, y cruzar el 1 se aplica en caliente.
 - **`background-blur`** lo dibuja el sistema, no uTrr, y solo se ve si el fondo deja pasar algo: con `background-opacity = 1` no se nota. Acepta `true` (intensidad 20), `false` o `0` (sin desenfoque) y un entero hasta 100. Intensidades altas pueden dar un renderizado extraño y gastar más de la GPU del sistema; Ghostty avisa de lo mismo.

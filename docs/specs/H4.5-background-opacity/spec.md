@@ -4,6 +4,8 @@ Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h45-
 
 **Estado: Verificada**
 
+> **Nota (H4.7):** R4 y R6 se refieren al aspecto, no a cómo se logra: con opacidad menor que 1 el renderer ya no pinta un velo propio en el fondo por defecto (alfa 0), porque el color de la ventana (R15) ya lo pone y apilarlos dejaba el contenido más opaco que la barra. Solo con la pantalla invertida sigue llevando la opacidad. Ver [H4.7](../H4.7-single-veil/spec.md).
+
 ## Alcance
 Dos claves nuevas del `.conf` dan transparencia y desenfoque al fondo de la ventana:
 - `background-opacity` (0 a 1): cuánto se ve del fondo. Con 1, uTrr se ve exactamente igual que hoy.

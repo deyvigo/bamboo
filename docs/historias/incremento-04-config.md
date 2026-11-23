@@ -36,5 +36,9 @@ Como usuario, quiero transparencia y desenfoque del fondo.
 Como usuario, quiero elegir en el `.conf` cómo parpadea el cursor: `blink` o `expand`.
 - **CA**: `cursor-blink-style` aplicado al arrancar y al guardar el archivo, sin cambiar el parpadeo cuando el cursor no parpadea.
 
+### H4.7 Un solo velo de transparencia
+Como usuario, quiero que con `background-opacity` menor que 1 la barra de título y el contenido tengan la misma transparencia, sin un corte entre las dos.
+- **CA**: con `background-opacity = 0.8` y `background-blur = 30` no se ve un corte en el desenfoque entre la barra y el contenido, y con opacidad 1 todo se ve como antes.
+
 ## Control de memoria
 - La configuración se carga una vez y se comparte por referencia; sin copias por sesión.
