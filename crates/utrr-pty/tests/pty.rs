@@ -1,7 +1,9 @@
 //! Integration tests that run real programs inside a PTY.
 
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -11,7 +13,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 enum Event {
     Data(Vec<u8>),
-    Exit,
+    Exit(Option<ExitStatus>),
 }
 
 struct Session {
@@ -19,6 +21,8 @@ struct Session {
     events: Receiver<Event>,
     output: Vec<u8>,
     exited: bool,
+    exit_count: usize,
+    status: Option<ExitStatus>,
 }
 
 fn options(program: &str, args: &[&str]) -> SpawnOptions {
@@ -39,8 +43,8 @@ impl Session {
             move |bytes| {
                 let _ = data_sender.send(Event::Data(bytes.to_vec()));
             },
-            move || {
-                let _ = sender.send(Event::Exit);
+            move |status| {
+                let _ = sender.send(Event::Exit(status));
             },
         )
         .expect("spawn PTY");
@@ -49,6 +53,8 @@ impl Session {
             events,
             output: Vec::new(),
             exited: false,
+            exit_count: 0,
+            status: None,
         }
     }
 
@@ -70,14 +76,18 @@ impl Session {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(remaining) {
                 Ok(Event::Data(bytes)) => self.output.extend_from_slice(&bytes),
-                Ok(Event::Exit) => {
-                    self.exited = true;
-                    return self.count(needle.as_bytes()) >= times;
-                }
+                // The exit report can overtake the last output, so keep reading.
+                Ok(Event::Exit(status)) => self.record_exit(status),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
             }
         }
         true
+    }
+
+    fn record_exit(&mut self, status: Option<ExitStatus>) {
+        self.exited = true;
+        self.exit_count += 1;
+        self.status = status;
     }
 
     fn wait_for_exit(&mut self) -> bool {
@@ -86,7 +96,7 @@ impl Session {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(remaining) {
                 Ok(Event::Data(bytes)) => self.output.extend_from_slice(&bytes),
-                Ok(Event::Exit) => self.exited = true,
+                Ok(Event::Exit(status)) => self.record_exit(status),
                 Err(_) => return false,
             }
         }
@@ -96,6 +106,20 @@ impl Session {
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }
+}
+
+/// An interactive `sh` that is waiting at its prompt. Input typed before that can be
+/// discarded while the shell starts up, so tests that type wait for it first.
+fn ready_sh() -> Session {
+    let mut spawn = options("/bin/sh", &[]);
+    spawn.env.push(("PS1".into(), "READY> ".into()));
+    let mut session = Session::start(&spawn);
+    assert!(
+        session.wait_for("READY> ", 1),
+        "no prompt: {}",
+        session.text()
+    );
+    session
 }
 
 #[test]
@@ -129,16 +153,18 @@ fn environment_identifies_utrr() {
 
 #[test]
 fn initial_size_is_visible_to_the_shell() {
-    let mut session = Session::start(&options("/bin/sh", &[]));
+    let mut session = ready_sh();
     session.send(b"stty size\n");
     assert!(session.wait_for("24 80", 1), "output: {}", session.text());
 }
 
 #[test]
 fn resize_is_visible_to_the_shell() {
-    let mut session = Session::start(&options("/bin/sh", &[]));
+    let mut session = ready_sh();
     session.send(b"stty size\n");
     assert!(session.wait_for("24 80", 1), "output: {}", session.text());
+    // Wait for the prompt to come back before typing again.
+    assert!(session.wait_for("READY> ", 2), "output: {}", session.text());
     session
         .pty
         .resize(Size {
@@ -152,7 +178,7 @@ fn resize_is_visible_to_the_shell() {
 
 #[test]
 fn tput_reports_the_new_size() {
-    let mut session = Session::start(&options("/bin/sh", &[]));
+    let mut session = ready_sh();
     session
         .pty
         .resize(Size { rows: 17, cols: 93 })
@@ -184,7 +210,7 @@ fn the_shell_receives_sigwinch_on_resize() {
 
 #[test]
 fn typed_text_and_enter_run_a_command() {
-    let mut session = Session::start(&options("/bin/sh", &[]));
+    let mut session = ready_sh();
     session.send(b"echo $((20+22))\r");
     assert!(session.wait_for("42", 1), "output: {}", session.text());
 }
@@ -202,7 +228,7 @@ fn backspace_erases_one_character() {
 
 #[test]
 fn ctrl_c_interrupts_the_foreground_command() {
-    let mut session = Session::start(&options("/bin/sh", &[]));
+    let mut session = ready_sh();
     session.send(b"sleep 60\r");
     assert!(
         session.wait_for("sleep 60", 1),
@@ -231,8 +257,9 @@ fn unicode_text_round_trips() {
 #[test]
 fn reports_when_the_program_exits() {
     let mut session = Session::start(&options("/bin/sh", &["-c", "echo bye"]));
+    // The exit report can arrive before the last output, so wait for both.
+    assert!(session.wait_for("bye", 1), "output: {}", session.text());
     assert!(session.wait_for_exit());
-    assert!(session.text().contains("bye"), "output: {}", session.text());
 }
 
 #[test]
@@ -247,4 +274,212 @@ fn dropping_the_pty_reaps_the_child() {
         Err(rustix::io::Errno::SRCH),
         "child process still exists"
     );
+}
+
+// ---- Shell exit and cleanup (H1.4) ----
+
+impl Session {
+    /// Collects events for `duration`, to check that nothing else arrives.
+    fn drain(&mut self, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(Event::Data(bytes)) => self.output.extend_from_slice(&bytes),
+                Ok(Event::Exit(status)) => self.record_exit(status),
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+/// The last `<marker><digits>-END` in `text`. Requiring the terminator means a number
+/// cut short by a chunk boundary, or the shell echoing the typed command (which has no
+/// digits), is never mistaken for the real output.
+fn number_after(text: &str, marker: &str) -> Option<i32> {
+    text.match_indices(marker)
+        .filter_map(|(start, _)| {
+            let rest = &text[start + marker.len()..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let terminated = rest[digits.len()..].starts_with("-END");
+            terminated.then(|| digits.parse().ok()).flatten()
+        })
+        .last()
+}
+
+impl Session {
+    /// Reads until `needle` appears after the last `anchor` in the output.
+    fn wait_for_after(&mut self, anchor: &str, needle: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let text = self.text();
+            if let Some(start) = text.rfind(anchor)
+                && text[start..].contains(needle)
+            {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(Event::Data(bytes)) => self.output.extend_from_slice(&bytes),
+                Ok(Event::Exit(status)) => self.record_exit(status),
+                Err(_) => panic!("no `{needle}` after `{anchor}`: {}", self.text()),
+            }
+        }
+    }
+
+    /// Reads until `<marker><digits>-END` shows up, and returns the number.
+    fn wait_for_number(&mut self, marker: &str) -> i32 {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(number) = number_after(&self.text(), marker) {
+                return number;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(Event::Data(bytes)) => self.output.extend_from_slice(&bytes),
+                Ok(Event::Exit(status)) => self.record_exit(status),
+                Err(_) => panic!("no `{marker}<pid>-END` in the output: {}", self.text()),
+            }
+        }
+    }
+}
+
+fn process_exists(pid: i32) -> bool {
+    let pid = rustix::process::Pid::from_raw(pid).expect("valid pid");
+    rustix::process::test_kill_process(pid).is_ok()
+}
+
+/// Waits for a process to disappear; it may take a moment to be reaped by `launchd`.
+fn wait_until_gone(pid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_exists(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[test]
+fn exit_reports_the_exit_code() {
+    let mut session = Session::start(&options("/bin/sh", &["-c", "exit 3"]));
+    assert!(session.wait_for_exit());
+    assert_eq!(session.status.and_then(|status| status.code()), Some(3));
+}
+
+#[test]
+fn a_clean_exit_reports_code_zero() {
+    let mut session = Session::start(&options("/bin/sh", &["-c", "true"]));
+    assert!(session.wait_for_exit());
+    assert_eq!(session.status.and_then(|status| status.code()), Some(0));
+}
+
+#[test]
+fn a_killed_shell_reports_the_signal() {
+    let mut session = Session::start(&options("/bin/sh", &["-c", "kill -9 $$"]));
+    assert!(session.wait_for_exit());
+    assert_eq!(session.status.and_then(|status| status.signal()), Some(9));
+}
+
+#[test]
+fn exit_is_reported_exactly_once() {
+    let mut session = Session::start(&options("/bin/sh", &["-c", "echo done"]));
+    assert!(session.wait_for_exit());
+    session.drain(Duration::from_millis(300));
+    assert_eq!(session.exit_count, 1);
+}
+
+#[test]
+fn typing_exit_ends_the_session() {
+    let mut session = ready_sh();
+    session.send(b"exit 7\r");
+    assert!(session.wait_for_exit(), "output: {}", session.text());
+    assert_eq!(session.status.and_then(|status| status.code()), Some(7));
+}
+
+#[test]
+fn a_background_process_does_not_delay_the_exit_report() {
+    // `sleep` inherits the terminal, so it stays open long after the shell is gone.
+    let started = Instant::now();
+    let mut session = Session::start(&options("/bin/sh", &["-c", "sleep 30 & exit 0"]));
+    assert!(session.wait_for_exit());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn dropping_kills_what_the_shell_left_in_its_group() {
+    let mut session = Session::start(&options(
+        "/bin/sh",
+        // `trap '' HUP` is inherited by `sleep`, so the kernel's hangup when the shell
+        // exits cannot end it early: only the `SIGKILL` from dropping the `Pty` can.
+        &["-c", "trap '' HUP; sleep 60 & echo BG_$!-END; exit 0"],
+    ));
+    let sleep = session.wait_for_number("BG_");
+    assert!(session.wait_for_exit());
+    assert!(
+        process_exists(sleep),
+        "the background process should be running"
+    );
+    drop(session);
+    assert!(wait_until_gone(sleep), "the background process survived");
+}
+
+#[test]
+fn dropping_ends_a_command_the_shell_is_waiting_for() {
+    let mut session = Session::start(&options(
+        "/bin/sh",
+        &["-c", "sleep 60 & echo BG_$!-END; wait"],
+    ));
+    let sleep = session.wait_for_number("BG_");
+    let shell = i32::try_from(session.pty.pid()).unwrap();
+    drop(session);
+    assert!(wait_until_gone(shell), "the shell survived");
+    assert!(wait_until_gone(sleep), "the child command survived");
+}
+
+#[test]
+fn dropping_ends_the_jobs_of_an_interactive_zsh() {
+    if !Path::new("/bin/zsh").exists() {
+        eprintln!("skipping: /bin/zsh not found");
+        return;
+    }
+    // `-f` skips the startup files; `-i` enables job control, so the job gets a process
+    // group of its own and only the shell's own `SIGHUP` handling can reach it.
+    let mut session = Session::start(&options("/bin/zsh", &["-f", "-i"]));
+    session.send(b"PS1='IDLE> '\r");
+    session.send(b"sleep 60 &\r");
+    // `${!}` rather than `$!-END`: interactive zsh would read `!-` as history expansion.
+    session.send(b"echo JOB_${!}-END\r");
+    let job = session.wait_for_number("JOB_");
+    // Close once zsh has been idle at its prompt for a moment, as a user would. In the
+    // few milliseconds right after a command finishes, zsh can exit on `SIGHUP` without
+    // hanging up its jobs: that is zsh's own timing, not something the terminal controls.
+    session.wait_for_after("-END", "IDLE> ");
+    session.drain(Duration::from_millis(300));
+    assert!(process_exists(job), "the job should be running");
+    let shell = i32::try_from(session.pty.pid()).unwrap();
+    drop(session);
+    assert!(wait_until_gone(shell), "zsh survived");
+    assert!(wait_until_gone(job), "the background job was orphaned");
+}
+
+#[test]
+fn a_shell_that_ignores_sighup_is_killed() {
+    let script = "trap '' HUP; echo READY; while :; do sleep 1; done";
+    let mut session = Session::start(&options("/bin/sh", &["-c", script]));
+    assert!(session.wait_for("READY", 1), "output: {}", session.text());
+    let shell = i32::try_from(session.pty.pid()).unwrap();
+    let started = Instant::now();
+    drop(session);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "dropping took {:?}",
+        started.elapsed()
+    );
+    assert!(wait_until_gone(shell), "the shell survived SIGKILL");
 }
