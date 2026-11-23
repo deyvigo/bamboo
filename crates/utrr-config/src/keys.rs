@@ -4,9 +4,20 @@
 use crate::config::default_palette;
 use crate::{Color, Config, CursorShape};
 
+/// Whether a change to the key reaches a running uTrr.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reload {
+    /// Applied when the file is saved.
+    Live,
+    /// Read at startup only: a change needs a restart.
+    #[allow(dead_code)] // No key needs it yet; the first one that does uses it.
+    Restart,
+}
+
 pub(crate) struct Key {
     pub name: &'static str,
     pub description: &'static str,
+    pub reload: Reload,
     /// What the key accepts, for the template.
     pub values: &'static str,
     /// The line of the template: the default, or a commented example when there is none.
@@ -79,6 +90,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "font-family",
         description: "The font family. Repeat it for fallbacks. Read but not applied yet.",
+        reload: Reload::Live,
         values: "a family name",
         template: "# font-family = JetBrains Mono",
         apply: |config, value| {
@@ -91,6 +103,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "font-size",
         description: "The font size in points.",
+        reload: Reload::Live,
         values: "a number from 4 to 128",
         template: "font-size = 14",
         apply: |config, value| {
@@ -111,6 +124,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "background",
         description: "The background color.",
+        reload: Reload::Live,
         values: "#rrggbb",
         template: "background = #1a1b26",
         apply: |config, value| {
@@ -123,6 +137,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "foreground",
         description: "The text color.",
+        reload: Reload::Live,
         values: "#rrggbb",
         template: "foreground = #c0caf5",
         apply: |config, value| {
@@ -135,6 +150,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "cursor-color",
         description: "The cursor color. Without it, the cursor takes the text color.",
+        reload: Reload::Live,
         values: "#rrggbb",
         template: "# cursor-color = #c0caf5",
         apply: |config, value| {
@@ -150,6 +166,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "palette",
         description: "Replaces one color of the 256-color palette. Repeat it for more.",
+        reload: Reload::Live,
         values: "N=#rrggbb, with N from 0 to 255",
         template: "# palette = 1=#f7768e",
         apply: |config, value| {
@@ -178,6 +195,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "window-padding-x",
         description: "The horizontal window padding, in points.",
+        reload: Reload::Live,
         values: "a whole number from 0 to 256",
         template: "window-padding-x = 8",
         apply: |config, value| {
@@ -190,6 +208,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "window-padding-y",
         description: "The vertical window padding, in points.",
+        reload: Reload::Live,
         values: "a whole number from 0 to 256",
         template: "window-padding-y = 6",
         apply: |config, value| {
@@ -202,6 +221,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "cursor-style",
         description: "The shape of the cursor at startup. A program can change it.",
+        reload: Reload::Live,
         values: "block, bar or underline",
         template: "cursor-style = block",
         apply: |config, value| {
@@ -232,6 +252,7 @@ pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "cursor-blink",
         description: "Whether the cursor blinks at startup. A program can change it.",
+        reload: Reload::Live,
         values: "true or false",
         template: "cursor-blink = true",
         apply: |config, value| {
@@ -262,6 +283,10 @@ pub fn default_template() -> String {
         out.push('\n');
         out.push_str(&format!("# {}\n", key.description));
         out.push_str(&format!("# Accepts: {}.\n", key.values));
+        out.push_str(match key.reload {
+            Reload::Live => "# Applied as soon as the file is saved.\n",
+            Reload::Restart => "# Needs a restart to apply.\n",
+        });
         out.push_str(key.template);
         out.push('\n');
     }

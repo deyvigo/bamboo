@@ -301,15 +301,21 @@ impl Terminal {
         self.cursor_visible
     }
 
-    /// The shape and blinking the program asked for with DECSCUSR.
     /// Sets the cursor style at startup and the one `ESC c` and `CSI 0 SP q` go back to.
-    /// It also becomes the current style.
+    ///
+    /// It also becomes the current style, unless a program changed it with DECSCUSR since
+    /// the previous default was set: a reloaded configuration does not override what a
+    /// running program asked for.
     pub fn set_default_cursor_style(&mut self, style: CursorStyle) {
+        let untouched = self.cursor_style == self.default_cursor_style;
         self.default_cursor_style = style;
-        self.cursor_style = style;
+        if untouched {
+            self.cursor_style = style;
+        }
         self.damage_row(self.cursor.row);
     }
 
+    /// The shape and blinking the program asked for with DECSCUSR.
     pub fn cursor_style(&self) -> CursorStyle {
         self.cursor_style
     }
@@ -3126,6 +3132,61 @@ mod tests {
             blinking: true,
         });
         feed(&mut terminal, "\x1b[6 q");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false));
+    }
+
+    #[test]
+    fn a_new_default_moves_the_cursor_style_when_no_program_changed_it() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_cursor_style(CursorStyle {
+            shape: CursorShape::Bar,
+            blinking: false,
+        });
+        terminal.set_default_cursor_style(CursorStyle {
+            shape: CursorShape::Underline,
+            blinking: true,
+        });
+        assert_eq!(cursor_style(&terminal), (CursorShape::Underline, true));
+    }
+
+    #[test]
+    fn a_new_default_does_not_override_what_a_program_asked_for() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_cursor_style(CursorStyle {
+            shape: CursorShape::Bar,
+            blinking: false,
+        });
+        feed(&mut terminal, "\x1b[4 q");
+        terminal.set_default_cursor_style(CursorStyle {
+            shape: CursorShape::Block,
+            blinking: true,
+        });
+        assert_eq!(cursor_style(&terminal), (CursorShape::Underline, false));
+        feed(&mut terminal, "\x1b[0 q");
+        assert_eq!(
+            cursor_style(&terminal),
+            (CursorShape::Block, true),
+            "DECSCUSR 0 goes to the new default"
+        );
+    }
+
+    #[test]
+    fn the_reloaded_default_is_where_a_full_reset_goes_back_to() {
+        let mut terminal = Terminal::new(24, 80);
+        feed(&mut terminal, "\x1b[6 q");
+        terminal.set_default_cursor_style(CursorStyle {
+            shape: CursorShape::Underline,
+            blinking: false,
+        });
+        feed(&mut terminal, "\x1bc");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Underline, false));
+    }
+
+    #[test]
+    fn setting_the_same_default_again_changes_nothing() {
+        let mut terminal = Terminal::new(24, 80);
+        feed(&mut terminal, "\x1b[6 q");
+        terminal.set_default_cursor_style(CursorStyle::DEFAULT);
         assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false));
     }
 

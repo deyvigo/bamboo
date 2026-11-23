@@ -23,7 +23,8 @@ use winit::{
 
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::pointer::{self, Pointer};
-use crate::settings::Settings;
+use crate::settings::{Changes, Settings};
+use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
 const INITIAL_ROWS: usize = 24;
@@ -36,6 +37,10 @@ const MIN_COLS: usize = 40;
 /// grid right away.
 const PROVISIONAL_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
 
+/// How long the configuration file must stay unchanged before it is read again: one
+/// save makes several events.
+const CONFIG_QUIET: Duration = Duration::from_millis(50);
+
 /// Events sent to the event loop from other threads.
 #[derive(Debug)]
 pub enum UserEvent {
@@ -43,6 +48,10 @@ pub enum UserEvent {
     Output,
     /// The shell process ended; the window closes with it.
     ShellExited(Option<ExitStatus>),
+    /// The configuration file changed. The reload waits for [`CONFIG_QUIET`] to pass.
+    ConfigChanged,
+    /// `SIGUSR2`: read the configuration again right away.
+    ReloadConfig,
 }
 
 type SharedTerminal = Arc<Mutex<Terminal>>;
@@ -59,6 +68,13 @@ struct Gui {
     /// Set while an `Output` event is queued, so output bursts wake the loop once.
     output_pending: Arc<AtomicBool>,
     pty: Pty,
+    /// What the configuration gave, to see what a reload changes.
+    settings: Settings,
+    /// Keeps the watch on the configuration file alive; `None` when it could not start.
+    _config_watcher: Option<ConfigWatcher>,
+    /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
+    config_pending: Arc<AtomicBool>,
+    config_debounce: Debounce,
     /// The `(rows, cols)` the terminal, the renderer and the PTY currently have.
     grid: (usize, usize),
     modifiers: ModifiersState,
@@ -130,22 +146,16 @@ impl Gui {
         terminal.set_default_cursor_style(settings.cursor_style);
         // What the terminal needs to answer the queries of the programs.
         terminal.set_default_colors(
-            [
-                settings.foreground.r,
-                settings.foreground.g,
-                settings.foreground.b,
-            ],
-            [
-                settings.background.r,
-                settings.background.g,
-                settings.background.b,
-            ],
+            color_bytes(settings.foreground),
+            color_bytes(settings.background),
         );
         let cell = renderer.cell_metrics();
         terminal.set_cell_pixels(cell.width, cell.height);
         let terminal: SharedTerminal = Arc::new(Mutex::new(terminal));
         let output_pending = Arc::new(AtomicBool::new(false));
-        let pty = spawn_shell(&terminal, &output_pending, proxy, (rows, cols))?;
+        let pty = spawn_shell(&terminal, &output_pending, proxy.clone(), (rows, cols))?;
+        let config_pending = Arc::new(AtomicBool::new(false));
+        let config_watcher = start_config_watch(&proxy, &config_pending);
 
         // Lets the system deliver composed text (dead keys, CJK) as `Ime::Commit`.
         window.set_ime_allowed(true);
@@ -156,6 +166,10 @@ impl Gui {
             terminal,
             output_pending,
             pty,
+            settings: settings.clone(),
+            _config_watcher: config_watcher,
+            config_pending,
+            config_debounce: Debounce::new(CONFIG_QUIET),
             grid: (rows, cols),
             modifiers: ModifiersState::empty(),
             left_option: false,
@@ -185,6 +199,71 @@ impl Gui {
         );
         self.window
             .set_min_inner_size(Some(PhysicalSize::new(width, height)));
+    }
+
+    /// Reads the configuration again and applies what changed. A file that is missing or
+    /// unreadable (a save that replaces it is in progress, or it was deleted) leaves the
+    /// configuration as it is.
+    fn reload_config(&mut self) {
+        let started = Instant::now();
+        let (config, warnings) = utrr_config::read_config();
+        for warning in warnings {
+            tracing::warn!("configuration: {warning}");
+        }
+        let Some(config) = config else {
+            tracing::warn!("configuration: no file could be read, keeping the current one");
+            return;
+        };
+        let changes = self.apply_settings(Settings::from_config(&config));
+        if changes.is_empty() {
+            tracing::info!("configuration reloaded: nothing changed");
+        } else {
+            tracing::info!(
+                ?changes,
+                elapsed_us = started.elapsed().as_micros() as u64,
+                "configuration reloaded"
+            );
+        }
+    }
+
+    /// Applies the difference between the settings in use and `new`, and keeps `new`.
+    ///
+    /// Only what changed is touched: the glyph atlas is built again only with the font
+    /// size. The window keeps its size; the grid gains or loses cells.
+    fn apply_settings(&mut self, new: Settings) -> Changes {
+        let changes = self.settings.diff(&new);
+        if changes.is_empty() {
+            return changes;
+        }
+        if changes.font_size {
+            self.renderer.set_font_size(new.font_size_pt);
+            let cell = self.renderer.cell_metrics();
+            lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
+        }
+        if changes.colors {
+            self.renderer.set_colors(
+                new.background,
+                new.foreground,
+                new.cursor,
+                new.palette.clone(),
+            );
+            lock(&self.terminal)
+                .set_default_colors(color_bytes(new.foreground), color_bytes(new.background));
+        }
+        if changes.padding {
+            self.renderer.set_padding_pt(new.padding_pt);
+        }
+        if changes.cursor_style {
+            lock(&self.terminal).set_default_cursor_style(new.cursor_style);
+            self.restart_blink();
+        }
+        if changes.font_size || changes.padding {
+            self.update_min_window_size();
+            self.update_grid(self.window.inner_size());
+        }
+        self.settings = new;
+        self.window.request_redraw();
+        changes
     }
 
     /// Draws what changed in the terminal.
@@ -588,6 +667,40 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
     })
 }
 
+fn color_bytes(color: utrr_render::Rgb) -> [u8; 3] {
+    [color.r, color.g, color.b]
+}
+
+/// Starts watching the configuration file, and `SIGUSR2` as a way to reload by hand.
+/// Neither is essential: without them the configuration is read only at startup.
+fn start_config_watch(
+    proxy: &EventLoopProxy<UserEvent>,
+    pending: &Arc<AtomicBool>,
+) -> Option<ConfigWatcher> {
+    let signal_proxy = proxy.clone();
+    if let Err(error) = watcher::on_reload_signal(move || {
+        let _ = signal_proxy.send_event(UserEvent::ReloadConfig);
+    }) {
+        tracing::warn!(%error, "cannot listen for SIGUSR2; it will not reload the configuration");
+    }
+    let (proxy, pending) = (proxy.clone(), Arc::clone(pending));
+    match watcher::watch(&utrr_config::candidate_paths(), move || {
+        // One queued event is enough: the loop takes the next burst from the next one.
+        if !pending.swap(true, Ordering::AcqRel) {
+            let _ = proxy.send_event(UserEvent::ConfigChanged);
+        }
+    }) {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "the configuration file is not watched; it is read at startup only"
+            );
+            None
+        }
+    }
+}
+
 /// Application state driven by the winit event loop.
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
@@ -632,6 +745,22 @@ impl ApplicationHandler<UserEvent> for App {
                 log_shell_exit(status);
                 // Dropping the `Gui` on the way out cleans up what the shell left behind.
                 event_loop.exit();
+            }
+            UserEvent::ConfigChanged => {
+                if let Some(gui) = self.gui.as_mut() {
+                    // The flag goes down first, like `output_pending`: a change right
+                    // after raises a new event.
+                    gui.config_pending.store(false, Ordering::Release);
+                    gui.config_debounce.event(Instant::now());
+                }
+            }
+            UserEvent::ReloadConfig => {
+                // A signal before the window exists has nothing to reload.
+                if let Some(gui) = self.gui.as_mut() {
+                    tracing::info!("SIGUSR2: reloading the configuration");
+                    gui.config_debounce.clear();
+                    gui.reload_config();
+                }
             }
             UserEvent::Output => {
                 if let Some(gui) = self.gui.as_mut() {
@@ -681,8 +810,16 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(gui) = self.gui.as_mut() else {
             return;
         };
-        // Wake up only for the next blink; with nothing to animate, sleep until an event.
-        event_loop.set_control_flow(match gui.advance_blink() {
+        if gui.config_debounce.due(Instant::now()) {
+            gui.reload_config();
+        }
+        // Wake up only for the next blink or the end of a burst of changes to the
+        // configuration file; with nothing pending, sleep until an event.
+        let deadline = match (gui.advance_blink(), gui.config_debounce.deadline()) {
+            (Some(blink), Some(reload)) => Some(blink.min(reload)),
+            (blink, reload) => blink.or(reload),
+        };
+        event_loop.set_control_flow(match deadline {
             Some(deadline) => ControlFlow::WaitUntil(deadline),
             None => ControlFlow::Wait,
         });

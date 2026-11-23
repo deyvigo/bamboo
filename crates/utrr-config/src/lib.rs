@@ -13,7 +13,9 @@ mod load;
 pub use color::Color;
 pub use config::{Config, CursorShape};
 pub use keys::{default_template, effective};
-pub use load::{load, load_with, parse};
+pub use load::{
+    candidate_paths, candidate_paths_with, load, load_with, parse, read_config, read_config_with,
+};
 
 /// Something wrong in the configuration that did not stop it from being used.
 #[derive(Clone, Debug, PartialEq, Eq)]

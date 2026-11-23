@@ -3,6 +3,7 @@ mod blink;
 mod commands;
 mod pointer;
 mod settings;
+mod watcher;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

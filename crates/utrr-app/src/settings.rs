@@ -25,7 +25,37 @@ fn rgb(color: utrr_config::Color) -> Rgb {
     }
 }
 
+/// What differs between two [`Settings`], so a reload touches only that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The default colors, the cursor color or the palette.
+    pub colors: bool,
+    pub padding: bool,
+    /// The only change that builds the glyph atlas again.
+    pub font_size: bool,
+    pub cursor_style: bool,
+}
+
+impl Changes {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+}
+
 impl Settings {
+    /// What has to be applied to go from `self` to `new`.
+    pub fn diff(&self, new: &Settings) -> Changes {
+        Changes {
+            colors: self.background != new.background
+                || self.foreground != new.foreground
+                || self.cursor != new.cursor
+                || self.palette != new.palette,
+            padding: self.padding_pt != new.padding_pt,
+            font_size: self.font_size_pt != new.font_size_pt,
+            cursor_style: self.cursor_style != new.cursor_style,
+        }
+    }
+
     pub fn from_config(config: &Config) -> Self {
         let mut colors = [Rgb::from_hex(0); 256];
         for (target, color) in colors.iter_mut().zip(&config.palette) {
@@ -113,5 +143,133 @@ mod tests {
         assert_ne!(default.palette, custom.palette);
         let again = settings("palette = 1=#010203\npalette = 255=#040506\n");
         assert_eq!(custom.palette, again.palette);
+    }
+
+    // --- what a reload has to apply (H4.2: R4, R6) ---
+
+    #[test]
+    fn two_equal_configurations_change_nothing() {
+        let text = "font-size = 12\nbackground = #101010\npalette = 3=#ffffff\n";
+        assert!(settings(text).diff(&settings(text)).is_empty());
+        assert!(settings("").diff(&settings("# nothing\n")).is_empty());
+    }
+
+    #[test]
+    fn each_key_marks_only_its_own_change() {
+        let base = settings("");
+        let cases = [
+            (
+                "font-size = 20\n",
+                Changes {
+                    font_size: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "window-padding-x = 1\n",
+                Changes {
+                    padding: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "window-padding-y = 1\n",
+                Changes {
+                    padding: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "background = #000000\n",
+                Changes {
+                    colors: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "foreground = #000000\n",
+                Changes {
+                    colors: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "cursor-color = #123456\n",
+                Changes {
+                    colors: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "palette = 9=#123456\n",
+                Changes {
+                    colors: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "cursor-style = bar\n",
+                Changes {
+                    cursor_style: true,
+                    ..Changes::default()
+                },
+            ),
+            (
+                "cursor-blink = false\n",
+                Changes {
+                    cursor_style: true,
+                    ..Changes::default()
+                },
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(base.diff(&settings(text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn several_changes_are_all_reported() {
+        let changes = settings("").diff(&settings(
+            "font-size = 20\nwindow-padding-x = 1\nbackground = #000000\ncursor-style = bar\n",
+        ));
+        assert_eq!(
+            changes,
+            Changes {
+                colors: true,
+                padding: true,
+                font_size: true,
+                cursor_style: true,
+            }
+        );
+        assert!(!changes.is_empty());
+    }
+
+    #[test]
+    fn a_key_that_goes_away_brings_the_default_back() {
+        let customized = settings("font-size = 20\nbackground = #000000\n");
+        let changes = customized.diff(&settings(""));
+        assert!(changes.font_size && changes.colors);
+        assert!(!changes.padding && !changes.cursor_style);
+    }
+
+    #[test]
+    fn the_cursor_color_follows_the_foreground_in_the_diff() {
+        // No `cursor-color`: changing the text color moves the cursor with it.
+        let changes = settings("").diff(&settings("foreground = #010203\n"));
+        assert!(changes.colors);
+    }
+
+    #[test]
+    fn a_line_with_a_mistake_does_not_change_the_rest_of_the_settings() {
+        let changes = settings("").diff(&Settings::from_config(
+            &utrr_config::parse("font-size = nope\nbackground = #000000\n").0,
+        ));
+        assert_eq!(
+            changes,
+            Changes {
+                colors: true,
+                ..Changes::default()
+            }
+        );
     }
 }
