@@ -7,4 +7,4 @@
 - [x] `utrr-app`: constante `CURSOR_BLINK_STYLE` y redibujados durante la transición (R1, R5)
 - [x] Probar a mano en la ventana real con `expand` (R2, R3)
 - [x] Medir CPU y `footprint` con `expand` y registrarlos en `memoria.md`
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)

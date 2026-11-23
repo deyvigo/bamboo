@@ -2,7 +2,7 @@
 
 Historia: [incremento-02-colores-cursor.md](../../historias/incremento-02-colores-cursor.md#h24-animación-del-parpadeo-del-cursor)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Un segundo estilo de parpadeo, `expand`, como el de VS Code: en vez de apagarse y encenderse de golpe, el cursor se encoge hasta desaparecer desde su centro y vuelve a crecer. El estilo por defecto sigue siendo `blink` (encendido y apagado, como en H2.2). Hasta que exista el `.conf` el estilo es una constante.
@@ -35,7 +35,7 @@ Un segundo estilo de parpadeo, `expand`, como el de VS Code: en vez de apagarse 
 | Despierta solo cuando hace falta | R5, R7 | Tests de la lógica de tiempo: el plazo durante una transición es el siguiente frame y fuera de ella el siguiente cambio de fase, y la actividad cancela la transición | Pasa (tests del reloj: un frame cada 16 ms durante la transición, el siguiente cambio de fase fuera de ella, y la actividad cancela la transición) |
 | Se ve en la ventana real | R2, R3 | Manual con la constante en `expand`: el cursor crece y se encoge desde el centro con las tres formas | Pasa (comprobado por el usuario en la ventana real; los cursores fijos no se animan) |
 | CPU y memoria | R5, R6 | `footprint` y CPU con el cursor parpadeando en `expand`, registrados en [memoria.md](../../memoria.md) y comparados con `blink` (74 MB, ≈ 0,2 %) | Pasa (`release`, 30 s: `expand` 75 MB y +0,95 s de CPU, ≈ 3,2 % de un núcleo; `blink` 75 MB y +0,10 s, ≈ 0,3 %; ver memoria.md) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones tomadas
 1. **Transición de 150 ms con curva suave dentro de la fase de 530 ms (R2).** Es una impresión de VS Code, no una medida: se ajusta al ver el resultado y pasaría a configuración más adelante.
