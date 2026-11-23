@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+dhat = "0.3"
 memmap2 = "0.9"
 pollster = "1"
 png = "0.18"

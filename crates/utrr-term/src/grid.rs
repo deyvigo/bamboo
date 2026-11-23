@@ -52,22 +52,22 @@ impl Grid {
         text.trim_end().to_owned()
     }
 
-    /// Moves rows `from..to` up by `count`, blanking the rows freed at the bottom.
-    pub(crate) fn scroll_up(&mut self, from: usize, to: usize, count: usize) {
+    /// Moves rows `from..to` up by `count`, filling the rows freed at the bottom with `blank`.
+    pub(crate) fn scroll_up(&mut self, from: usize, to: usize, count: usize, blank: Cell) {
         let count = count.min(to - from);
         let cols = self.cols;
         self.cells
             .copy_within((from + count) * cols..to * cols, from * cols);
-        self.cells[(to - count) * cols..to * cols].fill(Cell::BLANK);
+        self.cells[(to - count) * cols..to * cols].fill(blank);
     }
 
-    /// Moves rows `from..to` down by `count`, blanking the rows freed at the top.
-    pub(crate) fn scroll_down(&mut self, from: usize, to: usize, count: usize) {
+    /// Moves rows `from..to` down by `count`, filling the rows freed at the top with `blank`.
+    pub(crate) fn scroll_down(&mut self, from: usize, to: usize, count: usize, blank: Cell) {
         let count = count.min(to - from);
         let cols = self.cols;
         self.cells
             .copy_within(from * cols..(to - count) * cols, (from + count) * cols);
-        self.cells[from * cols..(from + count) * cols].fill(Cell::BLANK);
+        self.cells[from * cols..(from + count) * cols].fill(blank);
     }
 
     /// Resizes the grid without reflowing: the first `drop_top` rows are discarded,
@@ -85,8 +85,8 @@ impl Grid {
         self.cols = cols;
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.cells.fill(Cell::BLANK);
+    pub(crate) fn clear(&mut self, blank: Cell) {
+        self.cells.fill(blank);
     }
 }
 
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn scroll_up_drops_the_top_row() {
         let mut grid = filled();
-        grid.scroll_up(0, 3, 1);
+        grid.scroll_up(0, 3, 1, Cell::BLANK);
         assert_eq!(grid.row_text(0), "bb");
         assert_eq!(grid.row_text(1), "cc");
         assert_eq!(grid.row_text(2), "");
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn scroll_down_drops_the_bottom_row() {
         let mut grid = filled();
-        grid.scroll_down(0, 3, 1);
+        grid.scroll_down(0, 3, 1, Cell::BLANK);
         assert_eq!(grid.row_text(0), "");
         assert_eq!(grid.row_text(1), "aa");
         assert_eq!(grid.row_text(2), "bb");
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn scrolling_more_than_the_height_blanks_everything() {
         let mut grid = filled();
-        grid.scroll_up(0, 3, 10);
+        grid.scroll_up(0, 3, 10, Cell::BLANK);
         assert!((0..3).all(|row| grid.row_text(row).is_empty()));
     }
 }
