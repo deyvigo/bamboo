@@ -43,4 +43,4 @@ La rejilla deja de ser fija: sus filas y columnas se calculan a partir del tama�
 | Mínimo de ventana | R6 | Manual: intentar reducir la ventana por debajo de 40×10 | Pasa (10×40, probado por el usuario) |
 | Cambio de escala | R7 | Manual con una pantalla de distinto factor, si se dispone de ella (misma prueba pendiente en H0.2 y H1.2) | Sin probar: necesita una pantalla con otro factor de escala, la misma prueba pendiente en H0.2 y H1.2 |
 | Control de memoria | R8 | `footprint` con la ventana por defecto, registrado en [memoria.md](../../memoria.md). Se anota también el valor maximizada | Pasa: ventana por defecto 26–31 MB (CPU 0,0 %); maximizada 82–88 MB con pico de 173 MB al arrastrar, anotado en `memoria.md` como valor conocido |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa en local (121 tests); falta la CI tras el push |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (121 tests en local y CI en verde) |
