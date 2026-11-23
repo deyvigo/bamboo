@@ -32,5 +32,9 @@ Como usuario, quiero separar mi tema en otro archivo con `include` y elegir tema
 Como usuario, quiero transparencia y desenfoque del fondo.
 - **CA**: `background-opacity` y `background-blur` aplicados sin afectar la legibilidad del texto.
 
+### H4.6 Estilo del parpadeo del cursor
+Como usuario, quiero elegir en el `.conf` cómo parpadea el cursor: `blink` o `expand`.
+- **CA**: `cursor-blink-style` aplicado al arrancar y al guardar el archivo, sin cambiar el parpadeo cuando el cursor no parpadea.
+
 ## Control de memoria
 - La configuración se carga una vez y se comparte por referencia; sin copias por sesión.

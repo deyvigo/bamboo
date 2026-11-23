@@ -45,6 +45,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H4.3 Errores claros | [H4.3-config-errors](H4.3-config-errors/spec.md) | Verificada |
 | H4.4 Temas e include | [H4.4-config-themes](H4.4-config-themes/spec.md) | Verificada |
 | H4.5 Transparencia | [H4.5-background-opacity](H4.5-background-opacity/spec.md) | Verificada |
+| H4.6 Estilo del parpadeo del cursor | [H4.6-cursor-blink-style](H4.6-cursor-blink-style/spec.md) | En curso |
 
 ### Estados
 
