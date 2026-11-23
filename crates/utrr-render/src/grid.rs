@@ -2664,4 +2664,40 @@ mod gpu_tests {
         let full = harness.frame();
         assert_eq!(partial.pixels, full.pixels);
     }
+
+    // --- the blink style from the configuration (H4.6) ---
+
+    #[test]
+    fn a_new_blink_style_rewrites_only_the_cursor_buffer() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        harness.frame();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness.grid.set_blink_style(BlinkStyle::Expand);
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds, "the atlas stays");
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0, "no row is rebuilt");
+        assert_eq!(harness.grid.stats().cursor_writes, 1, "the cursor is");
+        // The same style again changes nothing, and going back is cheap too.
+        harness.grid.set_blink_style(BlinkStyle::Expand);
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().cursor_writes, 0);
+        harness.grid.set_blink_style(BlinkStyle::Blink);
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+        assert_eq!(harness.grid.stats().cursor_writes, 1);
+    }
+
+    #[test]
+    fn the_blink_style_does_not_change_a_cursor_at_full_size() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let blink = harness.frame();
+        harness.grid.set_blink_style(BlinkStyle::Expand);
+        let expand = harness.frame();
+        assert_eq!(blink.pixels, expand.pixels);
+    }
 }
