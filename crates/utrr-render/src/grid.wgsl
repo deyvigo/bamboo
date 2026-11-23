@@ -183,6 +183,12 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
             hit = left;
         } else if cursor == 4u {
             hit = left || bottom || p.y < t || p.x >= u.cell.x - t;
+        } else if cursor == 5u {
+            // The left cell of the outline around a wide character: no right edge.
+            hit = left || bottom || p.y < t;
+        } else if cursor == 6u {
+            // The right cell: no left edge.
+            hit = bottom || p.y < t || p.x >= u.cell.x - t;
         }
         if hit {
             color = unpack(u.cursor_color);
