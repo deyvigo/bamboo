@@ -123,6 +123,9 @@ pub struct Terminal {
     pending_wrap: bool,
     cursor_visible: bool,
     cursor_style: CursorStyle,
+    /// The style at startup and after a reset (`ESC c`, `CSI 0 SP q`), set by the
+    /// application from the configuration.
+    default_cursor_style: CursorStyle,
     damaged: Vec<bool>,
     /// The style given to the next characters, set by SGR.
     pen: Style,
@@ -155,6 +158,7 @@ impl Terminal {
             pending_wrap: false,
             cursor_visible: true,
             cursor_style: CursorStyle::DEFAULT,
+            default_cursor_style: CursorStyle::DEFAULT,
             damaged: vec![true; rows],
             pen: Style::default(),
             pen_index: Some(0),
@@ -216,6 +220,14 @@ impl Terminal {
     }
 
     /// The shape and blinking the program asked for with DECSCUSR.
+    /// Sets the cursor style at startup and the one `ESC c` and `CSI 0 SP q` go back to.
+    /// It also becomes the current style.
+    pub fn set_default_cursor_style(&mut self, style: CursorStyle) {
+        self.default_cursor_style = style;
+        self.cursor_style = style;
+        self.damage_row(self.cursor.row);
+    }
+
     pub fn cursor_style(&self) -> CursorStyle {
         self.cursor_style
     }
@@ -462,7 +474,7 @@ impl Terminal {
         self.input_modes = InputModes::default();
         self.pending_wrap = false;
         self.cursor_visible = true;
-        self.cursor_style = CursorStyle::DEFAULT;
+        self.cursor_style = self.default_cursor_style;
         self.damage_all();
     }
 
@@ -933,10 +945,17 @@ impl Perform for Terminal {
             // DECSCUSR: a missing parameter means 0, and an unknown value is ignored.
             if action == 'q'
                 && let Some(style) = CursorStyle::from_decscusr(mode(params) as u16)
-                && style != self.cursor_style
             {
-                self.cursor_style = style;
-                self.damage_row(self.cursor.row);
+                // 0 asks for the terminal's own default, which the configuration sets.
+                let style = if mode(params) == 0 {
+                    self.default_cursor_style
+                } else {
+                    style
+                };
+                if style != self.cursor_style {
+                    self.cursor_style = style;
+                    self.damage_row(self.cursor.row);
+                }
             }
             return;
         }
@@ -2883,5 +2902,43 @@ mod tests {
         feed(&mut terminal, "\x1b[?1006;1000l\x1b[?1002l");
         assert_eq!(terminal.input_modes().mouse_level, MouseLevel::None);
         assert_eq!(terminal.input_modes().mouse_format, MouseFormat::Normal);
+    }
+
+    #[test]
+    fn the_configured_default_cursor_style_is_where_resets_go_back_to() {
+        let bar = CursorStyle {
+            shape: CursorShape::Bar,
+            blinking: false,
+        };
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_cursor_style(bar);
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false));
+        feed(&mut terminal, "\x1b[2 q");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Block, false));
+        feed(&mut terminal, "\x1b[0 q");
+        assert_eq!(
+            cursor_style(&terminal),
+            (CursorShape::Bar, false),
+            "DECSCUSR 0"
+        );
+        feed(&mut terminal, "\x1b[3 q\x1bc");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false), "ESC c");
+        feed(&mut terminal, "\x1b[ q");
+        assert_eq!(
+            cursor_style(&terminal),
+            (CursorShape::Bar, false),
+            "no parameter"
+        );
+    }
+
+    #[test]
+    fn a_program_can_still_change_the_cursor_after_a_configured_default() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_cursor_style(CursorStyle {
+            shape: CursorShape::Underline,
+            blinking: true,
+        });
+        feed(&mut terminal, "\x1b[6 q");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false));
     }
 }

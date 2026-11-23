@@ -1912,6 +1912,7 @@ dependencies = [
  "anyhow",
  "tracing",
  "tracing-subscriber",
+ "utrr-config",
  "utrr-font",
  "utrr-input",
  "utrr-pty",

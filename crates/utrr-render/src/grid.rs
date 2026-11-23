@@ -4,7 +4,7 @@ use utrr_term::{Attrs, CursorShape, Style, Terminal, Underline};
 use crate::Rgb;
 use crate::atlas::{BLANK_SLOT, GlyphAtlas};
 use crate::layout::scaled_padding;
-use crate::palette;
+use crate::palette::{self, Palette};
 
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
 /// underline color with the decorations.
@@ -24,6 +24,8 @@ pub struct GridSettings {
     pub background: Rgb,
     pub foreground: Rgb,
     pub cursor: Rgb,
+    /// The 256 colors a program picks by index.
+    pub palette: Palette,
 }
 
 /// Packs a color as `0xAABBGGRR`, with full opacity.
@@ -137,9 +139,9 @@ pub(crate) struct CellLook {
 impl CellLook {
     /// Resolves `style`: inverse swaps the colors, dim fades the text towards the
     /// background and hidden draws it in the background color.
-    pub fn new(style: Style, default_fg: Rgb, default_bg: Rgb) -> Self {
-        let mut fg = palette::resolve(style.fg, default_fg);
-        let mut bg = palette::resolve(style.bg, default_bg);
+    pub fn new(style: Style, default_fg: Rgb, default_bg: Rgb, palette: &Palette) -> Self {
+        let mut fg = palette::resolve(style.fg, default_fg, palette);
+        let mut bg = palette::resolve(style.bg, default_bg, palette);
         if style.attrs.contains(Attrs::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
@@ -150,7 +152,7 @@ impl CellLook {
             fg = bg;
         }
         // The underline follows the text color unless SGR 58 chose another one.
-        let underline_color = palette::resolve(style.underline_color, fg);
+        let underline_color = palette::resolve(style.underline_color, fg, palette);
         Self {
             fg,
             bg,
@@ -641,6 +643,7 @@ impl GridRenderer {
             terminal.styles().get(cell.style),
             settings.foreground,
             settings.background,
+            &settings.palette,
         );
         if cursor == Some(CursorDraw::Block) && !animated {
             // The block swaps the colors of the cell with the cursor color. An animated
@@ -778,7 +781,7 @@ mod tests {
     const BG: Rgb = Rgb::from_hex(0x1a1b26);
 
     fn look(style: Style) -> CellLook {
-        CellLook::new(style, FG, BG)
+        CellLook::new(style, FG, BG, &Palette::standard())
     }
 
     #[test]
@@ -882,7 +885,7 @@ mod gpu_tests {
 
     use super::*;
     use crate::layout::grid_pixel_size;
-    use crate::palette;
+    use crate::palette::{self, Palette};
 
     const BACKGROUND: Rgb = Rgb::from_hex(0x1a1b26);
     const FOREGROUND: Rgb = Rgb::from_hex(0xc0caf5);
@@ -951,6 +954,7 @@ mod gpu_tests {
                 background: BACKGROUND,
                 foreground: FOREGROUND,
                 cursor: CURSOR,
+                palette: Palette::standard(),
             };
             let padding = scaled_padding(settings.padding_pt, SCALE);
             let size = grid_pixel_size(metrics, rows, cols, padding);
@@ -1325,6 +1329,31 @@ mod gpu_tests {
             assert!(cell.contains(&pixel(color)), "column {col}");
             assert!(!cell.contains(&pixel(FOREGROUND)), "column {col}");
         }
+    }
+
+    #[test]
+    fn the_configured_palette_replaces_the_default_one() {
+        let mut harness = harness!(4, 12);
+        let mut colors = Palette::standard();
+        let custom = Rgb::from_hex(0x123456);
+        let mut table = [Rgb::from_hex(0); 256];
+        for (index, entry) in table.iter_mut().enumerate() {
+            *entry = colors.get(index as u8);
+        }
+        table[1] = custom;
+        table[196] = Rgb::from_hex(0x654321);
+        colors = Palette::new(table);
+        harness.grid.settings.palette = colors;
+        harness.feed("\x1b[41m \x1b[48;5;196m \x1b[44m \x1b[0m\x1b[31mH");
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(0, 0), custom), "SGR 41 uses entry 1");
+        assert!(all_equal(&frame.cell(0, 1), Rgb::from_hex(0x654321)));
+        assert!(
+            all_equal(&frame.cell(0, 2), palette::indexed(4)),
+            "an entry that was not changed keeps its color"
+        );
+        assert!(frame.cell(0, 3).contains(&pixel(custom)), "text in color 1");
+        assert!(!frame.cell(0, 3).contains(&pixel(palette::indexed(1))));
     }
 
     #[test]
