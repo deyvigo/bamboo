@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `background-opacity` y `background-blur`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -52,8 +52,8 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `cursor-color` | color | = `foreground` | Cursor |
 | `selection-background` | color | — | Fondo de la selección |
 | `palette` | `N=#rrggbb` (repetible) | paleta estándar | Colores 0–255 |
-| `background-opacity` | 0.0–1.0 | `1.0` | Transparencia del fondo |
-| `background-blur` | entero | `0` | Desenfoque tras la ventana |
+| `background-opacity` | número de 0 a 1 | `1` | Cuánto se ve del fondo: `1` es opaco, `0.8` deja pasar el 20 % de lo de detrás y `0` es transparente. Ver [Transparencia](#transparencia) |
+| `background-blur` | `true`, `false` o un entero de 0 a 100 | `false` | Desenfoque de lo que hay detrás de la ventana: `true` es 20 y un entero es la intensidad. Solo se nota con `background-opacity` menor que 1 |
 
 ### Cursor
 
@@ -192,4 +192,25 @@ Cada tema fija `background`, `foreground`, `cursor-color` y las 16 primeras entr
 - **Un tema propio** es un archivo `.conf` normal con esas mismas claves: [ejemplos/tema.conf](ejemplos/tema.conf). Se usa con `theme = ~/temas/mio.conf`.
 - **Un tema no puede elegir otro tema**, pero sí usar `include`.
 - No hay una carpeta de temas del usuario: un tema propio se da por ruta.
+
+## Transparencia
+
+```
+background-opacity = 0.8
+background-blur = 30
+```
+
+`background-opacity` hace translúcido el **fondo por defecto**: las celdas vacías, el margen (`window-padding-*`) y el resto de la ventana. Se queda **opaco** lo que importa para leer:
+
+- el texto, los subrayados y los tachados;
+- las celdas con un fondo que eligió un programa (la barra de estado de `vim`, la selección de `htop`, `\e[41m`, `\e[48;5;N m` y `\e[48;2;R;G;B m`);
+- las celdas en vídeo inverso y el cursor.
+
+La **barra de título** y los botones de la ventana forman parte del fondo: la barra es transparente y toma el color de `background` y la opacidad, y el desenfoque la cubre. El título sigue a la vista. Con la pantalla invertida (`CSI ? 5 h`) la barra sigue el `background` de la configuración y el fondo por defecto pasa a ser el color del texto, y es ese el que se vuelve translúcido.
+
+- **Con `background-opacity = 1`** (el defecto) la ventana es opaca, igual que sin esta clave, y no cuesta nada. La ventana solo se vuelve transparente con una opacidad menor que 1, y cruzar el 1 se aplica en caliente.
+- **`background-blur`** lo dibuja el sistema, no uTrr, y solo se ve si el fondo deja pasar algo: con `background-opacity = 1` no se nota. Acepta `true` (intensidad 20), `false` o `0` (sin desenfoque) y un entero hasta 100. Intensidades altas pueden dar un renderizado extraño y gastar más de la GPU del sistema; Ghostty avisa de lo mismo.
+- **`OSC 11`** sigue respondiendo el color de `background` tal cual: los programas deciden si el fondo es claro u oscuro por el color, y la opacidad no es parte de él.
+- Ambas se pueden poner en un tema o en un archivo incluido, y se aplican al guardar.
+- uTrr no admite todavía los valores `macos-glass-regular` y `macos-glass-clear` que acepta `background-blur` en Ghostty.
 
