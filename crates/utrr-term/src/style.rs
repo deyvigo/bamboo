@@ -1,5 +1,51 @@
 use std::collections::HashMap;
 
+/// The shape of the cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+}
+
+/// How the program running in the terminal asked the cursor to look (DECSCUSR).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorStyle {
+    pub shape: CursorShape,
+    pub blinking: bool,
+}
+
+impl CursorStyle {
+    /// The style at startup and after a reset: a blinking block. The configuration file
+    /// will choose it in increment 4.
+    pub const DEFAULT: Self = Self {
+        shape: CursorShape::Block,
+        blinking: true,
+    };
+
+    /// The style that `CSI Ps SP q` asks for, or `None` for a value outside `0..=6`.
+    pub fn from_decscusr(value: u16) -> Option<Self> {
+        let (shape, blinking) = match value {
+            0 => return Some(Self::DEFAULT),
+            1 => (CursorShape::Block, true),
+            2 => (CursorShape::Block, false),
+            3 => (CursorShape::Underline, true),
+            4 => (CursorShape::Underline, false),
+            5 => (CursorShape::Bar, true),
+            6 => (CursorShape::Bar, false),
+            _ => return None,
+        };
+        Some(Self { shape, blinking })
+    }
+}
+
+impl Default for CursorStyle {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// A color as a program asked for it, before any palette is applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Color {
@@ -178,6 +224,38 @@ mod tests {
         assert_eq!(table.intern(extra), 0);
         // Styles already in the table keep working.
         assert_eq!(table.intern(table.get(100)), 100);
+    }
+
+    #[test]
+    fn decscusr_values_map_to_shape_and_blinking() {
+        let style = |value| CursorStyle::from_decscusr(value).unwrap();
+        assert_eq!(style(0), CursorStyle::DEFAULT);
+        assert_eq!(
+            (style(1).shape, style(1).blinking),
+            (CursorShape::Block, true)
+        );
+        assert_eq!(
+            (style(2).shape, style(2).blinking),
+            (CursorShape::Block, false)
+        );
+        assert_eq!(
+            (style(3).shape, style(3).blinking),
+            (CursorShape::Underline, true)
+        );
+        assert_eq!(
+            (style(4).shape, style(4).blinking),
+            (CursorShape::Underline, false)
+        );
+        assert_eq!(
+            (style(5).shape, style(5).blinking),
+            (CursorShape::Bar, true)
+        );
+        assert_eq!(
+            (style(6).shape, style(6).blinking),
+            (CursorShape::Bar, false)
+        );
+        assert_eq!(CursorStyle::from_decscusr(7), None);
+        assert_eq!(CursorStyle::from_decscusr(u16::MAX), None);
     }
 
     #[test]
