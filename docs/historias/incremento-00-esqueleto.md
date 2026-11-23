@@ -18,6 +18,12 @@ Como usuario, quiero abrir uTrr y ver una ventana con fondo de color que respete
 - **CA**: el contenido es nítido en pantallas Retina y se actualiza al mover la ventana entre pantallas con distinto factor de escala.
 - **CA**: cerrar la ventana termina el proceso con código 0 y sin errores.
 
+### H0.3 Reporte de tests en la CI
+Como desarrollador, quiero ver en cada PR cuántos tests pasaron, fallaron o se omitieron, y cuáles, sin abrir el log de la CI.
+- **CA**: cada ejecución de la CI muestra un resumen de tests (totales y fallos) en la página del run.
+- **CA**: cada PR muestra el resultado de los tests y los tests que fallan, con su mensaje.
+- **CA**: la CI sigue ejecutando fmt, clippy y los tests con los mismos criterios de fallo que antes.
+
 ## Control de memoria
 - Perfil `release` con `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - Registrar el RSS base en [memoria.md](../memoria.md). **Objetivo: ≤ 32 MB** (medido 31 MB; ver la nota en [memoria.md](../memoria.md#registro-de-rss-por-incremento)).

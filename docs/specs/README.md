@@ -27,6 +27,7 @@ historia → spec → diseño → tareas → implementación → verificación
 |---|---|---|
 | H0.1 Workspace y CI | [H0.1-workspace-ci](H0.1-workspace-ci/spec.md) | Verificada |
 | H0.2 Ventana nativa | [H0.2-native-window](H0.2-native-window/spec.md) | Verificada |
+| H0.3 Reporte de tests en la CI | [H0.3-ci-test-report](H0.3-ci-test-report/spec.md) | Spec |
 | H1.1 Shell en un PTY | [H1.1-pty-shell](H1.1-pty-shell/spec.md) | Verificada |
 | H1.2 Texto en una rejilla | [H1.2-text-grid](H1.2-text-grid/spec.md) | Verificada |
 | H1.3 Tamaño del terminal | [H1.3-terminal-size](H1.3-terminal-size/spec.md) | Verificada |
