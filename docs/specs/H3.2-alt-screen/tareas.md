@@ -6,4 +6,4 @@
 - [x] Test de `dhat`: se asigna al entrar, se libera al salir y mil ciclos no crecen (R4)
 - [x] `scripts/alt-screen.sh` y comprobación manual con `less` (R1, R2)
 - [x] Medir el `footprint` con `less` (en lugar de `vim`) abierto y tras cerrarlo y registrarlo en `memoria.md` (R4)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)

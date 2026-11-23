@@ -2,7 +2,7 @@
 
 Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pantalla-completa.md#h32-pantalla-alternativa)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Las aplicaciones a pantalla completa (`vim`, `less`, `man`, `htop`) piden una segunda pantalla con `?1049`, `?1047` o `?47`, dibujan en ella y al salir devuelven la pantalla de la shell tal como estaba. `Terminal` guarda esa segunda pantalla solo mientras se usa: se asigna al entrar y se libera al salir.
@@ -41,7 +41,7 @@ Las aplicaciones a pantalla completa (`vim`, `less`, `man`, `htop`) piden una se
 | La pantalla alternativa se libera al salir | R4 | Test de `dhat`: la memoria viva sube en una rejilla al entrar, vuelve al valor anterior al salir, y 1 000 ciclos no la hacen crecer | Pasa (test de `dhat`: entrar suma una rejilla de 60×200, salir devuelve la memoria y 1 000 ciclos no la hacen crecer; falla si se fuga la rejilla) |
 | Se ve en la ventana real | R1, R2 | `scripts/alt-screen.sh`, y `less`, `man` y `vim` en uTrr: al salir vuelve la shell tal como estaba | Pasa (comprobado por el usuario con `scripts/alt-screen.sh` y `less`: al salir con `q` vuelve la shell con su estado anterior) |
 | Memoria con `vim` | R4 | `footprint` con `vim` abierto y tras cerrarlo, registrado en [memoria.md](../../memoria.md) | Pasa (registrado en memoria.md con `less` en lugar de `vim`: 78 MB con foco y 36 MB sin foco; pico de 126 MB sin explicar) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones tomadas
 Aprobadas por el usuario junto con la spec.
