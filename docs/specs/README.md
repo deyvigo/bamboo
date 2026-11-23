@@ -39,6 +39,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H3.1 Regiones de scroll y modos | [H3.1-scroll-regions](H3.1-scroll-regions/spec.md) | Verificada |
 | H3.2 Pantalla alternativa | [H3.2-alt-screen](H3.2-alt-screen/spec.md) | Verificada |
 | H3.3 Consultas del terminal | [H3.3-terminal-queries](H3.3-terminal-queries/spec.md) | En curso |
+| H3.4 Teclas de aplicación y ratón | [H3.4-app-keys-mouse](H3.4-app-keys-mouse/spec.md) | En curso |
 
 ### Estados
 
