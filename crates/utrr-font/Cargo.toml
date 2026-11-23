@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+harfrust.workspace = true
 memmap2.workspace = true
 swash.workspace = true
 thiserror.workspace = true

@@ -1,6 +1,8 @@
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use harfrust::{Buffer, Direction, ShaperFont, Tag};
 use memmap2::Mmap;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
@@ -12,6 +14,13 @@ const CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/Monaco.ttf",
     "/System/Library/Fonts/Courier.ttc",
 ];
+
+/// Where fonts are looked up by family name.
+const FONT_DIRS: &[&str] = &["/System/Library/Fonts", "/Library/Fonts"];
+/// How deep inside a font directory the search goes.
+const SEARCH_DEPTH: usize = 3;
+/// The most glyphs that can put ink in one cell. More are dropped.
+const MAX_PARTS: usize = 4;
 
 /// Errors raised while loading a font.
 #[derive(Debug, thiserror::Error)]
@@ -47,14 +56,101 @@ impl FaceStyle {
     }
 }
 
+/// An OpenType feature to shape with, such as `liga`; `enabled: false` turns it off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Feature {
+    pub tag: [u8; 4],
+    pub enabled: bool,
+}
+
+/// The features on unless the configuration says otherwise.
+pub const DEFAULT_FEATURES: [Feature; 2] = [
+    Feature {
+        tag: *b"calt",
+        enabled: true,
+    },
+    Feature {
+        tag: *b"liga",
+        enabled: true,
+    },
+];
+
+/// A glyph that puts ink in a cell: `glyph` of the font, whose own cell is `dx` cells to
+/// the right of this one (so `dx` is negative for a glyph that starts in an earlier cell).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Part {
+    pub glyph: u16,
+    pub dx: i8,
+}
+
+/// What is drawn in one cell: up to [`MAX_PARTS`] glyphs, usually one at `dx` 0.
+///
+/// A ligature glyph that spans several cells appears in each of them, so the cell shows
+/// its slice. A glyph the font substitutes into a neighbor's cell does too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CellGlyphs {
+    parts: [Part; MAX_PARTS],
+    len: u8,
+}
+
+impl CellGlyphs {
+    /// A cell that shows one glyph in its own cell.
+    pub fn single(glyph: u16) -> Self {
+        let mut cell = Self::default();
+        cell.push(Part { glyph, dx: 0 });
+        cell
+    }
+
+    pub fn parts(&self) -> &[Part] {
+        &self.parts[..usize::from(self.len)]
+    }
+
+    /// Nothing to draw: a space, or a glyph without ink.
+    pub fn is_blank(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Whether any glyph of the cell starts in another cell, as a ligature does.
+    pub fn is_spanning(&self) -> bool {
+        self.parts().iter().any(|part| part.dx != 0)
+    }
+
+    fn push(&mut self, part: Part) {
+        if usize::from(self.len) < MAX_PARTS {
+            self.parts[usize::from(self.len)] = part;
+            self.len += 1;
+        }
+    }
+}
+
+/// One face of the family: the file it is in and its index inside it.
+#[derive(Clone)]
+struct Face {
+    data: Arc<Mmap>,
+    index: usize,
+}
+
+impl Face {
+    fn swash(&self) -> Option<FontRef<'_>> {
+        FontRef::from_index(&self.data, self.index)
+    }
+
+    fn same_as(&self, other: &Face) -> bool {
+        Arc::ptr_eq(&self.data, &other.data) && self.index == other.index
+    }
+}
+
 /// A monospace font mapped into memory, able to rasterize one glyph per cell.
 ///
-/// The font file may hold several faces (regular, bold, italic, bold italic). A face the
-/// file lacks is drawn with the regular one.
+/// A family may be spread over several files and a file may hold several faces (regular,
+/// bold, italic, bold italic). A face the family lacks is drawn with the regular one.
 pub struct Font {
-    data: Mmap,
-    /// Face indices by [`FaceStyle::slot`]; `faces[0]` is the regular face.
-    faces: [usize; 4],
+    /// Faces by [`FaceStyle::slot`]; `faces[0]` is the regular face.
+    faces: [Face; 4],
+    /// The shaping view of each face, built the first time it shapes.
+    shaping: [Option<harfrust::font::Font>; 4],
+    features: Vec<harfrust::Feature>,
+    buffer: Buffer,
     context: ScaleContext,
     size_px: f32,
     metrics: CellMetrics,
@@ -72,24 +168,44 @@ impl Font {
         Err(FontError::NotFound(CANDIDATES.join(", ")))
     }
 
+    /// Loads the font family called `family` from the system font directories and the
+    /// user's, or `None` if there is no such family. The match ignores case, spaces and
+    /// punctuation.
+    pub fn load_family(family: &str, size_pt: f32, scale_factor: f64) -> Option<Self> {
+        let faces = find_family(family)?;
+        Self::from_faces(faces, size_pt, scale_factor)
+    }
+
+    /// Loads the font file at `path`, whatever its family.
+    pub fn load_file(path: &Path, size_pt: f32, scale_factor: f64) -> Option<Self> {
+        Self::open(path, size_pt, scale_factor)
+    }
+
     fn open(path: &Path, size_pt: f32, scale_factor: f64) -> Option<Self> {
-        let file = File::open(path).ok()?;
-        // SAFETY: system font files are read-only and are not modified while uTrr runs.
-        let data = unsafe { Mmap::map(&file) }.ok()?;
-        let faces = find_faces(&data)?;
+        let data = map_file(path)?;
+        let found = find_faces(&data)?;
+        let faces = found.map(|index| Face {
+            data: Arc::clone(&data),
+            index,
+        });
+        tracing::info!(font = %path.display(), "font file found");
+        Self::from_faces(faces, size_pt, scale_factor)
+    }
+
+    fn from_faces(faces: [Face; 4], size_pt: f32, scale_factor: f64) -> Option<Self> {
         let size_px = size_px(size_pt, scale_factor);
-        let metrics = cell_metrics(&FontRef::from_index(&data, faces[0])?, size_px);
+        let metrics = cell_metrics(&faces[0].swash()?, size_px);
         tracing::info!(
-            font = %path.display(),
-            ?faces,
             size_px,
             cell_width = metrics.width,
             cell_height = metrics.height,
             "font loaded"
         );
         Some(Self {
-            data,
             faces,
+            shaping: [None, None, None, None],
+            features: shaping_features(&DEFAULT_FEATURES),
+            buffer: Buffer::new(),
             context: ScaleContext::new(),
             size_px,
             metrics,
@@ -99,18 +215,23 @@ impl Font {
     /// Changes the size, for example after the display's scale factor changed.
     pub fn set_size(&mut self, size_pt: f32, scale_factor: f64) {
         self.size_px = size_px(size_pt, scale_factor);
-        if let Some(font) = FontRef::from_index(&self.data, self.faces[0]) {
+        if let Some(font) = self.faces[0].swash() {
             self.metrics = cell_metrics(&font, self.size_px);
         }
+    }
+
+    /// Sets the OpenType features text is shaped with.
+    pub fn set_features(&mut self, features: &[Feature]) {
+        self.features = shaping_features(features);
     }
 
     pub fn cell_metrics(&self) -> CellMetrics {
         self.metrics
     }
 
-    /// Whether the font file has a face of its own for `style`, not the regular one.
+    /// Whether the font has a face of its own for `style`, not the regular one.
     pub fn has_face(&self, style: FaceStyle) -> bool {
-        style == FaceStyle::REGULAR || self.faces[style.slot()] != self.faces[0]
+        style == FaceStyle::REGULAR || !self.faces[style.slot()].same_as(&self.faces[0])
     }
 
     /// Rasterizes `ch` into `out` as `width × height` coverage bytes, one cell.
@@ -118,18 +239,34 @@ impl Font {
     /// The glyph sits on the baseline and is clipped to the cell. A character the font
     /// lacks is drawn as the font's `.notdef` glyph. `out` is resized and overwritten.
     pub fn rasterize(&mut self, ch: char, style: FaceStyle, out: &mut Vec<u8>) {
+        let glyph = self.faces[style.slot()]
+            .swash()
+            .map_or(0, |font| font.charmap().map(ch));
+        self.rasterize_cell(&CellGlyphs::single(glyph), style, out);
+    }
+
+    /// Rasterizes what `cell` shows into `out`, like [`Font::rasterize`].
+    pub fn rasterize_cell(&mut self, cell: &CellGlyphs, style: FaceStyle, out: &mut Vec<u8>) {
+        let CellMetrics { width, height, .. } = self.metrics;
+        out.clear();
+        out.resize(width as usize * height as usize, 0);
+        for part in cell.parts() {
+            self.blit(*part, style, out);
+        }
+    }
+
+    /// Draws one glyph into the cell bitmap `out`, keeping the darker pixel where two
+    /// glyphs overlap.
+    fn blit(&mut self, part: Part, style: FaceStyle, out: &mut [u8]) {
         let CellMetrics {
             width,
             height,
             baseline,
         } = self.metrics;
-        out.clear();
-        out.resize(width as usize * height as usize, 0);
-
-        let Some(font) = FontRef::from_index(&self.data, self.faces[style.slot()]) else {
+        let glyph = part.glyph;
+        let Some(font) = self.faces[style.slot()].swash() else {
             return;
         };
-        let glyph = font.charmap().map(ch);
         let mut scaler = self
             .context
             .builder(font)
@@ -144,7 +281,7 @@ impl Font {
         };
 
         let placement = image.placement;
-        let left = placement.left;
+        let left = i64::from(placement.left) + i64::from(part.dx) * i64::from(width);
         let top = i64::from(baseline) - i64::from(placement.top);
         for row in 0..placement.height as usize {
             let y = top + row as i64;
@@ -152,15 +289,113 @@ impl Font {
                 continue;
             }
             for col in 0..placement.width as usize {
-                let x = i64::from(left) + col as i64;
+                let x = left + col as i64;
                 if !(0..i64::from(width)).contains(&x) {
                     continue;
                 }
-                out[y as usize * width as usize + x as usize] =
-                    image.data[row * placement.width as usize + col];
+                let target = &mut out[y as usize * width as usize + x as usize];
+                *target = (*target).max(image.data[row * placement.width as usize + col]);
             }
         }
     }
+
+    /// Shapes `chars`, one per cell, in `style` and says what each cell shows.
+    ///
+    /// The result has one entry per char. A glyph that is the font's plain glyph for its
+    /// char stays in its own cell. A glyph the features substituted (a ligature, or a
+    /// contextual alternate) is also given to every other cell its ink reaches, since
+    /// fonts such as Fira Code draw an arrow with the glyph of its last char, reaching
+    /// back over the first ones. Without features that apply, the result is the same as
+    /// mapping each char alone.
+    pub fn shape(&mut self, chars: &[char], style: FaceStyle, out: &mut Vec<CellGlyphs>) {
+        out.clear();
+        out.resize(chars.len(), CellGlyphs::default());
+        if chars.is_empty() {
+            return;
+        }
+        let slot = style.slot();
+        if self.shaping[slot].is_none() {
+            let face = &self.faces[slot];
+            let source: Arc<dyn AsRef<[u8]> + Send + Sync> = face.data.clone();
+            self.shaping[slot] = harfrust::font::Font::new(source, face.index as u32);
+        }
+        let Some(hb_font) = &self.shaping[slot] else {
+            return;
+        };
+        let shaper = ShaperFont::new(hb_font);
+        let upem = f32::from(hb_font.units_per_em().max(1));
+        let ratio = self.size_px / upem;
+
+        self.buffer.clear();
+        for (index, ch) in chars.iter().enumerate() {
+            let ch = if *ch == '\0' { ' ' } else { *ch };
+            self.buffer.push(u32::from(ch), index as u32);
+        }
+        self.buffer.set_direction(Direction::LeftToRight);
+        self.buffer.guess_segment_properties();
+        self.buffer.set_direction(Direction::LeftToRight);
+        let options = harfrust::ShapeOptions::new().features(&self.features);
+        if harfrust::shape(&shaper, &mut self.buffer, options).is_err() {
+            return;
+        }
+
+        let width = self.metrics.width as i64;
+        let infos = self.buffer.glyph_infos();
+        for (at, info) in infos.iter().enumerate() {
+            let cell = info.cluster as usize;
+            if cell >= chars.len() {
+                continue;
+            }
+            let Ok(glyph) = u16::try_from(info.glyph_id) else {
+                continue;
+            };
+            let next = infos[at + 1..]
+                .iter()
+                .map(|next| next.cluster as usize)
+                .find(|next| *next != cell)
+                .unwrap_or(chars.len());
+            let plain = next == cell + 1
+                && Some(info.glyph_id)
+                    == shaper
+                        .nominal_glyph(u32::from(chars[cell]))
+                        .map(|g| g.to_u32());
+            let extents = shaper.glyph_extents(harfrust::GlyphId::new(info.glyph_id));
+            let Some(extents) = extents.filter(|e| e.width != 0 && e.height != 0) else {
+                continue;
+            };
+            if plain {
+                out[cell].push(Part { glyph, dx: 0 });
+                continue;
+            }
+            // The ink in pixels from the origin of the glyph's own cell.
+            let left = (extents.x_bearing as f32 * ratio).round() as i64;
+            let right = left + (extents.width as f32 * ratio).round().max(1.0) as i64;
+            let first = (left.div_euclid(width)).max(-(cell as i64));
+            let last = ((right - 1).div_euclid(width)).min((chars.len() - 1 - cell) as i64);
+            for step in first..=last {
+                let target = cell as i64 + step;
+                // `dx` is where the glyph's own cell is, seen from the target cell.
+                if let Ok(dx) = i8::try_from(-step) {
+                    out[target as usize].push(Part { glyph, dx });
+                }
+            }
+        }
+    }
+}
+
+fn shaping_features(features: &[Feature]) -> Vec<harfrust::Feature> {
+    features
+        .iter()
+        .map(|feature| {
+            harfrust::Feature::new(Tag::new(&feature.tag), u32::from(feature.enabled), ..)
+        })
+        .collect()
+}
+
+fn map_file(path: &Path) -> Option<Arc<Mmap>> {
+    let file = File::open(path).ok()?;
+    // SAFETY: system font files are read-only and are not modified while uTrr runs.
+    unsafe { Mmap::map(&file) }.ok().map(Arc::new)
 }
 
 fn size_px(size_pt: f32, scale_factor: f64) -> f32 {
@@ -179,16 +414,119 @@ fn find_faces(data: &[u8]) -> Option<[usize; 4]> {
             break;
         };
         first.get_or_insert(index);
-        let attributes = font.attributes();
-        let bold = attributes.weight() == Weight::BOLD;
-        let italic = matches!(attributes.style(), Style::Italic | Style::Oblique(_));
-        if attributes.weight() != Weight::NORMAL && !bold {
+        let Some(style) = face_style(&font) else {
             continue;
-        }
-        found[FaceStyle { bold, italic }.slot()].get_or_insert(index);
+        };
+        found[style.slot()].get_or_insert(index);
     }
     let regular = found[0].or(first)?;
     Some(found.map(|face| face.unwrap_or(regular)))
+}
+
+/// The style of a face, or `None` for a weight that is neither normal nor bold.
+fn face_style(font: &FontRef) -> Option<FaceStyle> {
+    let attributes = font.attributes();
+    let bold = attributes.weight() == Weight::BOLD;
+    let italic = matches!(attributes.style(), Style::Italic | Style::Oblique(_));
+    (attributes.weight() == Weight::NORMAL || bold).then_some(FaceStyle { bold, italic })
+}
+
+/// A family name reduced for comparing: lowercase letters and digits only.
+fn normalize(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The family names of a face: the typographic one and the legacy one.
+fn family_names(font: &FontRef) -> Vec<String> {
+    use swash::StringId;
+    font.localized_strings()
+        .filter(|s| matches!(s.id(), StringId::Family | StringId::TypographicFamily))
+        .map(|s| normalize(&s.to_string()))
+        .collect()
+}
+
+fn is_font_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "ttf" | "otf" | "ttc" | "otc"
+        )
+    })
+}
+
+fn collect_font_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            if depth > 0 {
+                collect_font_files(&path, depth - 1, out);
+            }
+        } else if is_font_file(&path) {
+            out.push(path);
+        }
+    }
+}
+
+/// Finds the four faces of `family` among the font files of the system and the user.
+///
+/// Files whose name looks like the family are read first, which avoids opening every
+/// font on the machine; if none of them has the family, every file is read.
+fn find_family(family: &str) -> Option<[Face; 4]> {
+    let wanted = normalize(family);
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = FONT_DIRS.iter().map(PathBuf::from).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(Path::new(&home).join("Library/Fonts"));
+    }
+    let mut files = Vec::new();
+    for dir in &dirs {
+        collect_font_files(dir, SEARCH_DEPTH, &mut files);
+    }
+    let (likely, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| normalize(stem).contains(&wanted))
+    });
+    [likely, others]
+        .iter()
+        .find_map(|files| faces_of_family(&wanted, files))
+}
+
+fn faces_of_family(wanted: &str, files: &[PathBuf]) -> Option<[Face; 4]> {
+    let mut found: [Option<Face>; 4] = [None, None, None, None];
+    let mut first: Option<Face> = None;
+    for path in files {
+        let Some(data) = map_file(path) else {
+            continue;
+        };
+        for index in 0.. {
+            let Some(font) = FontRef::from_index(&data, index) else {
+                break;
+            };
+            if !family_names(&font).iter().any(|name| name == wanted) {
+                continue;
+            }
+            let face = Face {
+                data: Arc::clone(&data),
+                index,
+            };
+            first.get_or_insert_with(|| face.clone());
+            if let Some(style) = face_style(&font) {
+                found[style.slot()].get_or_insert(face);
+            }
+        }
+    }
+    let regular = found[0].clone().or(first)?;
+    Some(found.map(|face| face.unwrap_or_else(|| regular.clone())))
 }
 
 fn cell_metrics(font: &FontRef, size_px: f32) -> CellMetrics {
@@ -361,5 +699,144 @@ mod tests {
                 italic: true
             }));
         }
+    }
+
+    /// JetBrains Mono Regular (SIL OFL 1.1, see `tests/fonts/OFL.txt`), which has ligatures.
+    const LIGATURE_FONT: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fonts/JetBrainsMono-Regular.ttf"
+    );
+
+    fn ligature_font() -> Font {
+        Font::load_file(Path::new(LIGATURE_FONT), 14.0, 2.0).expect("the test font loads")
+    }
+
+    fn shaped(font: &mut Font, text: &str) -> Vec<CellGlyphs> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        font.shape(&chars, FaceStyle::REGULAR, &mut out);
+        out
+    }
+
+    fn off(tags: &[&[u8; 4]]) -> Vec<Feature> {
+        tags.iter()
+            .map(|tag| Feature {
+                tag: **tag,
+                enabled: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_family_is_found_by_name_ignoring_case_and_spaces() {
+        assert!(Font::load_family("menlo", 14.0, 1.0).is_some());
+        assert!(Font::load_family("  MENLO ", 14.0, 1.0).is_some());
+        assert!(Font::load_family("No Such Family", 14.0, 1.0).is_none());
+        assert!(Font::load_family("", 14.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_family_has_its_own_bold_and_italic_faces() {
+        let font = Font::load_family("Menlo", 14.0, 1.0).unwrap();
+        for bold in [false, true] {
+            for italic in [false, true] {
+                assert!(font.has_face(FaceStyle { bold, italic }));
+            }
+        }
+    }
+
+    #[test]
+    fn without_ligatures_shaping_is_one_plain_glyph_per_cell() {
+        let mut font = font(1.0);
+        let text = "a -> == x";
+        let cells = shaped(&mut font, text);
+        assert_eq!(cells.len(), text.chars().count());
+        for (ch, cell) in text.chars().zip(&cells) {
+            assert!(!cell.is_spanning(), "{ch:?}");
+            assert_eq!(cell.is_blank(), ch == ' ', "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_cell_draws_what_rasterize_draws() {
+        let mut font = font(1.0);
+        let cells = shaped(&mut font, "Hg~");
+        for (ch, cell) in "Hg~".chars().zip(&cells) {
+            let (mut shaped_bitmap, mut direct) = (Vec::new(), Vec::new());
+            font.rasterize_cell(cell, FaceStyle::REGULAR, &mut shaped_bitmap);
+            font.rasterize(ch, FaceStyle::REGULAR, &mut direct);
+            assert_eq!(shaped_bitmap, direct, "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn shaping_nothing_gives_nothing() {
+        let mut font = font(1.0);
+        assert!(shaped(&mut font, "").is_empty());
+    }
+
+    #[test]
+    fn arrows_and_comparisons_reach_every_cell_they_cover() {
+        let mut font = ligature_font();
+        for text in ["->", "=>", "!=", "===", ">=", "<=", "|>", "<!--"] {
+            let cells = shaped(&mut font, text);
+            assert_eq!(cells.len(), text.len(), "{text}");
+            assert!(
+                cells.iter().all(|cell| !cell.is_blank()),
+                "{text}: every cell has ink: {cells:?}"
+            );
+            assert!(cells.iter().any(CellGlyphs::is_spanning), "{text}");
+            // One glyph drawn over all the cells, not one per character.
+            let glyphs: std::collections::HashSet<_> = cells
+                .iter()
+                .flat_map(|c| c.parts())
+                .map(|p| p.glyph)
+                .collect();
+            assert_eq!(glyphs.len(), 1, "{text}: {cells:?}");
+        }
+    }
+
+    #[test]
+    fn turning_the_features_off_gives_plain_cells() {
+        let mut font = ligature_font();
+        assert!(shaped(&mut font, "->").iter().any(CellGlyphs::is_spanning));
+        font.set_features(&off(&[b"liga", b"calt"]));
+        assert!(shaped(&mut font, "-> ===").iter().all(|c| !c.is_spanning()));
+        font.set_features(&DEFAULT_FEATURES);
+        assert!(shaped(&mut font, "->").iter().any(CellGlyphs::is_spanning));
+    }
+
+    #[test]
+    fn a_ligature_is_the_same_wherever_it_appears() {
+        let mut font = ligature_font();
+        let first = shaped(&mut font, "->x");
+        let later = shaped(&mut font, "ab ->");
+        assert_eq!(first[0], later[3]);
+        assert_eq!(first[1], later[4]);
+    }
+
+    #[test]
+    fn the_cells_of_a_ligature_draw_one_glyph_across_them() {
+        let mut font = ligature_font();
+        let cells = shaped(&mut font, "===");
+        let width = font.cell_metrics().width as usize;
+        let mut bitmaps = Vec::new();
+        for cell in &cells {
+            let mut bitmap = Vec::new();
+            font.rasterize_cell(cell, FaceStyle::REGULAR, &mut bitmap);
+            assert_eq!(bitmap.len(), width * font.cell_metrics().height as usize);
+            assert!(bitmap.iter().any(|&b| b > 0));
+            bitmaps.push(bitmap);
+        }
+        // The middle of `===` is the same bar in every row it crosses.
+        assert_eq!(bitmaps[0].len(), bitmaps[1].len());
+    }
+
+    #[test]
+    fn a_missing_glyph_does_not_break_shaping() {
+        let mut font = font(1.0);
+        let cells = shaped(&mut font, "a\u{1F600}b");
+        assert_eq!(cells.len(), 3);
+        assert!(!cells[0].is_blank() && !cells[2].is_blank());
     }
 }
