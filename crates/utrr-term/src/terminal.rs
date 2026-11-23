@@ -78,6 +78,38 @@ impl Terminal {
         self.damaged.fill(true);
     }
 
+    /// Resizes the screen without reflowing the text.
+    ///
+    /// When there are fewer rows, the top rows are discarded only as far as needed to
+    /// keep the cursor visible, since there is no scrollback to move them to. Columns
+    /// are truncated or padded. The cursors are clamped, a deferred wrap is resolved
+    /// when the width changes, and everything is damaged.
+    ///
+    /// # Panics
+    /// If `rows` or `cols` is zero.
+    pub fn resize(&mut self, rows: usize, cols: usize) {
+        assert!(rows > 0 && cols > 0, "terminal size must be non-zero");
+        if (rows, cols) == (self.rows(), self.cols()) {
+            return;
+        }
+        let drop_top = (self.cursor.row + 1).saturating_sub(rows);
+        let old_cols = self.cols();
+        self.grid.resize(rows, cols, drop_top);
+        self.cursor.row -= drop_top;
+        if self.pending_wrap && cols != old_cols {
+            // The cursor was logically past the last column: keep it right after the
+            // last written character instead of on top of it.
+            self.cursor.col = old_cols;
+            self.pending_wrap = false;
+        }
+        self.saved_cursor.row = self.saved_cursor.row.saturating_sub(drop_top);
+        for cursor in [&mut self.cursor, &mut self.saved_cursor] {
+            cursor.row = cursor.row.min(rows - 1);
+            cursor.col = cursor.col.min(cols - 1);
+        }
+        self.damaged = vec![true; rows];
+    }
+
     fn damage_row(&mut self, row: usize) {
         self.damaged[row] = true;
     }
@@ -677,5 +709,80 @@ mod tests {
         terminal.clear_damage();
         feed(&mut terminal, "\x1b[?25l");
         assert_eq!(terminal.damaged_rows().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn growing_keeps_the_content_and_the_cursor() {
+        let mut terminal = term("one\r\ntwo");
+        terminal.resize(6, 12);
+        assert_eq!((terminal.rows(), terminal.cols()), (6, 12));
+        assert_eq!(terminal.grid().row_text(0), "one");
+        assert_eq!(terminal.grid().row_text(1), "two");
+        assert_eq!(terminal.cursor(), (1, 3));
+    }
+
+    #[test]
+    fn shrinking_rows_drops_the_top_to_keep_the_cursor_visible() {
+        let mut terminal = Terminal::new(5, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\r\nd\r\ne");
+        terminal.resize(3, 10);
+        assert_eq!(terminal.grid().row_text(0), "c");
+        assert_eq!(terminal.grid().row_text(2), "e");
+        assert_eq!(terminal.cursor(), (2, 1));
+    }
+
+    #[test]
+    fn shrinking_rows_keeps_the_top_when_the_cursor_is_there() {
+        let mut terminal = Terminal::new(5, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\r\nd\r\ne\x1b[1;1H");
+        terminal.resize(3, 10);
+        assert_eq!(terminal.grid().row_text(0), "a");
+        assert_eq!(terminal.grid().row_text(2), "c");
+        assert_eq!(terminal.cursor(), (0, 0));
+    }
+
+    #[test]
+    fn shrinking_columns_truncates_and_clamps_the_cursor() {
+        let mut terminal = term("abcdefgh");
+        terminal.resize(24, 4);
+        assert_eq!(terminal.grid().row_text(0), "abcd");
+        assert_eq!(terminal.cursor(), (0, 3));
+    }
+
+    #[test]
+    fn a_column_change_cancels_the_pending_wrap() {
+        let mut terminal = Terminal::new(3, 4);
+        feed(&mut terminal, "abcd");
+        terminal.resize(3, 6);
+        feed(&mut terminal, "e");
+        // Without the cancel, `e` would wrap to the next line.
+        assert_eq!(terminal.grid().row_text(0), "abcde");
+    }
+
+    #[test]
+    fn resizing_clamps_the_saved_cursor() {
+        let mut terminal = Terminal::new(10, 10);
+        feed(&mut terminal, "\x1b[9;9H\x1b7");
+        terminal.resize(4, 4);
+        feed(&mut terminal, "\x1b8");
+        assert_eq!(terminal.cursor(), (3, 3));
+    }
+
+    #[test]
+    fn resizing_damages_everything_and_the_same_size_does_not() {
+        let mut terminal = Terminal::new(4, 10);
+        terminal.clear_damage();
+        terminal.resize(4, 10);
+        assert_eq!(terminal.damaged_rows().count(), 0);
+        terminal.resize(6, 12);
+        assert_eq!(terminal.damaged_rows().count(), 6);
+    }
+
+    #[test]
+    fn the_terminal_keeps_working_after_a_resize() {
+        let mut terminal = term("hello");
+        terminal.resize(2, 3);
+        feed(&mut terminal, "\r\nxyz\r\nw");
+        assert_eq!(terminal.grid().row_text(1), "w");
     }
 }
