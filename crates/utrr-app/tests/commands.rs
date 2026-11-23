@@ -95,7 +95,10 @@ fn an_unknown_option_exits_with_code_2() {
 
 #[test]
 fn validate_config_says_valid_for_a_good_file_and_opens_no_window() {
-    let path = config_file("valid", "font-size = 12\n# comment\ntheme = dark\n");
+    let path = config_file(
+        "valid",
+        "font-size = 12\n# comment\nscrollback-lines = 10\n",
+    );
     let output = utrr(&["+validate-config"], Some(&path));
     let _ = std::fs::remove_file(&path);
     assert_eq!(output.status.code(), Some(0));
@@ -154,4 +157,36 @@ fn validate_config_with_a_wrong_use_exits_with_2() {
     let output = utrr(&["+validate-config", "--strict"], None);
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("usage: utrr +validate-config [FILE]"));
+}
+
+#[test]
+fn validate_config_follows_an_include_and_names_its_file() {
+    let dir = std::env::temp_dir().join(format!("utrr-test-{}-include", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the directory is made");
+    let colors = dir.join("colors.conf");
+    std::fs::write(&colors, "font-size = big\n").expect("the include is written");
+    let main = dir.join("utrr.conf");
+    std::fs::write(&main, "theme = dracula\ninclude = colors.conf\n").expect("the file is written");
+    let output = utrr(&["+validate-config"], Some(&main));
+    let shown = colors.display();
+    let stderr = text(&output.stderr);
+    let stdout = text(&output.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr.starts_with(&format!("{shown}:1: `font-size` expects")),
+        "{stderr}"
+    );
+    assert!(stdout.ends_with(": 1 error\n"), "{stdout}");
+}
+
+#[test]
+fn show_config_with_a_theme_prints_its_colors() {
+    let path = config_file("theme", "theme = gruvbox-dark\nfont-size = 15\n");
+    let output = utrr(&["+show-config"], Some(&path));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(output.status.code(), Some(0));
+    let out = text(&output.stdout);
+    assert!(out.contains("background = #282828\n"), "{out}");
+    assert!(out.contains("font-size = 15\n"), "{out}");
 }

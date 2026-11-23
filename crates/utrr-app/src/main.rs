@@ -12,6 +12,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg.starts_with('+')) {
         let sources = commands::Sources {
+            env: &|name| std::env::var(name).ok(),
             load: &utrr_config::read_config,
             read: &|path| std::fs::read_to_string(path),
         };
@@ -29,17 +30,22 @@ fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let (config, warnings) = utrr_config::load();
-    for warning in &warnings {
+    let loaded = utrr_config::read_config();
+    for warning in &loaded.warnings {
         tracing::warn!("configuration: {warning}");
     }
-    let settings = settings::Settings::from_config(&config);
+    let settings = settings::Settings::from_config(&loaded.config.unwrap_or_default());
 
     let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
     // Redraw only on demand: no continuous render loop.
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = app::App::new(event_loop.create_proxy(), settings, warnings);
+    let mut app = app::App::new(
+        event_loop.create_proxy(),
+        settings,
+        loaded.warnings,
+        loaded.files,
+    );
     event_loop.run_app(&mut app)?;
     app.into_result()
 }
