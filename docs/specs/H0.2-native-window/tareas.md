@@ -8,5 +8,5 @@
 - [x] Logs de backend, tamaño físico y escala (R1, R2, R3)
 - [x] Verificación manual: Retina, arrastre, cambio de resolución, redimensión, minimizar/restaurar y cierre con código 0 sin `WARN` ni `ERROR` (R2–R5, R7)
 - [x] Medir RSS y registrarlo en `memoria.md` (R9)
-- [ ] Probar el cambio de factor de escala entre dos pantallas distintas (R3); el log debe mostrar `scale factor changed` con el valor nuevo y `surface configured` con el tamaño físico nuevo
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] Probar el cambio de factor de escala entre dos pantallas distintas (R3); el log debe mostrar `scale factor changed` con el valor nuevo y `surface configured` con el tamaño físico nuevo
+- [x] fmt, clippy, test y CI en verde (todos)
