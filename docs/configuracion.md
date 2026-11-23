@@ -33,7 +33,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
-| `font-family` | texto (repetible) | fuente monoespaciada del sistema | Familia principal, buscada por nombre en las fuentes del sistema y del usuario (sin distinguir mayúsculas ni espacios). Las siguientes son de respaldo: se consultan en orden para los caracteres que la anterior no tiene y, si ninguna lo tiene, el sistema da una (CJK, emoji, símbolos). Una familia que no existe se salta y se avisa por su nombre en el log y en el título de la ventana (`font family not found: X`); si ninguna existe se usa la del sistema. Cambiarlas se aplica al guardar |
+| `font-family` | texto (repetible) | fuente monoespaciada del sistema | Familia principal, buscada por nombre en las fuentes del sistema y del usuario (sin distinguir mayúsculas ni espacios). Las siguientes son de respaldo: se consultan en orden para los caracteres que la anterior no tiene y, si ninguna lo tiene, el sistema da una (CJK, emoji, símbolos). Una familia que no existe se salta y se avisa por su nombre en el log, y en el título de la ventana solo si iba antes de la fuente que se usó (`uTrr: font family not found: X`); si ninguna existe se usa la del sistema. Cambiarlas se aplica al guardar |
 | `font-size` | número | `14` | Tamaño en puntos |
 | `font-weight` | enum | `regular` | Peso del texto normal |
 | `font-weight-bold` | enum | `bold` | Peso del texto en negrita |

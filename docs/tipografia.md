@@ -8,7 +8,7 @@ font-family = Symbols Nerd Font    # fallback
 font-size = 14
 ```
 
-La primera `font-family` es la principal; las siguientes se consultan en orden cuando falta un glifo. Si ninguna tiene el carácter, se usa una fuente que da el sistema (CJK, símbolos, emoji), y si nadie lo tiene se dibuja el `.notdef` de la principal. Si una familia no existe se salta y se avisa por su nombre en el log y en el título de la ventana (`font family not found: X`).
+La primera `font-family` es la principal; las siguientes se consultan en orden cuando falta un glifo. Si ninguna tiene el carácter, se usa una fuente que da el sistema (CJK, símbolos, emoji), y si nadie lo tiene se dibuja el `.notdef` de la principal. Si una familia no existe se salta y se avisa por su nombre en el log; el título de la ventana solo avisa si la que falta iba antes de la fuente que se usó (`uTrr: font family not found: X`), así que una de respaldo ausente no lo toca.
 
 Las familias se buscan por nombre en `/System/Library/Fonts`, `/Library/Fonts` y `~/Library/Fonts` (y sus subcarpetas); si ninguna existe se usa Menlo. Una familia de respaldo no se abre hasta que un carácter la necesita, así que una sesión de texto normal no gasta memoria en ellas. `utrr +list-fonts` lista las disponibles.
 
