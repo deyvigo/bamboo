@@ -260,6 +260,15 @@ pub(crate) struct GridRenderer {
     /// Scratch for [`GridRenderer::shape_row`]: the chars of one run and what they shape to.
     run_chars: Vec<char>,
     run_glyphs: Vec<CellGlyphs>,
+    run_breaks: Vec<usize>,
+    /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
+    break_at_cursor: bool,
+    /// Cells where a ligature breaks besides the cursor, for example the edge of a
+    /// selection.
+    external_breaks: Vec<(usize, usize)>,
+    /// The cells `(row, col)` where a ligature is broken in the rows as they were last
+    /// built, sorted.
+    applied_breaks: Vec<(usize, usize)>,
     /// Rebuild every row on the next frame, for example after the atlas changed.
     force_all: bool,
     /// DECSCNM is on: the default text and background colors are drawn swapped.
@@ -412,6 +421,10 @@ impl GridRenderer {
             shaped_row: Vec::new(),
             run_chars: Vec::new(),
             run_glyphs: Vec::new(),
+            run_breaks: Vec::new(),
+            break_at_cursor: false,
+            external_breaks: Vec::new(),
+            applied_breaks: Vec::new(),
             dirty_rows: Vec::with_capacity(settings.rows),
             settings,
             font,
@@ -584,6 +597,31 @@ impl GridRenderer {
         self.force_all = true;
     }
 
+    /// Whether the cursor breaks the ligature it is over. Only the rows of the cursor are
+    /// drawn again.
+    pub fn set_break_at_cursor(&mut self, enabled: bool) {
+        self.break_at_cursor = enabled;
+    }
+
+    /// Sets the cells `(row, col)` where a ligature is broken besides the cursor's: every
+    /// substituted glyph that covers one of them is drawn as separate characters. Only
+    /// the rows whose cells changed are drawn again.
+    pub fn set_ligature_breaks(&mut self, cells: Vec<(usize, usize)>) {
+        self.external_breaks = cells;
+    }
+
+    /// The cells where a ligature must be broken in this frame, sorted and without
+    /// repeats.
+    fn wanted_breaks(&self, terminal: &Terminal) -> Vec<(usize, usize)> {
+        let mut cells = self.external_breaks.clone();
+        if self.break_at_cursor && terminal.cursor_visible() {
+            cells.push(terminal.cursor());
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
     /// Replaces the font, which may have another cell size, and builds the atlas again.
     ///
     /// `font` is already at the size and scale factor of the settings, and has the
@@ -698,6 +736,7 @@ impl GridRenderer {
             self.write_uniforms(queue);
         }
         self.collect_dirty_rows(terminal);
+        self.collect_break_rows(terminal);
         let mut degrade = false;
         let mut index = 0;
         while index < self.dirty_rows.len() {
@@ -735,6 +774,31 @@ impl GridRenderer {
         if cursor_row_rebuilt || self.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
         }
+    }
+
+    /// Adds to the rows to rebuild the ones where a ligature was broken and is not any
+    /// more, or is now. A cursor that only blinks changes nothing here.
+    fn collect_break_rows(&mut self, terminal: &Terminal) {
+        let wanted = self.wanted_breaks(terminal);
+        if wanted == self.applied_breaks {
+            return;
+        }
+        let rows = (0..self.settings.rows).filter(|row| {
+            let of_row = |cells: &[(usize, usize)]| {
+                cells
+                    .iter()
+                    .filter(|(r, _)| r == row)
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            of_row(&wanted) != of_row(&self.applied_breaks)
+        });
+        for row in rows.collect::<Vec<_>>() {
+            if !self.dirty_rows.contains(&row) {
+                self.dirty_rows.push(row);
+            }
+        }
+        self.applied_breaks = wanted;
     }
 
     fn collect_dirty_rows(&mut self, terminal: &Terminal) {
@@ -876,7 +940,19 @@ impl GridRenderer {
                 end += 1;
             }
             if self.run_chars.iter().any(|ch| !matches!(ch, ' ' | '\0')) {
-                self.font.shape(&self.run_chars, face, &mut self.run_glyphs);
+                self.run_breaks.clear();
+                self.run_breaks.extend(
+                    self.applied_breaks
+                        .iter()
+                        .filter(|(r, c)| *r == row && (start..end).contains(c))
+                        .map(|(_, c)| c - start),
+                );
+                self.font.shape(
+                    &self.run_chars,
+                    face,
+                    &self.run_breaks,
+                    &mut self.run_glyphs,
+                );
                 self.shaped_row[start..end].copy_from_slice(&self.run_glyphs);
             }
             start = end;
@@ -1500,6 +1576,175 @@ mod gpu_tests {
         assert!(count(&frame.cell(0, 0), FOREGROUND) > 0);
     }
 
+    // --- breaking ligatures (H5.2) ---
+
+    /// The cursor on the `>` of `-> =>` after the text.
+    const CURSOR_ON_ARROW: &str = "a -> b =>\x1b[1;4H";
+
+    #[test]
+    fn the_cursor_breaks_the_ligature_under_it_and_only_that_one() {
+        let Some(mut broken) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut apart) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut whole) = ligature_harness(4, 24) else {
+            return;
+        };
+        broken.grid.set_break_at_cursor(true);
+        apart.grid.set_font_features(&LIGATURES_OFF);
+        let broken = broken.frame_after(CURSOR_ON_ARROW);
+        let apart = apart.frame_after(CURSOR_ON_ARROW);
+        let whole = whole.frame_after(CURSOR_ON_ARROW);
+        // The ligature under the cursor is drawn as separate characters...
+        assert_eq!(drawn(&broken, 0, 0..6), drawn(&apart, 0, 0..6));
+        assert_ne!(drawn(&broken, 0, 2..4), drawn(&whole, 0, 2..4));
+        // ...and the other one stays whole.
+        assert_eq!(drawn(&broken, 0, 7..9), drawn(&whole, 0, 7..9));
+        assert_ne!(drawn(&broken, 0, 7..9), drawn(&apart, 0, 7..9));
+    }
+
+    #[test]
+    fn keep_is_the_same_wherever_the_cursor_is() {
+        let Some(mut on) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut away) = ligature_harness(4, 24) else {
+            return;
+        };
+        let on = on.frame_after(CURSOR_ON_ARROW);
+        let away = away.frame_after("a -> b =>\x1b[1;1H");
+        assert_eq!(drawn(&on, 0, 2..3), drawn(&away, 0, 2..3));
+        assert_eq!(drawn(&on, 0, 4..9), drawn(&away, 0, 4..9));
+    }
+
+    #[test]
+    fn the_ligature_comes_back_when_the_cursor_leaves() {
+        let Some(mut harness) = ligature_harness(4, 24) else {
+            return;
+        };
+        harness.grid.set_break_at_cursor(true);
+        let _ = harness.frame_after("a -> b");
+        let on_it = harness.frame_after("\x1b[1;3H");
+        harness.feed("\x1b[1;6H");
+        let away = harness.frame();
+        assert_ne!(drawn(&on_it, 0, 2..4), drawn(&away, 0, 2..4));
+        let Some(mut keep) = ligature_harness(4, 24) else {
+            return;
+        };
+        assert_eq!(away.pixels, keep.frame_after("a -> b\x1b[1;6H").pixels);
+    }
+
+    #[test]
+    fn a_hidden_cursor_breaks_nothing() {
+        let Some(mut harness) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut keep) = ligature_harness(4, 24) else {
+            return;
+        };
+        harness.grid.set_break_at_cursor(true);
+        let hidden = harness.frame_after("a -> b\x1b[1;4H\x1b[?25l");
+        assert_eq!(
+            hidden.pixels,
+            keep.frame_after("a -> b\x1b[1;4H\x1b[?25l").pixels
+        );
+    }
+
+    #[test]
+    fn the_blink_and_the_focus_do_not_move_the_ligature() {
+        let Some(mut harness) = ligature_harness(4, 24) else {
+            return;
+        };
+        harness.grid.set_break_at_cursor(true);
+        let _ = harness.frame_after(CURSOR_ON_ARROW);
+        harness.grid.reset_stats();
+        for blink_on in [false, true, false] {
+            harness.grid.set_blink_on(blink_on);
+            let _ = harness.frame();
+        }
+        harness.grid.set_focused(false);
+        let _ = harness.frame();
+        harness.grid.set_focused(true);
+        let _ = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+    }
+
+    #[test]
+    fn moving_the_cursor_draws_again_only_the_rows_it_left_and_reached() {
+        let Some(mut harness) = ligature_harness(6, 24) else {
+            return;
+        };
+        harness.grid.set_break_at_cursor(true);
+        let _ = harness.frame_after("-> a\r\n\r\n\r\nb\x1b[1;1H");
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness.grid.reset_stats();
+        harness.feed("\x1b[3;1H");
+        let _ = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 2);
+        harness.grid.reset_stats();
+        harness.feed("\x1b[3;5H");
+        let _ = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 1);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds);
+    }
+
+    #[test]
+    fn turning_the_break_on_or_off_draws_again_only_the_cursor_row() {
+        let Some(mut harness) = ligature_harness(6, 24) else {
+            return;
+        };
+        let _ = harness.frame_after("-> a\r\n-> b\x1b[1;1H");
+        let rebuilds = harness.grid.atlas_rebuilds;
+        for enabled in [true, false] {
+            harness.grid.reset_stats();
+            harness.grid.set_break_at_cursor(enabled);
+            let _ = harness.frame();
+            assert_eq!(harness.grid.stats().rows_rebuilt, 1, "{enabled}");
+        }
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds);
+    }
+
+    #[test]
+    fn a_cell_asked_to_break_breaks_its_ligature_like_the_cursor() {
+        let Some(mut asked) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut apart) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut whole) = ligature_harness(4, 24) else {
+            return;
+        };
+        apart.grid.set_font_features(&LIGATURES_OFF);
+        asked.grid.set_ligature_breaks(vec![(0, 3), (0, 3)]);
+        let text = "a -> b =>";
+        let asked_frame = asked.frame_after(text);
+        let apart_frame = apart.frame_after(text);
+        let whole_frame = whole.frame_after(text);
+        assert_eq!(drawn(&asked_frame, 0, 0..6), drawn(&apart_frame, 0, 0..6));
+        assert_eq!(drawn(&asked_frame, 0, 7..9), drawn(&whole_frame, 0, 7..9));
+        // With no cells, everything is whole again, and only that row was drawn.
+        asked.grid.reset_stats();
+        asked.grid.set_ligature_breaks(Vec::new());
+        let again = asked.frame();
+        assert_eq!(again.pixels, whole_frame.pixels);
+        assert_eq!(asked.grid.stats().rows_rebuilt, 1);
+    }
+
+    #[test]
+    fn without_ligatures_breaking_changes_nothing() {
+        let mut plain = harness!(4, 24);
+        let mut breaking = harness!(4, 24);
+        breaking.grid.set_break_at_cursor(true);
+        breaking.grid.set_ligature_breaks(vec![(0, 3)]);
+        assert_eq!(
+            plain.frame_after("a -> b =>\x1b[1;4H").pixels,
+            breaking.frame_after("a -> b =>\x1b[1;4H").pixels
+        );
+    }
+
     fn all_equal(cell: &[Pixel], color: Rgb) -> bool {
         cell.iter().all(|&candidate| candidate == pixel(color))
     }
@@ -1671,7 +1916,7 @@ mod gpu_tests {
         let text: String = ('\u{0100}'..'\u{3000}')
             .filter(|ch| {
                 let mut cells = Vec::new();
-                font.shape(&[*ch], FaceStyle::REGULAR, &mut cells);
+                font.shape(&[*ch], FaceStyle::REGULAR, &[], &mut cells);
                 !cells[0].is_blank() && seen.insert(cells[0])
             })
             .take(24 * 80 - 1)
