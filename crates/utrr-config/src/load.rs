@@ -168,7 +168,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::{Color, CursorShape, default_template, effective};
+    use crate::{BlinkStyle, Color, CursorShape, default_template, effective};
 
     fn messages(warnings: &[Warning]) -> Vec<String> {
         warnings.iter().map(ToString::to_string).collect()
@@ -300,6 +300,9 @@ mod tests {
             "window-padding-x = 1.5",
             "cursor-style = ibeam",
             "cursor-blink = yes",
+            "cursor-blink-style = smooth",
+            "cursor-blink-style = Expand",
+            "cursor-blink-style = true",
             "background-opacity = 1.1",
             "background-opacity = -0.1",
             "background-opacity = NaN",
@@ -678,6 +681,34 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn the_blink_style_takes_blink_or_expand() {
+        for (text, expected) in [
+            ("cursor-blink-style = blink", BlinkStyle::Blink),
+            ("cursor-blink-style = expand", BlinkStyle::Expand),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.cursor_blink_style, expected, "{text}");
+        }
+        let (config, _) = parse("cursor-blink-style = expand\ncursor-blink-style =\n");
+        assert_eq!(config.cursor_blink_style, BlinkStyle::Blink);
+        assert_eq!(
+            only_warning("cursor-blink-style = smooth"),
+            "`cursor-blink-style` expects blink or expand, found `smooth`"
+        );
+    }
+
+    #[test]
+    fn the_blink_style_reads_back_and_is_in_the_template() {
+        let (config, _) = parse("cursor-blink-style = expand\n");
+        let text = effective(&config);
+        assert!(text.contains("cursor-blink-style = expand\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        assert!(effective(&Config::default()).contains("cursor-blink-style = blink\n"));
+        assert!(crate::default_template().contains("\ncursor-blink-style = blink\n"));
     }
 
     #[test]

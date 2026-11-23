@@ -2,7 +2,7 @@
 //! description, and the parser, the template and `+show-config` all read it.
 
 use crate::config::default_palette;
-use crate::{Color, Config, CursorShape};
+use crate::{BlinkStyle, Color, Config, CursorShape};
 
 /// Whether a change to the key reaches a running uTrr.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +325,32 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.cursor_blink = Config::default().cursor_blink,
         show: |config| vec![config.cursor_blink.to_string()],
+    },
+    Key {
+        name: "cursor-blink-style",
+        description: "How the cursor blinks: `blink` turns on and off, `expand` shrinks to nothing from the center and grows back. `expand` uses more CPU while the cursor blinks. It has no effect with cursor-blink = false.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "blink or expand",
+        template: "cursor-blink-style = blink",
+        apply: |config, value| {
+            config.cursor_blink_style = match value {
+                "blink" => BlinkStyle::Blink,
+                "expand" => BlinkStyle::Expand,
+                _ => return Err(Invalid),
+            };
+            Ok(())
+        },
+        reset: |config| config.cursor_blink_style = BlinkStyle::default(),
+        show: |config| {
+            vec![
+                match config.cursor_blink_style {
+                    BlinkStyle::Blink => "blink",
+                    BlinkStyle::Expand => "expand",
+                }
+                .to_string(),
+            ]
+        },
     },
     Key {
         name: "background-opacity",

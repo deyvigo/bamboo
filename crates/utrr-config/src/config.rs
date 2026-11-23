@@ -9,6 +9,16 @@ pub enum CursorShape {
     Underline,
 }
 
+/// How the cursor blinks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlinkStyle {
+    /// On and off.
+    #[default]
+    Blink,
+    /// It shrinks to nothing from its center and grows back.
+    Expand,
+}
+
 /// The settings of the `.conf` file that uTrr applies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -26,6 +36,7 @@ pub struct Config {
     pub padding: (u32, u32),
     pub cursor_shape: CursorShape,
     pub cursor_blink: bool,
+    pub cursor_blink_style: BlinkStyle,
     /// How much of the default background shows, from 0 (invisible) to 1 (opaque).
     pub background_opacity: f32,
     /// The blur intensity behind the window, from 0 (none) to 100.
@@ -80,6 +91,7 @@ impl Default for Config {
             padding: (8, 6),
             cursor_shape: CursorShape::Block,
             cursor_blink: true,
+            cursor_blink_style: BlinkStyle::Blink,
             background_opacity: 1.0,
             background_blur: 0,
         }
@@ -107,6 +119,7 @@ mod tests {
         assert_eq!(config.padding, (8, 6));
         assert_eq!(config.cursor_shape, CursorShape::Block);
         assert!(config.cursor_blink);
+        assert_eq!(config.cursor_blink_style, BlinkStyle::Blink);
         assert_eq!(config.background_opacity, 1.0);
         assert_eq!(config.background_blur, 0);
         assert!(config.font_family.is_empty());
