@@ -1,5 +1,5 @@
-use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Feature, Font};
-use utrr_term::{Attrs, CursorShape, Style, Terminal, Underline};
+use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Feature, Font, ShapeHints};
+use utrr_term::{Attrs, Cell, CursorShape, Style, Terminal, Underline};
 
 use crate::Rgb;
 use crate::atlas::{BLANK_SLOT, GlyphAtlas};
@@ -104,6 +104,10 @@ pub(crate) enum CursorDraw {
     Bar,
     /// The outline of the cell, for a window without focus.
     Hollow,
+    /// The left cell of the outline around a wide character: no right edge.
+    HollowLeft,
+    /// The right cell of the outline around a wide character: no left edge.
+    HollowRight,
 }
 
 impl CursorDraw {
@@ -114,6 +118,8 @@ impl CursorDraw {
             Some(Self::Underline) => 2 << 4,
             Some(Self::Bar) => 3 << 4,
             Some(Self::Hollow) => 4 << 4,
+            Some(Self::HollowLeft) => 5 << 4,
+            Some(Self::HollowRight) => 6 << 4,
         }
     }
 
@@ -124,7 +130,8 @@ impl CursorDraw {
             Self::Block => 1,
             Self::Underline => 2,
             Self::Bar => 3,
-            Self::Hollow => 4,
+            // A wide cursor does not animate; these only keep the match whole.
+            Self::Hollow | Self::HollowLeft | Self::HollowRight => 4,
         };
         shape << 4 | 1 << 7
     }
@@ -261,6 +268,8 @@ pub(crate) struct GridRenderer {
     run_chars: Vec<char>,
     run_glyphs: Vec<CellGlyphs>,
     run_breaks: Vec<usize>,
+    /// The cells of the run that start a wide character.
+    run_wide: Vec<usize>,
     /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
     break_at_cursor: bool,
     /// Cells where a ligature breaks besides the cursor, for example the edge of a
@@ -279,6 +288,8 @@ pub(crate) struct GridRenderer {
     cursor_buffer: wgpu::Buffer,
     /// What `cursor_buffer` was built for, to rewrite it only when that changes.
     cursor_key: Option<CursorKey>,
+    /// Instances of the full-size cursor to draw: 2 over a wide character, else 1.
+    cursor_instances: u32,
     /// The terminal shows the cursor (not hidden with `?25l`) as of the last `prepare`.
     cursor_visible: bool,
     /// The terminal asked for a blinking cursor as of the last `prepare`.
@@ -300,6 +311,9 @@ struct CursorKey {
     focused: bool,
     /// The buffer holds the animation steps too.
     animated: bool,
+    /// The cursor is on a wide character: `col` is its left half and the cursor covers
+    /// both halves.
+    wide: bool,
 }
 
 /// What the last frames uploaded; tests use it to check that blinking is cheap.
@@ -422,6 +436,7 @@ impl GridRenderer {
             run_chars: Vec::new(),
             run_glyphs: Vec::new(),
             run_breaks: Vec::new(),
+            run_wide: Vec::new(),
             break_at_cursor: false,
             external_breaks: Vec::new(),
             applied_breaks: Vec::new(),
@@ -444,6 +459,7 @@ impl GridRenderer {
             },
             cursor_buffer,
             cursor_key: None,
+            cursor_instances: 1,
             cursor_visible: true,
             cursor_blinks: true,
             blink_style: BlinkStyle::Blink,
@@ -761,6 +777,14 @@ impl GridRenderer {
         // The glyph under the cursor may have changed if its row was rebuilt, and an
         // atlas reset rebuilds every row and reassigns every glyph slot.
         let (cursor_row, cursor_col) = terminal.cursor();
+        let cursor_flags = terminal.grid().cell(cursor_row, cursor_col).flags;
+        let wide = cursor_flags & (Cell::WIDE | Cell::SPACER) != 0;
+        // On the right half of a wide character the cursor is the one of its left half.
+        let cursor_col = if cursor_flags & Cell::SPACER != 0 {
+            cursor_col.saturating_sub(1)
+        } else {
+            cursor_col
+        };
         let cursor_row_rebuilt = self.dirty_rows.contains(&cursor_row);
         self.cursor_visible = terminal.cursor_visible();
         self.cursor_blinks = terminal.cursor_style().blinking;
@@ -769,7 +793,8 @@ impl GridRenderer {
             col: cursor_col,
             shape: terminal.cursor_style().shape,
             focused: self.cursor_state.focused,
-            animated: self.blink_style == BlinkStyle::Expand && self.cursor_state.focused,
+            animated: self.blink_style == BlinkStyle::Expand && self.cursor_state.focused && !wide,
+            wide,
         };
         if cursor_row_rebuilt || self.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
@@ -928,6 +953,7 @@ impl GridRenderer {
                     .get(terminal.grid().cell(row, start).style),
             );
             self.run_chars.clear();
+            self.run_wide.clear();
             let mut end = start;
             while end < cols {
                 let cell = terminal.grid().cell(row, end);
@@ -936,6 +962,9 @@ impl GridRenderer {
                     break;
                 }
                 let hidden = style.attrs.contains(Attrs::HIDDEN);
+                if cell.flags & Cell::WIDE != 0 && !hidden {
+                    self.run_wide.push(end - start);
+                }
                 self.run_chars.push(if hidden { ' ' } else { cell.ch });
                 end += 1;
             }
@@ -947,12 +976,12 @@ impl GridRenderer {
                         .filter(|(r, c)| *r == row && (start..end).contains(c))
                         .map(|(_, c)| c - start),
                 );
-                self.font.shape(
-                    &self.run_chars,
-                    face,
-                    &self.run_breaks,
-                    &mut self.run_glyphs,
-                );
+                let hints = ShapeHints {
+                    breaks: &self.run_breaks,
+                    wide: &self.run_wide,
+                };
+                self.font
+                    .shape(&self.run_chars, face, hints, &mut self.run_glyphs);
                 self.shaped_row[start..end].copy_from_slice(&self.run_glyphs);
             }
             start = end;
@@ -988,12 +1017,22 @@ impl GridRenderer {
     /// index, which the shader turns into the size of the cursor.
     fn write_cursor(&mut self, queue: &wgpu::Queue, terminal: &Terminal, key: CursorKey) {
         let draw = Self::cursor_draw(key);
+        // Over a wide character the outline is shared by the two cells.
+        let left_draw = match draw {
+            CursorDraw::Hollow if key.wide => CursorDraw::HollowLeft,
+            draw => draw,
+        };
         self.shape_row(terminal, key.row);
         // The rows were written just before, so the glyph is in the atlas; if the atlas
         // is somehow full, the cell is drawn blank rather than failing.
-        let Ok(full) =
-            self.cell_instance(queue, terminal, (key.row, key.col), Some(draw), false, true)
-        else {
+        let Ok(full) = self.cell_instance(
+            queue,
+            terminal,
+            (key.row, key.col),
+            Some(left_draw),
+            false,
+            true,
+        ) else {
             return;
         };
         let mut bytes = vec![0u8; INSTANCE_SIZE];
@@ -1010,6 +1049,29 @@ impl GridRenderer {
                 bytes.extend_from_slice(&step_bytes);
             }
         }
+        // A wide character is covered on both cells, except by a bar, which only marks
+        // the left edge.
+        self.cursor_instances = 1;
+        if key.wide && draw != CursorDraw::Bar {
+            let right_draw = match draw {
+                CursorDraw::Hollow => CursorDraw::HollowRight,
+                draw => draw,
+            };
+            let Ok(right) = self.cell_instance(
+                queue,
+                terminal,
+                (key.row, key.col + 1),
+                Some(right_draw),
+                false,
+                true,
+            ) else {
+                return;
+            };
+            let mut right_bytes = [0u8; INSTANCE_SIZE];
+            right.write(&mut right_bytes);
+            bytes.extend_from_slice(&right_bytes);
+            self.cursor_instances = 2;
+        }
         queue.write_buffer(&self.cursor_buffer, 0, &bytes);
         self.cursor_key = Some(key);
         #[cfg(test)]
@@ -1025,7 +1087,12 @@ impl GridRenderer {
         pass.draw(0..6, 0..(self.settings.rows * self.settings.cols) as u32);
         if let Some(instance) = self.cursor_instance() {
             pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
-            pass.draw(0..6, instance..instance + 1);
+            let count = if instance == 0 {
+                self.cursor_instances
+            } else {
+                1
+            };
+            pass.draw(0..6, instance..instance + count);
         }
     }
 }
@@ -1745,6 +1812,196 @@ mod gpu_tests {
         );
     }
 
+    // --- wide characters (H5.3) ---
+
+    /// A harness whose font has CJK glyphs (Arial Unicode, from the system), or `None`
+    /// (the test is skipped) when it is missing or there is no GPU.
+    fn cjk_harness(rows: usize, cols: usize) -> Option<Harness> {
+        let font = Font::load_file(
+            std::path::Path::new("/Library/Fonts/Arial Unicode.ttf"),
+            14.0,
+            SCALE,
+        )?;
+        let harness = Harness::with_font(rows, cols, font);
+        if harness.is_none() {
+            eprintln!("skipping: no GPU adapter");
+        }
+        harness
+    }
+
+    /// A pixel of a cell, `(x, y)` from its top-left corner.
+    fn at_cell(frame: &Frame, row: usize, col: usize, (x, y): (u32, u32)) -> Pixel {
+        frame.at(
+            frame.padding.0 + col as u32 * frame.metrics.width + x,
+            frame.padding.1 + row as u32 * frame.metrics.height + y,
+        )
+    }
+
+    #[test]
+    fn a_wide_character_is_drawn_across_its_two_cells() {
+        let Some(mut harness) = cjk_harness(4, 20) else {
+            return;
+        };
+        let frame = harness.frame_after("\x1b[?25l漢");
+        for col in [0, 1] {
+            assert!(count(&frame.cell(0, col), FOREGROUND) > 0, "column {col}");
+        }
+        assert!(all_equal(&frame.cell(0, 2), BACKGROUND));
+    }
+
+    #[test]
+    fn what_follows_a_wide_character_is_drawn_two_cells_later() {
+        let Some(mut alone) = cjk_harness(4, 20) else {
+            return;
+        };
+        let Some(mut after) = cjk_harness(4, 20) else {
+            return;
+        };
+        let alone = alone.frame_after("x");
+        let after = after.frame_after("漢x");
+        assert_eq!(alone.cell(0, 0), after.cell(0, 2));
+    }
+
+    #[test]
+    fn both_halves_keep_the_background_of_the_character() {
+        let Some(mut harness) = cjk_harness(4, 20) else {
+            return;
+        };
+        let red = palette::resolve(
+            utrr_term::Color::Indexed(1),
+            BACKGROUND,
+            &Palette::standard(),
+        );
+        let frame = harness.frame_after("\x1b[41m漢\x1b[0m");
+        for col in [0, 1] {
+            assert!(count(&frame.cell(0, col), red) > 0, "column {col}");
+        }
+    }
+
+    #[test]
+    fn a_wide_character_updated_in_pieces_matches_a_fresh_screen() {
+        let Some(mut pieces) = cjk_harness(4, 20) else {
+            return;
+        };
+        let Some(mut fresh) = cjk_harness(4, 20) else {
+            return;
+        };
+        let _ = pieces.frame_after("漢字");
+        let _ = pieces.frame_after("\x1b[1;2Hx");
+        let _ = pieces.frame_after("\x1b[1;3H本");
+        let _ = pieces.frame_after("\x1b[1;5H");
+        let expected = fresh
+            .frame_after("\x1b[1;3H本\x1b[1;1H  \x1b[1;2Hx\x1b[1;5H")
+            .pixels;
+        assert_eq!(pieces.frame().pixels, expected);
+    }
+
+    #[test]
+    fn the_cursor_covers_both_halves_whichever_one_it_is_on() {
+        let Some(mut on_left) = cjk_harness(4, 20) else {
+            return;
+        };
+        let Some(mut on_right) = cjk_harness(4, 20) else {
+            return;
+        };
+        let left = on_left.frame_after("\x1b[2 q漢字\x1b[1;1H");
+        let right = on_right.frame_after("\x1b[2 q漢字\x1b[1;2H");
+        for col in [0, 1] {
+            assert!(count(&left.cell(0, col), CURSOR) > 0, "column {col}");
+        }
+        // The two cells after it are not under the cursor.
+        assert_eq!(count(&left.cell(0, 2), CURSOR), 0);
+        assert_eq!(left.pixels, right.pixels);
+    }
+
+    #[test]
+    fn a_wide_underline_cursor_runs_under_both_cells_and_a_bar_marks_the_left_edge() {
+        let Some(mut underline) = cjk_harness(4, 20) else {
+            return;
+        };
+        let Some(mut bar) = cjk_harness(4, 20) else {
+            return;
+        };
+        let underline = underline.frame_after("\x1b[4 q漢\x1b[1;1H");
+        let height = underline.metrics.height;
+        for col in [0, 1] {
+            let bottom = at_cell(
+                &underline,
+                0,
+                col,
+                (underline.metrics.width / 2, height - 1),
+            );
+            assert_eq!(bottom, pixel(CURSOR), "column {col}");
+        }
+        let bar = bar.frame_after("\x1b[6 q漢\x1b[1;1H");
+        assert_eq!(at_cell(&bar, 0, 0, (0, height / 2)), pixel(CURSOR));
+        assert_eq!(
+            count(&bar.cell(0, 1), CURSOR),
+            0,
+            "the bar is not on the right half"
+        );
+    }
+
+    #[test]
+    fn a_hollow_cursor_is_one_outline_around_the_pair() {
+        let Some(mut harness) = cjk_harness(4, 20) else {
+            return;
+        };
+        harness.grid.set_focused(false);
+        let frame = harness.frame_after("\x1b[2 q漢\x1b[1;1H");
+        let (width, height) = (frame.metrics.width, frame.metrics.height);
+        let middle = height / 2;
+        let outline = pixel(CURSOR);
+        // The outer edges are there...
+        assert_eq!(at_cell(&frame, 0, 0, (0, middle)), outline);
+        assert_eq!(at_cell(&frame, 0, 1, (width - 1, middle)), outline);
+        // ...and the edges between the halves are not.
+        assert_ne!(at_cell(&frame, 0, 0, (width - 1, middle)), outline);
+        assert_ne!(at_cell(&frame, 0, 1, (0, middle)), outline);
+        // The top and the bottom run across both.
+        for col in [0, 1] {
+            assert_eq!(at_cell(&frame, 0, col, (width / 2, 0)), outline);
+            assert_eq!(at_cell(&frame, 0, col, (width / 2, height - 1)), outline);
+        }
+    }
+
+    #[test]
+    fn a_wide_cursor_blinks_without_shrinking() {
+        let Some(mut harness) = cjk_harness(4, 20) else {
+            return;
+        };
+        harness.grid.set_blink_style(BlinkStyle::Expand);
+        let full = harness.frame_after("\x1b[1 q漢\x1b[1;1H");
+        assert!(!harness.grid.cursor_key.unwrap().animated);
+        // Halfway through a transition it is still full size; only off is off.
+        harness.grid.set_cursor_level(0.5);
+        assert_eq!(harness.frame().pixels, full.pixels);
+        harness.grid.set_cursor_level(0.0);
+        assert_eq!(count(&harness.frame().cell(0, 0), CURSOR), 0);
+    }
+
+    #[test]
+    fn a_narrow_cursor_still_animates_and_moving_onto_a_wide_one_stops_it() {
+        let Some(mut harness) = cjk_harness(4, 20) else {
+            return;
+        };
+        harness.grid.set_blink_style(BlinkStyle::Expand);
+        let _ = harness.frame_after("a漢\x1b[1;1H");
+        assert!(harness.grid.cursor_key.unwrap().animated);
+        let _ = harness.frame_after("\x1b[1;2H");
+        assert!(!harness.grid.cursor_key.unwrap().animated);
+        assert!(harness.grid.cursor_key.unwrap().wide);
+    }
+
+    #[test]
+    fn without_wide_characters_the_cursor_is_as_before() {
+        let mut harness = harness!(4, 20);
+        let _ = harness.frame_after("abc\x1b[1;2H");
+        let key = harness.grid.cursor_key.unwrap();
+        assert!(!key.wide);
+        assert_eq!(harness.grid.cursor_instances, 1);
+    }
+
     fn all_equal(cell: &[Pixel], color: Rgb) -> bool {
         cell.iter().all(|&candidate| candidate == pixel(color))
     }
@@ -1916,7 +2173,12 @@ mod gpu_tests {
         let text: String = ('\u{0100}'..'\u{3000}')
             .filter(|ch| {
                 let mut cells = Vec::new();
-                font.shape(&[*ch], FaceStyle::REGULAR, &[], &mut cells);
+                font.shape(
+                    &[*ch],
+                    FaceStyle::REGULAR,
+                    ShapeHints::default(),
+                    &mut cells,
+                );
                 !cells[0].is_blank() && seen.insert(cells[0])
             })
             .take(24 * 80 - 1)

@@ -4,4 +4,5 @@ mod font;
 
 pub use font::{
     CellGlyphs, CellMetrics, DEFAULT_FEATURES, FaceStyle, Feature, Font, FontError, Part,
+    ShapeHints,
 };

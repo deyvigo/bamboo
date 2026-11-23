@@ -46,10 +46,37 @@ impl Grid {
         &mut self.cells[row * self.cols..(row + 1) * self.cols]
     }
 
-    /// The text of one row with trailing blanks removed.
+    /// The text of one row with trailing blanks removed. The right half of a wide
+    /// character has no text of its own.
     pub fn row_text(&self, row: usize) -> String {
-        let text: String = self.row(row).iter().map(|cell| cell.ch).collect();
+        let text: String = self
+            .row(row)
+            .iter()
+            .filter(|cell| cell.flags & Cell::SPACER == 0)
+            .map(|cell| cell.ch)
+            .collect();
         text.trim_end().to_owned()
+    }
+
+    /// Blanks, with `blank`, the halves of wide characters that an edit left alone in `row`:
+    /// a left half with no right half after it, or a right half with no left half before it.
+    pub(crate) fn fix_wide(&mut self, row: usize, blank: Cell) {
+        let cells = self.row_mut(row);
+        for col in 0..cells.len() {
+            let flags = cells[col].flags;
+            let orphan = if flags & Cell::WIDE != 0 {
+                cells
+                    .get(col + 1)
+                    .is_none_or(|next| next.flags & Cell::SPACER == 0)
+            } else if flags & Cell::SPACER != 0 {
+                col == 0 || cells[col - 1].flags & Cell::WIDE == 0
+            } else {
+                false
+            };
+            if orphan {
+                cells[col] = blank;
+            }
+        }
     }
 
     /// Moves rows `from..to` up by `count`, filling the rows freed at the bottom with `blank`.
@@ -82,7 +109,14 @@ impl Grid {
         }
         self.cells = cells;
         self.rows = rows;
+        let cut = cols < self.cols;
         self.cols = cols;
+        if cut {
+            // The new edge can cut a wide character in two.
+            for row in 0..rows {
+                self.fix_wide(row, Cell::BLANK);
+            }
+        }
     }
 
     pub(crate) fn clear(&mut self, blank: Cell) {

@@ -1,0 +1,48 @@
+# Diseño H5.3
+
+Enlaces: [tipografia.md](../../tipografia.md), [spec](spec.md), [H5.1](../H5.1-ligatures/diseno.md), [H5.2](../H5.2-ligature-break/diseno.md).
+
+## Fase A — Ancho doble
+```
+unicode-width ──► utrr-term: print(c) escribe WIDE + SPACER (flags de Cell)
+                      │
+                      ▼
+utrr-render: shape_row pasa a Font::shape las celdas WIDE   (la tinta se reparte en el par)
+cursor: CursorKey { wide: bool }   (instancia del cursor para el par)
+```
+- `utrr-term` gana la dependencia `unicode-width`. `Cell::WIDE = 2`, `Cell::SPACER = 4` (el 1 es `PROTECTED`).
+- Una función `write_cell(row, col, cell)` que pone una celda y limpia la mitad opuesta si la que se pisa era un par; `print`, `ECH`, `EL`, `ED`, `ICH` y `DCH` pasan por ella o por `fix_wide_edges(row, from, to)`, que mira los bordes del rango tocado: si el borde izquierdo es un `SPACER` o el derecho es un `WIDE`, blanquea esa mitad.
+- `resize` de columnas llama a la misma función en el borde nuevo.
+- `Font::shape` gana `wide: &[usize]` (celdas izquierdas de pares): el glifo de esa celda se trata como uno sustituido, y su tinta se reparte por las dos celdas, recortada al par. La celda `SPACER` se pasa al shaper como espacio.
+- Cursor: `CursorKey` gana `wide`; el buffer del cursor lleva dos instancias (izquierda y derecha) cuando es ancho. El contorno hueco usa dos bits nuevos del byte de cursor: «sin borde derecho» y «sin borde izquierdo». La barra solo se dibuja en la izquierda. Con `wide` no hay `animated`.
+
+## Fase B — Fallback y aviso
+```
+utrr-app: load_font(settings) ──► Font::load_families(&[familias]) -> (Font, Vec<String> ausentes)
+utrr-font: Font { faces principales, fallbacks: Vec<Fallback>, system: Option<…> }
+           Font::shape: por tramos de fuente ──► Part { glyph, dx, font }
+```
+- `Font` guarda las familias de respaldo ya buscadas pero sin abrir (`FallbackFont::Pending(family)`), y las abre (`mmap`) al primer carácter que la anterior no tiene. El índice de fuente de `Part` es la posición en `[principal, respaldos…, sistema]`.
+- El respaldo del sistema: `system_fallback(ch) -> Option<Arc<Mmap>, index>` con CoreText (`CTFontCreateForString` sobre la fuente principal; la URL del archivo y el nombre PostScript dan la cara). Se guarda por archivo para no volver a preguntar.
+- `shape` mira los caracteres del run: si la fuente actual no tiene el glifo (cmap da 0), el carácter se manda a la siguiente. El run se parte en tramos de la misma fuente; cada tramo se shapea con su fuente y las características. Una ligadura no cruza tramos.
+- `Font::rasterize_cell` abre el glifo en la fuente de su `Part`. El tamaño en píxeles y la línea base son los de la principal.
+- Avisos: `load_font` devuelve las familias ausentes; `Gui` crea `Warning`s (sin línea, `font family not found: X`) y los une a los de la configuración para `window_title`. Se recalculan solo si `Changes.font_family`.
+- `+list-fonts`: `utrr_font::list_families() -> Vec<String>`, la misma búsqueda recursiva de H5.1 leyendo los nombres de familia de cada archivo; la CLI de `utrr-app` la imprime.
+
+## Fase C — Emoji en color
+```
+Font::rasterize_cell ──► Raster::Mask(Vec<u8>) | Raster::Color(Vec<u8> RGBA)
+GlyphAtlas (máscara)        ColorAtlas (RGBA8, creado con el primer color, 1×1 antes)
+instancia.glyph: bit 31 = «está en el atlas de color»
+grid.wgsl: segundo binding (textura de color); si el bit está puesto, muestrea RGBA y mezcla sobre el fondo
+```
+- `swash` ya devuelve RGBA para `Source::ColorBitmap` y `ColorOutline` (probado con Apple Color Emoji: 28×28 a 28 px, `content Color`). `rasterize_cell` pide `Source::ColorOutline(0)`, `ColorBitmap` y `Outline`, en ese orden, y devuelve máscara o color según el contenido.
+- El bitmap se escala (muestreo bilineal en CPU, una vez por glifo) al par y se corta en dos celdas. Si el glifo no es ancho, a una.
+- `ColorAtlas` reutiliza `AtlasLayout` y `SlotMap` con celdas de 4 bytes. Se crea con la primera subida; antes, el binding apunta a una textura 1×1.
+- El bind group se recrea al crear el atlas de color (una vez) y al reconstruir los atlas.
+
+## Alternativas descartadas
+- **Lista fija de fuentes del sistema para el respaldo:** frágil entre versiones de macOS (ver decisión 2).
+- **Cambiar `Cell` para guardar combinantes ahora:** fuera de la historia (decisión 3).
+- **Un atlas RGBA único para todo:** cuatro veces más memoria para texto que casi nunca lleva color.
+- **Escalar el emoji en la GPU con un cuadrado más grande:** el shader asume un cuadrado por celda; escalar en CPU una vez por glifo no lo cambia.

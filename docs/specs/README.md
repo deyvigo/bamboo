@@ -48,6 +48,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H4.6 Estilo del parpadeo del cursor | [H4.6-cursor-blink-style](H4.6-cursor-blink-style/spec.md) | Verificada |
 | H5.1 Ligaduras | [H5.1-ligatures](H5.1-ligatures/spec.md) | Verificada |
 | H5.2 Edición con ligaduras | [H5.2-ligature-break](H5.2-ligature-break/spec.md) | Verificada |
+| H5.3 Fallback, emoji y CJK | [H5.3-fallback-wide](H5.3-fallback-wide/spec.md) | Spec |
 
 ### Estados
 

@@ -1,3 +1,4 @@
+use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
 use crate::{Attrs, Cell, Color, CursorStyle, Grid, Style, StyleTable, Underline};
@@ -397,6 +398,30 @@ impl Terminal {
 
     /// The cell that erasing leaves behind: a space with the pen's background color
     /// (background color erase) and nothing else.
+    /// Before a cell is overwritten: if it is one half of a wide character, the other half
+    /// is blanked so it does not stay alone.
+    fn clear_wide_at(&mut self, row: usize, col: usize) {
+        let flags = self.grid.cell(row, col).flags;
+        if flags & (Cell::WIDE | Cell::SPACER) == 0 {
+            return;
+        }
+        let other = if flags & Cell::WIDE != 0 {
+            col + 1
+        } else {
+            col.wrapping_sub(1)
+        };
+        if other < self.cols() {
+            let blank = self.blank();
+            self.grid.set(row, other, blank);
+        }
+    }
+
+    /// Blanks the halves of wide characters that an edit left alone in `row`.
+    fn fix_wide(&mut self, row: usize) {
+        let blank = self.blank();
+        self.grid.fix_wide(row, blank);
+    }
+
     fn blank(&mut self) -> Cell {
         if self.pen.bg == Color::Default {
             return Cell::BLANK;
@@ -647,7 +672,21 @@ impl Terminal {
                 self.damage_all();
             }
             // Mode 3 clears the scrollback, which does not exist yet.
-            _ => {}
+            _ => return,
+        }
+        // The erased range can cut a wide character at its edge; a selective erase can
+        // also leave half of one in any row.
+        let touched = match mode {
+            0 => row..self.rows(),
+            1 => 0..row + 1,
+            _ => 0..self.rows(),
+        };
+        if selective {
+            for row in touched {
+                self.fix_wide(row);
+            }
+        } else if mode < 2 {
+            self.fix_wide(row);
         }
     }
 
@@ -661,6 +700,7 @@ impl Terminal {
             2 => erase(self.grid.row_mut(row), blank, selective),
             _ => return,
         }
+        self.fix_wide(row);
         self.damage_row(row);
     }
 
@@ -671,6 +711,7 @@ impl Terminal {
         let count = count.min(cells.len());
         cells.copy_within(..cells.len() - count, count);
         cells[..count].fill(blank);
+        self.fix_wide(row);
         self.damage_row(row);
     }
 
@@ -682,6 +723,7 @@ impl Terminal {
         cells.copy_within(count.., 0);
         let len = cells.len();
         cells[len - count..].fill(blank);
+        self.fix_wide(row);
         self.damage_row(row);
     }
 
@@ -691,6 +733,7 @@ impl Terminal {
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
         cells[..count].fill(blank);
+        self.fix_wide(row);
         self.damage_row(row);
     }
 
@@ -1056,28 +1099,70 @@ impl Perform for Terminal {
             self.move_cursor(self.cursor.row, 0);
             self.line_feed();
         }
-        let style = self.pen_style();
-        let Cursor { row, col } = self.cursor;
         let ch = match self.charsets.active() {
             Charset::Ascii => c,
             Charset::DecGraphics => dec_graphics(c),
         };
-        self.grid.set(
-            row,
-            col,
-            Cell {
-                ch,
-                style,
-                flags: if self.protect_new { Cell::PROTECTED } else { 0 },
-            },
-        );
+        let wide = UnicodeWidthChar::width(ch) == Some(2);
+        if wide && self.cursor.col + 1 >= self.cols() {
+            // A wide character does not fit in the last column. With DECAWM the column is
+            // left blank and the character goes to the next line; without it, or in a
+            // screen one column wide, it is dropped.
+            if !self.auto_wrap || self.cols() < 2 {
+                return;
+            }
+            let Cursor { row, col } = self.cursor;
+            self.clear_wide_at(row, col);
+            let blank = self.blank();
+            self.grid.set(row, col, blank);
+            self.damage_row(row);
+            self.move_cursor(row, 0);
+            self.line_feed();
+        }
+        let style = self.pen_style();
+        let Cursor { row, col } = self.cursor;
+        let protected = if self.protect_new { Cell::PROTECTED } else { 0 };
+        self.clear_wide_at(row, col);
+        if wide {
+            self.clear_wide_at(row, col + 1);
+            self.grid.set(
+                row,
+                col,
+                Cell {
+                    ch,
+                    style,
+                    flags: protected | Cell::WIDE,
+                },
+            );
+            self.grid.set(
+                row,
+                col + 1,
+                Cell {
+                    ch: ' ',
+                    style,
+                    flags: protected | Cell::SPACER,
+                },
+            );
+        } else {
+            self.grid.set(
+                row,
+                col,
+                Cell {
+                    ch,
+                    style,
+                    flags: protected,
+                },
+            );
+        }
         self.damage_row(row);
-        if col + 1 == self.cols() {
+        let end = col + if wide { 2 } else { 1 };
+        if end == self.cols() {
             // Without DECAWM the cursor stays on the last column and the next character
             // overwrites this one.
+            self.cursor.col = end - 1;
             self.pending_wrap = self.auto_wrap;
         } else {
-            self.cursor.col += 1;
+            self.cursor.col = end;
         }
     }
 
@@ -1296,10 +1381,10 @@ mod tests {
     }
 
     #[test]
-    fn unicode_characters_take_one_cell_each() {
-        let terminal = term("áé€日");
-        assert_eq!(text(&terminal, 0), "áé€日");
-        assert_eq!(terminal.cursor(), (0, 4));
+    fn unicode_characters_take_one_cell_each_unless_they_are_wide() {
+        let terminal = term("áé€");
+        assert_eq!(text(&terminal, 0), "áé€");
+        assert_eq!(terminal.cursor(), (0, 3));
     }
 
     #[test]
@@ -3575,5 +3660,267 @@ mod tests {
         terminal.clear_damage();
         feed(&mut terminal, "\x1b[20h");
         assert_eq!(terminal.damaged_rows().count(), 0);
+    }
+
+    // --- wide characters (H5.3) ---
+
+    fn small(cols: usize, input: &str) -> Terminal {
+        let mut terminal = Terminal::new(4, cols);
+        feed(&mut terminal, input);
+        terminal
+    }
+
+    fn halves(terminal: &Terminal, row: usize) -> String {
+        terminal
+            .grid()
+            .row(row)
+            .iter()
+            .map(|cell| match cell.flags & (Cell::WIDE | Cell::SPACER) {
+                Cell::WIDE => 'L',
+                Cell::SPACER => 'R',
+                _ => '.',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wide_character_takes_two_cells_and_moves_the_cursor_two() {
+        let terminal = small(10, "a日b");
+        assert_eq!(terminal.cursor(), (0, 4));
+        assert_eq!(text(&terminal, 0), "a日b");
+        assert_eq!(halves(&terminal, 0), ".LR.......");
+        assert_eq!(terminal.grid().cell(0, 1).ch, '日');
+        assert_eq!(terminal.grid().cell(0, 2).ch, ' ');
+        assert_eq!(terminal.grid().cell(0, 3).ch, 'b');
+    }
+
+    #[test]
+    fn both_halves_have_the_style_and_the_protection_of_the_character() {
+        let terminal = small(10, "\x1b[1;31m\x1b[1\"q日");
+        let (left, right) = (terminal.grid().cell(0, 0), terminal.grid().cell(0, 1));
+        assert_eq!(left.style, right.style);
+        assert_ne!(left.style, 0);
+        assert_eq!(left.flags, Cell::PROTECTED | Cell::WIDE);
+        assert_eq!(right.flags, Cell::PROTECTED | Cell::SPACER);
+    }
+
+    #[test]
+    fn emoji_and_hangul_are_wide_and_narrow_symbols_are_not() {
+        let terminal = small(12, "😀한→é");
+        assert_eq!(halves(&terminal, 0), "LRLR........");
+        assert_eq!(terminal.cursor(), (0, 6));
+    }
+
+    #[test]
+    fn zero_width_characters_keep_taking_a_cell() {
+        // Combining marks are not stored with their base yet (see the spec of H5.3).
+        let terminal = small(10, "e\u{0301}x");
+        assert_eq!(terminal.cursor(), (0, 3));
+        assert_eq!(halves(&terminal, 0), "..........");
+    }
+
+    #[test]
+    fn a_wide_character_that_ends_the_line_defers_the_wrap_like_any_other() {
+        let mut terminal = small(10, "12345678日");
+        assert_eq!(terminal.cursor(), (0, 9));
+        assert_eq!(halves(&terminal, 0), "........LR");
+        feed(&mut terminal, "x");
+        assert_eq!(terminal.cursor(), (1, 1));
+        assert_eq!(text(&terminal, 1), "x");
+    }
+
+    #[test]
+    fn a_wide_character_in_the_last_column_wraps_leaving_it_blank() {
+        let terminal = small(10, "123456789日b");
+        assert_eq!(text(&terminal, 0), "123456789");
+        assert_eq!(terminal.grid().cell(0, 9), Cell::BLANK);
+        assert_eq!(halves(&terminal, 1), "LR........");
+        assert_eq!(text(&terminal, 1), "日b");
+        assert_eq!(terminal.cursor(), (1, 3));
+    }
+
+    #[test]
+    fn without_autowrap_a_wide_character_in_the_last_column_is_dropped() {
+        let terminal = small(10, "\x1b[?7l123456789日b");
+        assert_eq!(terminal.cursor(), (0, 9));
+        assert_eq!(text(&terminal, 0), "123456789b");
+        assert_eq!(halves(&terminal, 0), "..........");
+        assert_eq!(text(&terminal, 1), "");
+    }
+
+    #[test]
+    fn a_wide_character_never_fits_in_one_column() {
+        let terminal = small(1, "日a");
+        assert_eq!(text(&terminal, 0), "a");
+        assert_eq!(halves(&terminal, 0), ".");
+    }
+
+    #[test]
+    fn writing_over_either_half_blanks_the_other() {
+        // On the left half...
+        let terminal = small(10, "日\x1b[1Gx");
+        assert_eq!(text(&terminal, 0), "x");
+        assert_eq!(halves(&terminal, 0), "..........");
+        // ...and on the right half.
+        let terminal = small(10, "日\x1b[2Gx");
+        assert_eq!(terminal.grid().cell(0, 0), Cell::BLANK);
+        assert_eq!(terminal.grid().cell(0, 1).ch, 'x');
+        assert_eq!(halves(&terminal, 0), "..........");
+    }
+
+    #[test]
+    fn a_wide_character_over_two_wide_ones_leaves_no_halves() {
+        // 日本 is LRLR; one wide character at column 1 covers the right half of the first
+        // and the left half of the second.
+        let terminal = small(10, "日本\x1b[2G語");
+        assert_eq!(halves(&terminal, 0), ".LR.......");
+        assert_eq!(terminal.grid().cell(0, 0), Cell::BLANK);
+        assert_eq!(terminal.grid().cell(0, 3), Cell::BLANK);
+        assert_eq!(text(&terminal, 0), " 語");
+    }
+
+    #[test]
+    fn erase_characters_over_part_of_a_pair_blanks_the_whole_pair() {
+        let terminal = small(10, "日本語\x1b[2G\x1b[1X");
+        // The right half of 日 went, so its left half goes too.
+        assert_eq!(halves(&terminal, 0), "..LRLR....");
+        assert_eq!(terminal.grid().cell(0, 0), Cell::BLANK);
+        // Two erased cells cut 日 and 本: both pairs go and 語 stays.
+        let terminal = small(10, "日本語\x1b[2G\x1b[2X");
+        assert_eq!(halves(&terminal, 0), "....LR....");
+        assert_eq!(terminal.grid().cell(0, 3), Cell::BLANK);
+    }
+
+    #[test]
+    fn erase_in_line_through_the_middle_of_a_pair_blanks_the_pair() {
+        // EL 0 from the right half, EL 1 up to the left half.
+        let terminal = small(10, "日本語\x1b[2G\x1b[K");
+        assert_eq!(halves(&terminal, 0), "..........");
+        let terminal = small(10, "日本語\x1b[3G\x1b[1K");
+        assert_eq!(halves(&terminal, 0), "....LR....");
+    }
+
+    #[test]
+    fn erase_in_display_through_the_middle_of_a_pair_blanks_the_pair() {
+        let mut terminal = small(10, "日本語\r\n日本語");
+        feed(&mut terminal, "\x1b[1;4H\x1b[J");
+        assert_eq!(halves(&terminal, 0), "LR........");
+        assert_eq!(text(&terminal, 1), "");
+        let mut terminal = small(10, "日本語\r\n日本語");
+        feed(&mut terminal, "\x1b[2;2H\x1b[1J");
+        assert_eq!(halves(&terminal, 1), "..LRLR....");
+        assert_eq!(text(&terminal, 0), "");
+    }
+
+    #[test]
+    fn inserting_and_deleting_characters_never_leaves_a_lone_half() {
+        // ICH at the right half pushes the left half away from it.
+        let terminal = small(10, "日本\x1b[2G\x1b[1@");
+        assert_eq!(halves(&terminal, 0), "...LR.....");
+        // DCH at the right half takes it, and so its left half goes.
+        let terminal = small(10, "日本\x1b[2G\x1b[1P");
+        assert_no_lone_half(&terminal, 0);
+        // The right edge: a pair pushed off by ICH leaves no left half at the edge.
+        let terminal = small(6, "1234日\x1b[1G\x1b[1@");
+        assert_no_lone_half(&terminal, 0);
+        assert_eq!(text(&terminal, 0), " 1234");
+    }
+
+    fn assert_no_lone_half(terminal: &Terminal, row: usize) {
+        let cells = terminal.grid().row(row);
+        for (col, cell) in cells.iter().enumerate() {
+            if cell.flags & Cell::WIDE != 0 {
+                assert!(
+                    cells
+                        .get(col + 1)
+                        .is_some_and(|c| c.flags & Cell::SPACER != 0),
+                    "a left half alone at column {col}"
+                );
+            }
+            if cell.flags & Cell::SPACER != 0 {
+                assert!(
+                    col > 0 && cells[col - 1].flags & Cell::WIDE != 0,
+                    "a right half alone at column {col}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_blanked_half_takes_the_background_of_the_erase() {
+        let terminal = small(10, "日\x1b[44m\x1b[2G\x1b[1X");
+        let left = terminal.grid().cell(0, 0);
+        assert_eq!(left.ch, ' ');
+        assert_eq!(left.flags, 0);
+        assert_ne!(left.style, 0, "it has the blue background of the erase");
+    }
+
+    #[test]
+    fn a_selective_erase_keeps_a_protected_pair_whole_and_cuts_an_unprotected_one() {
+        let terminal = small(10, "\x1b[1\"q日\x1b[0\"q本\x1b[2G\x1b[?1K");
+        // The protected pair is not erased even though the range ends in its middle.
+        assert_eq!(halves(&terminal, 0), "LRLR......");
+        assert_eq!(terminal.grid().cell(0, 0).ch, '日');
+        let terminal = small(10, "\x1b[1\"q日\x1b[0\"q本\x1b[4G\x1b[?1K");
+        assert_eq!(halves(&terminal, 0), "LR........");
+    }
+
+    #[test]
+    fn selective_erase_in_display_never_leaves_a_lone_half() {
+        let mut terminal = small(10, "\x1b[1\"q日\x1b[0\"q本語\r\n\x1b[1\"q日\x1b[0\"q本語");
+        feed(&mut terminal, "\x1b[4;1H\x1b[?2J");
+        for row in 0..4 {
+            assert_no_lone_half(&terminal, row);
+        }
+        assert_eq!(text(&terminal, 0), "日");
+    }
+
+    #[test]
+    fn shrinking_the_width_through_a_pair_blanks_the_left_half() {
+        let mut terminal = small(10, "12345678日");
+        terminal.resize(4, 9);
+        assert_eq!(text(&terminal, 0), "12345678");
+        assert_eq!(halves(&terminal, 0), ".........");
+        terminal.resize(4, 10);
+        assert_eq!(halves(&terminal, 0), "..........");
+    }
+
+    #[test]
+    fn growing_the_width_keeps_the_pairs() {
+        let mut terminal = small(10, "日本");
+        terminal.resize(4, 20);
+        assert_eq!(halves(&terminal, 0), "LRLR................");
+    }
+
+    #[test]
+    fn the_cursor_moves_by_cells_over_wide_characters() {
+        let mut terminal = small(10, "日本");
+        feed(&mut terminal, "\x1b[2D");
+        assert_eq!(terminal.cursor(), (0, 2));
+        feed(&mut terminal, "\x1b[C");
+        assert_eq!(terminal.cursor(), (0, 3));
+        feed(&mut terminal, "\x1b7\x1b[H\x1b8");
+        assert_eq!(terminal.cursor(), (0, 3));
+        feed(&mut terminal, "\x1b[6n");
+        assert_eq!(terminal.take_replies(), b"\x1b[1;4R");
+    }
+
+    #[test]
+    fn printing_a_wide_character_damages_only_its_row() {
+        let mut terminal = small(10, "\r\n");
+        terminal.clear_damage();
+        feed(&mut terminal, "日");
+        assert_eq!(terminal.damaged_rows().collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_wide_character_survives_scrolling_and_line_editing() {
+        let mut terminal = small(10, "日本\r\nx");
+        feed(&mut terminal, "\x1b[1;1H\x1b[L");
+        assert_eq!(halves(&terminal, 1), "LRLR......");
+        feed(&mut terminal, "\x1b[M\x1b[S");
+        for row in 0..4 {
+            assert_no_lone_half(&terminal, row);
+        }
     }
 }

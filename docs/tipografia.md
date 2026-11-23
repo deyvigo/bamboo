@@ -32,7 +32,8 @@ Ejemplo de prueba: `echo '-> => != === >= <= |>'`.
 
 ## Caracteres anchos y símbolos
 
-- Los caracteres de doble ancho (CJK, emoji) ocupan 2 celdas, calculado con `unicode-width`.
+- Los caracteres de doble ancho (CJK, emoji) ocupan 2 celdas, calculado con `unicode-width`. En la rejilla son una celda izquierda con el carácter y una derecha vacía con su mismo estilo; el glifo se dibuja repartido en las dos y el cursor sobre cualquiera de las dos mitades cubre el par. Si queda en la última columna, pasa a la línea siguiente (con auto-wrap) o se descarta. Escribir, borrar o insertar sobre una mitad deja la otra en blanco. Los caracteres de ancho ambiguo ocupan una celda, y los de ancho cero y los combinantes siguen ocupando una (hasta una historia propia).
+- **Estado (H5.3 fase A):** el ancho doble ya funciona, pero hasta la fase B (fallback) la fuente por defecto no tiene glifos CJK ni emoji y se ven como el cuadro `.notdef`; los emoji en color llegan con la fase C.
 - Los iconos Nerd Font se resuelven por fallback.
 - **Box drawing y Powerline** (U+2500–U+259F y símbolos de separador) se dibujan de forma procedural para que encajen sin huecos entre celdas, independientemente de la fuente.
 
