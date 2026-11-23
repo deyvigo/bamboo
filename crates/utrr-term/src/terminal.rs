@@ -5,6 +5,11 @@ use crate::{Attrs, Cell, Color, CursorStyle, Grid, Style, StyleTable, Underline}
 /// Columns between tab stops.
 const TAB_WIDTH: usize = 8;
 
+/// The most bytes of replies kept waiting for the application to write them to the
+/// shell. A program that asks questions without ever reading the answers cannot make
+/// the terminal grow.
+const REPLY_LIMIT: usize = 1024;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Cursor {
     row: usize,
@@ -49,6 +54,14 @@ pub struct Terminal {
     origin_mode: bool,
     /// DECSCA: the characters written from now on are protected from selective erase.
     protect_new: bool,
+    /// Whether `?40` allowed `?3` to act.
+    allow_column_mode: bool,
+    /// Replies to the queries of the program, waiting to be written to the shell.
+    replies: Vec<u8>,
+    /// The default text and background colors, as `[r, g, b]`, set by the application.
+    default_colors: Option<([u8; 3], [u8; 3])>,
+    /// The size of a cell in pixels, `(width, height)`, set by the application.
+    cell_pixels: Option<(u32, u32)>,
     /// The last column was written; the next printable character wraps first.
     pending_wrap: bool,
     cursor_visible: bool,
@@ -77,6 +90,10 @@ impl Terminal {
             auto_wrap: true,
             origin_mode: false,
             protect_new: false,
+            allow_column_mode: false,
+            replies: Vec::new(),
+            default_colors: None,
+            cell_pixels: None,
             pending_wrap: false,
             cursor_visible: true,
             cursor_style: CursorStyle::DEFAULT,
@@ -107,6 +124,23 @@ impl Terminal {
     /// The cursor position as `(row, col)`.
     pub fn cursor(&self) -> (usize, usize) {
         (self.cursor.row, self.cursor.col)
+    }
+
+    /// Takes the replies to the queries received since the last call, in order, ready to
+    /// be written to the shell.
+    pub fn take_replies(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.replies)
+    }
+
+    /// Tells the terminal the default text and background colors, `[r, g, b]`, which it
+    /// reports when a program asks for them (`OSC 10` and `OSC 11`).
+    pub fn set_default_colors(&mut self, foreground: [u8; 3], background: [u8; 3]) {
+        self.default_colors = Some((foreground, background));
+    }
+
+    /// Tells the terminal how big a cell is, in pixels, for the size reports.
+    pub fn set_cell_pixels(&mut self, width: u32, height: u32) {
+        self.cell_pixels = Some((width, height));
     }
 
     /// Whether the alternate screen is the active one.
@@ -361,6 +395,7 @@ impl Terminal {
         self.auto_wrap = true;
         self.origin_mode = false;
         self.protect_new = false;
+        self.allow_column_mode = false;
         self.pending_wrap = false;
         self.cursor_visible = true;
         self.cursor_style = CursorStyle::DEFAULT;
@@ -439,6 +474,61 @@ impl Terminal {
         let count = count.min(cells.len());
         cells[..count].fill(blank);
         self.damage_row(row);
+    }
+
+    /// Queues a reply for the shell, or drops it whole if it does not fit.
+    fn reply(&mut self, bytes: &[u8]) {
+        if self.replies.len() + bytes.len() <= REPLY_LIMIT {
+            self.replies.extend_from_slice(bytes);
+        } else {
+            tracing::debug!("reply queue full, dropping a reply");
+        }
+    }
+
+    /// DECALN: fills the screen with `E` in the default style, makes the scrolling region
+    /// the whole screen and homes the cursor. It is how the alignment of a screen is tested.
+    fn screen_alignment(&mut self) {
+        let cell = Cell {
+            ch: 'E',
+            ..Cell::BLANK
+        };
+        for row in 0..self.rows() {
+            self.grid.row_mut(row).fill(cell);
+        }
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows() - 1;
+        self.origin_mode = false;
+        self.move_cursor(0, 0);
+        self.damage_all();
+    }
+
+    /// `CSI Ps n`: device status reports.
+    fn report_status(&mut self, which: usize) {
+        match which {
+            5 => self.reply(b"\x1b[0n"),
+            6 => {
+                // With DECOM the row is relative to the top of the region.
+                let row = self.cursor.row + 1 - self.origin_row();
+                let reply = format!("\x1b[{};{}R", row, self.cursor.col + 1);
+                self.reply(reply.as_bytes());
+            }
+            _ => {}
+        }
+    }
+
+    /// `CSI Ps t`: only the size reports are answered; no window is ever moved or resized.
+    fn report_size(&mut self, which: usize) {
+        let (rows, cols) = (self.rows(), self.cols());
+        let reply = match (which, self.cell_pixels) {
+            (18, _) => format!("\x1b[8;{rows};{cols}t"),
+            (19, _) => format!("\x1b[9;{rows};{cols}t"),
+            (14, Some((width, height))) => {
+                format!("\x1b[4;{};{}t", rows as u32 * height, cols as u32 * width)
+            }
+            (16, Some((width, height))) => format!("\x1b[6;{height};{width}t"),
+            _ => return,
+        };
+        self.reply(reply.as_bytes());
     }
 
     /// Puts the scrolling region, DECOM and the pending wrap back to their defaults, as
@@ -593,6 +683,19 @@ impl Terminal {
                         self.pending_wrap = false;
                     }
                 }
+                // DECCOLM: 132 or 80 columns, and a clear screen. The window does not
+                // change, so the grid is drawn clipped or with room to spare until the
+                // window is resized. Only once the program allowed it with `?40`.
+                3 if self.allow_column_mode => {
+                    self.resize(self.rows(), if enable { 132 } else { 80 });
+                    self.grid.clear(Cell::BLANK);
+                    self.scroll_top = 0;
+                    self.scroll_bottom = self.rows() - 1;
+                    self.origin_mode = false;
+                    self.move_cursor(0, 0);
+                    self.damage_all();
+                }
+                40 => self.allow_column_mode = enable,
                 25 => {
                     self.cursor_visible = enable;
                     self.damage_row(self.cursor.row);
@@ -752,6 +855,20 @@ impl Perform for Terminal {
             }
             return;
         }
+        if intermediates == b">" {
+            // Secondary device attributes and the version of the terminal.
+            if params.len() <= 1 && mode(params) == 0 {
+                match action {
+                    'c' => self.reply(b"\x1b[>1;10;0c"),
+                    'q' => {
+                        let version = format!("\x1bP>|uTrr {}\x1b\\", env!("CARGO_PKG_VERSION"));
+                        self.reply(version.as_bytes());
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if intermediates == b"\"" {
             // DECSCA: 1 protects what is written next, 0 and 2 do not. Others are ignored.
             if action == 'q' {
@@ -790,6 +907,10 @@ impl Perform for Terminal {
             // `CSI T` with several parameters is xterm's mouse tracking, not a scroll.
             'T' if params.len() <= 1 => self.scroll_region_down(self.scroll_top, n),
             'r' => self.set_scroll_region(params),
+            // Primary device attributes: a VT220 with color.
+            'c' if params.len() <= 1 && mode(params) == 0 => self.reply(b"\x1b[?62;22c"),
+            'n' if params.len() <= 1 => self.report_status(mode(params)),
+            't' if params.len() == 1 => self.report_size(mode(params)),
             's' => self.save_cursor(),
             'u' => self.restore_cursor(),
             'm' => self.select_graphic_rendition(params),
@@ -798,8 +919,38 @@ impl Perform for Terminal {
         }
     }
 
+    fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        // Only the queries for the default colors are answered; setting them and every
+        // other OSC are ignored.
+        let [kind, b"?"] = params else {
+            return;
+        };
+        let Some((foreground, background)) = self.default_colors else {
+            return;
+        };
+        let (code, [r, g, b]) = match *kind {
+            b"10" => (10, foreground),
+            b"11" => (11, background),
+            _ => return,
+        };
+        // Each 8-bit channel is reported as 16 bits by repeating it, and the reply ends
+        // like the query did.
+        let end = if bell_terminated { "\x07" } else { "\x1b\\" };
+        let reply = format!("\x1b]{code};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{end}");
+        self.reply(reply.as_bytes());
+    }
+
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-        if ignore || !intermediates.is_empty() {
+        if ignore {
+            return;
+        }
+        if intermediates == b"#" {
+            if byte == b'8' {
+                self.screen_alignment();
+            }
+            return;
+        }
+        if !intermediates.is_empty() {
             return;
         }
         match byte {
@@ -1064,7 +1215,7 @@ mod tests {
             "d\x1b[?2004h",              // bracketed paste
             "e\x1b(B",                   // charset
             "f\x1b[?1004h",              // focus reporting
-            "g\x1b[6n",                  // device status report
+            "g\x1b[?u",                  // kitty keyboard query
             "h\x07",                     // bell
         ));
         assert_eq!(text(&terminal, 0), "abcdefgh");
@@ -2270,5 +2421,291 @@ mod tests {
         let mut terminal = screen();
         feed(&mut terminal, "\x1b[?1049h\x1b[6;1H\n\n\n\x1b[?1049l");
         assert_eq!(rows_of(&terminal), MAIN);
+    }
+
+    // --- queries and replies (H3.3) ---
+
+    /// The replies a fresh 24×80 terminal gives to `input`.
+    fn replies(input: &str) -> String {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_colors([0xc0, 0xca, 0xf5], [0x1a, 0x1b, 0x26]);
+        feed(&mut terminal, input);
+        String::from_utf8(terminal.take_replies()).unwrap()
+    }
+
+    const DA1: &str = "\x1b[?62;22c";
+    const DA2: &str = "\x1b[>1;10;0c";
+
+    #[test]
+    fn primary_device_attributes() {
+        assert_eq!(replies("\x1b[c"), DA1);
+        assert_eq!(replies("\x1b[0c"), DA1);
+        assert_eq!(replies("\x1b[1c"), "");
+        assert_eq!(replies("\x1b[0;1c"), "");
+    }
+
+    #[test]
+    fn secondary_device_attributes() {
+        assert_eq!(replies("\x1b[>c"), DA2);
+        assert_eq!(replies("\x1b[>0c"), DA2);
+        assert_eq!(replies("\x1b[>1c"), "");
+    }
+
+    #[test]
+    fn the_terminal_reports_its_name_and_version() {
+        let expected = format!("\x1bP>|uTrr {}\x1b\\", env!("CARGO_PKG_VERSION"));
+        assert_eq!(replies("\x1b[>q"), expected);
+        assert_eq!(replies("\x1b[>0q"), expected);
+        assert_eq!(replies("\x1b[>1q"), "");
+    }
+
+    #[test]
+    fn other_forms_of_the_attribute_queries_get_no_reply() {
+        for input in ["\x1b[?c", "\x1b[=c", "\x1b[ c", "\x1b[>1;2c", "\x1b[?0c"] {
+            assert_eq!(replies(input), "", "{input:?}");
+        }
+    }
+
+    #[test]
+    fn device_status_reports_that_all_is_well() {
+        assert_eq!(replies("\x1b[5n"), "\x1b[0n");
+    }
+
+    #[test]
+    fn the_cursor_position_report_counts_from_one() {
+        assert_eq!(replies("\x1b[6n"), "\x1b[1;1R");
+        assert_eq!(replies("\x1b[5;10H\x1b[6n"), "\x1b[5;10R");
+        assert_eq!(replies("hello\x1b[6n"), "\x1b[1;6R");
+    }
+
+    #[test]
+    fn the_cursor_position_report_on_the_last_column_with_a_pending_wrap() {
+        let line = "x".repeat(80);
+        assert_eq!(replies(&format!("{line}\x1b[6n")), "\x1b[1;80R");
+    }
+
+    #[test]
+    fn the_cursor_position_report_is_relative_to_the_region_with_origin_mode() {
+        assert_eq!(replies("\x1b[3;10r\x1b[?6h\x1b[2;4H\x1b[6n"), "\x1b[2;4R");
+        assert_eq!(
+            replies("\x1b[3;10r\x1b[?6l\x1b[4;4H\x1b[6n"),
+            "\x1b[4;4R",
+            "absolute without DECOM"
+        );
+    }
+
+    #[test]
+    fn other_status_requests_get_no_reply() {
+        for input in ["\x1b[7n", "\x1b[?6n", "\x1b[5;1n", "\x1b[n", "\x1b[>5n"] {
+            assert_eq!(replies(input), "", "{input:?}");
+        }
+    }
+
+    #[test]
+    fn the_size_in_characters() {
+        assert_eq!(replies("\x1b[18t"), "\x1b[8;24;80t");
+        assert_eq!(replies("\x1b[19t"), "\x1b[9;24;80t");
+    }
+
+    #[test]
+    fn the_size_in_pixels_needs_the_cell_size() {
+        let mut terminal = Terminal::new(24, 80);
+        feed(&mut terminal, "\x1b[14t\x1b[16t");
+        assert!(
+            terminal.take_replies().is_empty(),
+            "the cell size is unknown"
+        );
+        terminal.set_cell_pixels(10, 20);
+        feed(&mut terminal, "\x1b[14t\x1b[16t");
+        assert_eq!(
+            String::from_utf8(terminal.take_replies()).unwrap(),
+            "\x1b[4;480;800t\x1b[6;20;10t"
+        );
+    }
+
+    #[test]
+    fn window_actions_are_not_performed_or_answered() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_cell_pixels(10, 20);
+        feed(
+            &mut terminal,
+            "\x1b[8;30;100t\x1b[22;0t\x1b[1t\x1b[t\x1b[3;0;0t",
+        );
+        assert!(terminal.take_replies().is_empty());
+        assert_eq!((terminal.rows(), terminal.cols()), (24, 80));
+    }
+
+    #[test]
+    fn the_default_colors_are_reported_with_16_bits_per_channel() {
+        assert_eq!(replies("\x1b]10;?\x07"), "\x1b]10;rgb:c0c0/caca/f5f5\x07");
+        assert_eq!(replies("\x1b]11;?\x07"), "\x1b]11;rgb:1a1a/1b1b/2626\x07");
+    }
+
+    #[test]
+    fn the_color_reply_ends_like_the_query() {
+        assert_eq!(
+            replies("\x1b]11;?\x1b\\"),
+            "\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"
+        );
+        assert_eq!(replies("\x1b]11;?\x07"), "\x1b]11;rgb:1a1a/1b1b/2626\x07");
+    }
+
+    #[test]
+    fn the_colors_are_not_reported_until_the_application_sets_them() {
+        let mut terminal = Terminal::new(24, 80);
+        feed(&mut terminal, "\x1b]10;?\x07\x1b]11;?\x07");
+        assert!(terminal.take_replies().is_empty());
+    }
+
+    #[test]
+    fn setting_the_colors_and_other_osc_commands_get_no_reply_and_change_nothing() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_colors([1, 2, 3], [4, 5, 6]);
+        feed(
+            &mut terminal,
+            "\x1b]11;rgb:ff/00/00\x07\x1b]4;1;?\x07\x1b]12;?\x07\x1b]10;?;?\x07\x1b]0;a title\x07",
+        );
+        assert!(terminal.take_replies().is_empty());
+        feed(&mut terminal, "\x1b]11;?\x07");
+        assert_eq!(
+            String::from_utf8(terminal.take_replies()).unwrap(),
+            "\x1b]11;rgb:0404/0505/0606\x07"
+        );
+    }
+
+    #[test]
+    fn queries_do_not_change_the_screen_the_cursor_or_the_pen() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_colors([1, 2, 3], [4, 5, 6]);
+        terminal.set_cell_pixels(10, 20);
+        feed(&mut terminal, "\x1b[31mabc\x1b[2;3H");
+        let before = (terminal.cursor(), terminal.pen, text(&terminal, 0));
+        terminal.clear_damage();
+        feed(
+            &mut terminal,
+            "\x1b[c\x1b[>c\x1b[>q\x1b[5n\x1b[6n\x1b[18t\x1b[14t\x1b]10;?\x07",
+        );
+        assert!(!terminal.take_replies().is_empty());
+        assert_eq!(
+            (terminal.cursor(), terminal.pen, text(&terminal, 0)),
+            before
+        );
+        assert!(damaged(&terminal).is_empty());
+    }
+
+    #[test]
+    fn replies_come_out_in_the_order_of_the_queries() {
+        assert_eq!(
+            replies("\x1b[5n\x1b[c\x1b[3;4H\x1b[6n"),
+            format!("\x1b[0n{DA1}\x1b[3;4R")
+        );
+    }
+
+    #[test]
+    fn taking_the_replies_empties_the_queue() {
+        let mut terminal = Terminal::new(24, 80);
+        feed(&mut terminal, "\x1b[c");
+        assert_eq!(terminal.take_replies(), DA1.as_bytes());
+        assert!(terminal.take_replies().is_empty());
+    }
+
+    #[test]
+    fn the_queue_is_bounded_and_drops_whole_replies() {
+        let mut terminal = Terminal::new(24, 80);
+        feed(&mut terminal, &"\x1b[c".repeat(200));
+        let replies = terminal.take_replies();
+        assert_eq!(
+            replies.len(),
+            113 * DA1.len(),
+            "113 whole replies fit in 1 024 bytes"
+        );
+        assert!(
+            replies
+                .chunks(DA1.len())
+                .all(|reply| reply == DA1.as_bytes())
+        );
+
+        // A long reply that no longer fits is dropped whole, and a short one still fits.
+        feed(&mut terminal, &"\x1b[c".repeat(113));
+        feed(&mut terminal, "\x1b[>q\x1b[5n");
+        let replies = terminal.take_replies();
+        assert_eq!(replies.len(), 113 * DA1.len() + "\x1b[0n".len());
+        assert!(replies.ends_with(b"\x1b[0n"));
+        // It accepts replies again once emptied.
+        feed(&mut terminal, "\x1b[5n");
+        assert_eq!(terminal.take_replies(), b"\x1b[0n");
+    }
+
+    #[test]
+    fn a_full_reset_keeps_the_pending_replies_and_what_the_application_set() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_colors([1, 2, 3], [4, 5, 6]);
+        terminal.set_cell_pixels(10, 20);
+        feed(&mut terminal, "\x1b[c\x1bc\x1b]10;?\x07\x1b[16t");
+        assert_eq!(
+            String::from_utf8(terminal.take_replies()).unwrap(),
+            format!("{DA1}\x1b]10;rgb:0101/0202/0303\x07\x1b[6;20;10t")
+        );
+    }
+
+    #[test]
+    fn the_screen_alignment_test_fills_the_screen_with_e() {
+        let mut terminal = Terminal::new(4, 6);
+        feed(&mut terminal, "\x1b[31mabc\x1b[2;3r\x1b[?6h\x1b[2;2H\x1b#8");
+        for row in 0..4 {
+            assert_eq!(text(&terminal, row), "EEEEEE");
+        }
+        assert_eq!(terminal.cursor(), (0, 0));
+        // The region is the whole screen again and DECOM is off, so a line feed at the
+        // bottom scrolls the whole screen.
+        feed(&mut terminal, "\x1b[4;1H\n");
+        assert_eq!(text(&terminal, 0), "EEEEEE");
+        assert_eq!(text(&terminal, 3), "");
+        // The fill is in the default style, whatever the pen was.
+        assert_eq!(terminal.grid().row(0)[0].style, 0);
+    }
+
+    #[test]
+    fn the_screen_alignment_test_damages_every_row_and_other_hash_sequences_are_ignored() {
+        let mut terminal = Terminal::new(4, 6);
+        feed(&mut terminal, "abc");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b#3\x1b#4\x1b#5\x1b#6");
+        assert_eq!(text(&terminal, 0), "abc");
+        assert!(damaged(&terminal).is_empty());
+        feed(&mut terminal, "\x1b#8");
+        assert_eq!(damaged(&terminal), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn column_mode_clears_the_screen_only_after_it_is_allowed() {
+        let mut terminal = Terminal::new(4, 6);
+        feed(&mut terminal, "abc\x1b[2;3r\x1b[3;2H\x1b[?3h");
+        assert_eq!(text(&terminal, 0), "abc", "ignored until ?40");
+        assert_eq!(terminal.cursor(), (2, 1));
+
+        feed(&mut terminal, "\x1b[?40h\x1b[?6h\x1b[?3h");
+        assert_eq!(text(&terminal, 0), "");
+        assert_eq!(terminal.cursor(), (0, 0));
+        assert_eq!((terminal.rows(), terminal.cols()), (4, 132));
+        // The region is the whole screen again and DECOM is off.
+        feed(&mut terminal, "\x1b[4;1H\nx");
+        assert_eq!(text(&terminal, 2), "");
+        feed(&mut terminal, "\x1b[2;2Hq\x1b[?3l");
+        assert_eq!(text(&terminal, 1), "");
+        assert_eq!((terminal.rows(), terminal.cols()), (4, 80));
+        // The cursor stops at the new last column.
+        feed(&mut terminal, "\x1b[200C");
+        assert_eq!(terminal.cursor(), (0, 79));
+
+        feed(&mut terminal, "\x1b[Hab\x1b[?40l\x1b[?3h");
+        assert_eq!(text(&terminal, 0), "ab", "ignored again after ?40l");
+    }
+
+    #[test]
+    fn a_full_reset_forgets_that_column_mode_was_allowed() {
+        let mut terminal = Terminal::new(4, 6);
+        feed(&mut terminal, "\x1b[?40h\x1bcab\x1b[?3h");
+        assert_eq!(text(&terminal, 0), "ab");
     }
 }
