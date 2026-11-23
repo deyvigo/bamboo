@@ -1,6 +1,8 @@
 //! What the application takes from the configuration, in the types of the renderer and
 //! the terminal.
 
+use std::path::Path;
+
 use utrr_config::{Config, CursorShape, Warning};
 use utrr_render::{Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
@@ -28,17 +30,30 @@ fn rgb(color: utrr_config::Color) -> Rgb {
 /// The title of the window: `uTrr`, or what says the configuration has mistakes.
 ///
 /// It is the only place the application shows them besides the log: it has no interface
-/// of its own yet.
-pub fn window_title(warnings: &[Warning]) -> String {
+/// of its own yet. A mistake in a file other than `main` (one that was included) says
+/// which file, because its line number is of that file.
+pub fn window_title(warnings: &[Warning], main: Option<&Path>) -> String {
     match warnings {
         [] => "uTrr".to_string(),
-        [warning] => match warning.line {
-            Some(line) => format!(
-                "uTrr: configuration error, line {line}: {}",
-                warning.message
-            ),
-            None => format!("uTrr: configuration error: {}", warning.message),
-        },
+        [warning] => {
+            let other = warning
+                .file
+                .as_deref()
+                .filter(|file| Some(*file) != main)
+                .and_then(|file| file.file_name())
+                .map(|name| name.to_string_lossy().into_owned());
+            match (warning.line, other) {
+                (Some(line), Some(name)) => format!(
+                    "uTrr: configuration error, {name}:{line}: {}",
+                    warning.message
+                ),
+                (Some(line), None) => format!(
+                    "uTrr: configuration error, line {line}: {}",
+                    warning.message
+                ),
+                (None, _) => format!("uTrr: configuration error: {}", warning.message),
+            }
+        }
         many => format!(
             "uTrr: {} configuration errors (run utrr +validate-config)",
             many.len()
@@ -300,16 +315,20 @@ mod tests {
         utrr_config::parse(text).1
     }
 
+    fn window_title_of(warnings: &[Warning]) -> String {
+        window_title(warnings, None)
+    }
+
     #[test]
     fn without_mistakes_the_title_is_just_the_name() {
-        assert_eq!(window_title(&warnings("font-size = 12\n")), "uTrr");
-        assert_eq!(window_title(&[]), "uTrr");
+        assert_eq!(window_title_of(&warnings("font-size = 12\n")), "uTrr");
+        assert_eq!(window_title(&[], None), "uTrr");
     }
 
     #[test]
     fn one_mistake_is_shown_with_its_line_and_message() {
         assert_eq!(
-            window_title(&warnings("\nfont-sze = 12\n")),
+            window_title_of(&warnings("\nfont-sze = 12\n")),
             "uTrr: configuration error, line 2: unknown key `font-sze`; did you mean `font-size`?"
         );
     }
@@ -322,7 +341,7 @@ mod tests {
             message: "cannot read the file: permission denied".to_string(),
         };
         assert_eq!(
-            window_title(&[warning]),
+            window_title(&[warning], None),
             "uTrr: configuration error: cannot read the file: permission denied"
         );
     }
@@ -330,19 +349,19 @@ mod tests {
     #[test]
     fn several_mistakes_are_counted_and_point_to_the_command() {
         assert_eq!(
-            window_title(&warnings("font-sze = 1\nbogus\nfont-size = big\n")),
+            window_title_of(&warnings("font-sze = 1\nbogus\nfont-size = big\n")),
             "uTrr: 3 configuration errors (run utrr +validate-config)"
         );
         assert_eq!(
-            window_title(&warnings("bogus\nbogus\n")),
+            window_title_of(&warnings("bogus\nbogus\n")),
             "uTrr: 2 configuration errors (run utrr +validate-config)"
         );
     }
 
     #[test]
     fn the_title_goes_back_to_the_name_when_the_mistakes_are_fixed() {
-        let broken = window_title(&warnings("font-sze = 12\n"));
-        let fixed = window_title(&warnings("font-size = 12\n"));
+        let broken = window_title_of(&warnings("font-sze = 12\n"));
+        let fixed = window_title_of(&warnings("font-size = 12\n"));
         assert_ne!(broken, fixed);
         assert_eq!(fixed, "uTrr");
     }
@@ -356,6 +375,44 @@ mod tests {
         assert_eq!(
             settings.font_size_pt, 14.0,
             "the key with the mistake keeps its default"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_an_included_file_names_the_file() {
+        let main = Path::new("/cfg/utrr.conf");
+        let in_theme = Warning {
+            file: Some("/cfg/themes/mine.conf".into()),
+            line: Some(2),
+            message: "unknown key `x`".to_string(),
+        };
+        assert_eq!(
+            window_title(std::slice::from_ref(&in_theme), Some(main)),
+            "uTrr: configuration error, mine.conf:2: unknown key `x`"
+        );
+        let in_main = Warning {
+            file: Some(main.into()),
+            ..in_theme
+        };
+        assert_eq!(
+            window_title(&[in_main], Some(main)),
+            "uTrr: configuration error, line 2: unknown key `x`"
+        );
+    }
+
+    #[test]
+    fn several_mistakes_are_still_only_counted_even_from_other_files() {
+        let warning = |file: &str| Warning {
+            file: Some(file.into()),
+            line: Some(1),
+            message: "x".to_string(),
+        };
+        assert_eq!(
+            window_title(
+                &[warning("/cfg/utrr.conf"), warning("/cfg/a.conf")],
+                Some(Path::new("/cfg/utrr.conf"))
+            ),
+            "uTrr: 2 configuration errors (run utrr +validate-config)"
         );
     }
 }

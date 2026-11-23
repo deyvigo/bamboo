@@ -7,6 +7,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -99,7 +100,39 @@ fn relevant(event: &Event, names: &[OsString]) -> bool {
 
 /// Keeps the watch alive: dropping it stops it.
 pub struct ConfigWatcher {
-    _watcher: RecommendedWatcher,
+    watcher: RecommendedWatcher,
+    /// The directories being watched.
+    dirs: Vec<PathBuf>,
+    /// The names of the files that count, shared with the callback of the watcher.
+    names: Arc<Mutex<Vec<OsString>>>,
+}
+
+impl ConfigWatcher {
+    /// Points the watch at `paths`: the directories that now matter are watched, the ones
+    /// that no longer do are let go, and the file names that count change. The
+    /// configuration asks for it after each reload, since an `include` may have come or
+    /// gone. A directory that does not exist is not watched.
+    pub fn retarget(&mut self, paths: &[PathBuf]) {
+        let wanted = watched_dirs(paths);
+        for dir in self.dirs.clone() {
+            if !wanted.contains(&dir) {
+                if let Err(error) = self.watcher.unwatch(&dir) {
+                    tracing::debug!(%error, dir = %dir.display(), "cannot stop watching");
+                }
+                self.dirs.retain(|known| *known != dir);
+            }
+        }
+        for dir in wanted {
+            if self.dirs.contains(&dir) {
+                continue;
+            }
+            match self.watcher.watch(&dir, RecursiveMode::NonRecursive) {
+                Ok(()) => self.dirs.push(dir),
+                Err(error) => tracing::warn!(%error, dir = %dir.display(), "cannot watch"),
+            }
+        }
+        *self.names.lock().unwrap_or_else(PoisonError::into_inner) = file_names(paths);
+    }
 }
 
 /// Watches the directories of `paths` (without descending into them, so a save that
@@ -116,25 +149,35 @@ pub fn watch(
     if dirs.is_empty() {
         bail!("none of the directories where the configuration file may be exists");
     }
-    let names = file_names(paths);
+    let names = Arc::new(Mutex::new(file_names(paths)));
+    let shared = Arc::clone(&names);
     let mut watcher =
         notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-            Ok(event) if relevant(&event, &names) => on_change(),
-            Ok(_) => {}
+            Ok(event) => {
+                let names = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                if relevant(&event, &names) {
+                    drop(names);
+                    on_change();
+                }
+            }
             Err(error) => tracing::warn!(%error, "the configuration watcher reported an error"),
         })
         .context("failed to create the file watcher")?;
-    let mut watching = 0;
-    for dir in &dirs {
-        match watcher.watch(dir, RecursiveMode::NonRecursive) {
-            Ok(()) => watching += 1,
+    let mut watching = Vec::new();
+    for dir in dirs {
+        match watcher.watch(&dir, RecursiveMode::NonRecursive) {
+            Ok(()) => watching.push(dir),
             Err(error) => tracing::warn!(%error, dir = %dir.display(), "cannot watch"),
         }
     }
-    if watching == 0 {
+    if watching.is_empty() {
         bail!("the system refused to watch every directory");
     }
-    Ok(ConfigWatcher { _watcher: watcher })
+    Ok(ConfigWatcher {
+        watcher,
+        dirs: watching,
+        names,
+    })
 }
 
 /// Calls `on_signal` each time the process receives `SIGUSR2`, from a thread of its own
@@ -400,5 +443,62 @@ mod tests {
         .expect("register the signal");
         signal_hook::low_level::raise(SIGUSR2).expect("raise");
         assert!(heard(&receiver));
+    }
+
+    // --- following the files the configuration includes (H4.4: R12) ---
+
+    #[test]
+    fn retargeting_watches_the_files_of_a_new_include_and_lets_go_of_the_old_ones() {
+        let main_dir = unique_dir("retarget-main");
+        let other = unique_dir("retarget-other");
+        let (mut watcher, heard_by) = watcher_for(&main_dir);
+        let included = other.join("colors.conf");
+
+        // Before: a file of another directory is not heard.
+        fs::write(&included, "background = #000001\n").unwrap();
+        assert!(heard_by.recv_timeout(Duration::from_millis(800)).is_err());
+
+        // The configuration now includes it.
+        watcher.retarget(&[main_dir.join("utrr.conf"), included.clone()]);
+        std::thread::sleep(Duration::from_millis(300));
+        quiet(&heard_by);
+        fs::write(&included, "background = #000002\n").unwrap();
+        assert!(heard(&heard_by), "the included file is heard");
+        quiet(&heard_by);
+        fs::write(main_dir.join("utrr.conf"), "font-size = 9\n").unwrap();
+        assert!(heard(&heard_by), "the main file still is");
+        quiet(&heard_by);
+
+        // It does not any more.
+        watcher.retarget(&[main_dir.join("utrr.conf")]);
+        std::thread::sleep(Duration::from_millis(300));
+        quiet(&heard_by);
+        fs::write(&included, "background = #000003\n").unwrap();
+        assert!(heard_by.recv_timeout(Duration::from_millis(800)).is_err());
+        assert_eq!(watcher.dirs, std::slice::from_ref(&main_dir));
+        let _ = fs::remove_dir_all(main_dir);
+        let _ = fs::remove_dir_all(other);
+    }
+
+    #[test]
+    fn retargeting_changes_which_names_in_a_directory_count() {
+        let dir = unique_dir("retarget-names");
+        let (mut watcher, heard_by) = watcher_for(&dir);
+        fs::write(dir.join("theme.conf"), "x").unwrap();
+        assert!(heard_by.recv_timeout(Duration::from_millis(800)).is_err());
+        watcher.retarget(&[dir.join("utrr.conf"), dir.join("theme.conf")]);
+        fs::write(dir.join("theme.conf"), "y").unwrap();
+        assert!(heard(&heard_by));
+        assert_eq!(watcher.dirs.len(), 1, "one directory, watched once");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn retargeting_to_a_directory_that_does_not_exist_keeps_the_rest() {
+        let dir = unique_dir("retarget-missing");
+        let (mut watcher, _heard_by) = watcher_for(&dir);
+        watcher.retarget(&[dir.join("utrr.conf"), dir.join("nothing/theme.conf")]);
+        assert_eq!(watcher.dirs, std::slice::from_ref(&dir));
+        let _ = fs::remove_dir_all(dir);
     }
 }

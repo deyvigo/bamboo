@@ -2,13 +2,15 @@
 //! print and exit without opening a window.
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use utrr_config::{Loaded, Warning};
+use utrr_config::Loaded;
 
 /// Where the commands read from: the search for the configuration file and the file
 /// system, which the tests replace.
 pub struct Sources<'a> {
+    /// The environment variables.
+    pub env: &'a dyn Fn(&str) -> Option<String>,
     /// Finds and reads the configuration the way the application does at startup.
     pub load: &'a dyn Fn() -> Loaded,
     /// Reads a file given by path.
@@ -49,23 +51,8 @@ fn validate_config(
         }
         [option] if option.starts_with('-') => return validate_usage(err, option),
         [file] => {
-            let path = PathBuf::from(file);
-            let warnings = match (sources.read)(&path) {
-                Ok(text) => utrr_config::parse(&text)
-                    .1
-                    .into_iter()
-                    .map(|warning| Warning {
-                        file: Some(path.clone()),
-                        ..warning
-                    })
-                    .collect(),
-                Err(error) => vec![Warning {
-                    file: Some(path.clone()),
-                    line: None,
-                    message: format!("cannot read the file: {error}"),
-                }],
-            };
-            (Some(path), warnings)
+            let loaded = utrr_config::load_path_with(Path::new(file), sources.env, sources.read);
+            (loaded.path, loaded.warnings)
         }
         [_, extra, ..] => return validate_usage(err, extra),
     };
@@ -134,9 +121,19 @@ fn show_config(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use utrr_config::Config;
 
     use super::*;
+
+    fn test_env(name: &str) -> Option<String> {
+        match name {
+            "UTRR_CONFIG" => Some(FOUND.to_string()),
+            "HOME" => Some("/home/me".to_string()),
+            _ => None,
+        }
+    }
 
     const FOUND: &str = "/home/me/utrr.conf";
 
@@ -161,6 +158,7 @@ mod tests {
             )
         };
         let sources = Sources {
+            env: &test_env,
             load: &load,
             read: &read,
         };
@@ -239,7 +237,7 @@ mod tests {
     fn a_valid_file_is_valid_with_code_0() {
         let (code, out, err) = run_with(
             &["+validate-config"],
-            "font-size = 12\n# a comment\ntheme = dark\n",
+            "font-size = 12\n# a comment\nscrollback-lines = 10\n",
         );
         assert_eq!(
             (code, out.as_str(), err.as_str()),
@@ -299,6 +297,7 @@ mod tests {
             |_: &Path| -> io::Result<String> { Err(io::Error::from(io::ErrorKind::NotFound)) };
         let load = || utrr_config::read_config_with(&|_| None, &read);
         let sources = Sources {
+            env: &test_env,
             load: &load,
             read: &read,
         };
@@ -352,6 +351,7 @@ mod tests {
             )
         };
         let sources = Sources {
+            env: &test_env,
             load: &load,
             read: &read,
         };
@@ -385,5 +385,88 @@ mod tests {
             &[("/other/my.conf", "")],
         );
         assert_eq!((code, out.as_str()), (0, "/other/my.conf: valid\n"));
+    }
+
+    // --- include and theme (H4.4: R14) ---
+
+    #[test]
+    fn validate_config_follows_the_includes_and_names_the_file_of_each_mistake() {
+        let (code, out, err) = run_in(
+            &["+validate-config"],
+            &[
+                (FOUND, "font-size = 12\ninclude = colors.conf\nbogus\n"),
+                ("/home/me/colors.conf", "background = red\n"),
+            ],
+        );
+        assert_eq!(code, 1);
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines.len(), 2, "{err}");
+        assert!(lines[0].starts_with("/home/me/colors.conf:1: `background` expects"));
+        assert!(lines[1].starts_with("/home/me/utrr.conf:3: expected `key = value`"));
+        assert_eq!(out, "/home/me/utrr.conf: 2 errors\n");
+    }
+
+    #[test]
+    fn validate_config_reports_an_include_that_is_missing_and_a_theme_that_is_unknown() {
+        let (code, _, err) = run_with(
+            &["+validate-config"],
+            "include = gone.conf\ntheme = tokio-night\n",
+        );
+        assert_eq!(code, 1);
+        assert!(
+            err.contains("/home/me/utrr.conf:1: cannot read `gone.conf`"),
+            "{err}"
+        );
+        assert!(
+            err.contains("/home/me/utrr.conf:2: unknown theme `tokio-night`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn validate_config_with_a_path_follows_the_includes_from_that_file() {
+        let (code, _, err) = run_in(
+            &["+validate-config", "/other/main.conf"],
+            &[
+                ("/other/main.conf", "include = sub/a.conf\n"),
+                ("/other/sub/a.conf", "font-sze = 1\n"),
+            ],
+        );
+        assert_eq!(code, 1);
+        assert!(
+            err.starts_with("/other/sub/a.conf:1: unknown key `font-sze`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn validate_config_accepts_a_good_theme_and_a_good_include() {
+        let (code, out, err) = run_in(
+            &["+validate-config"],
+            &[
+                (FOUND, "theme = dracula\ninclude = mine.conf\n"),
+                ("/home/me/mine.conf", "background = #000001\n"),
+            ],
+        );
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (0, "/home/me/utrr.conf: valid\n", "")
+        );
+    }
+
+    #[test]
+    fn show_config_prints_the_theme_and_the_includes_already_resolved() {
+        let (code, out, err) = run_in(
+            &["+show-config"],
+            &[
+                (FOUND, "theme = dracula\ninclude = mine.conf\n"),
+                ("/home/me/mine.conf", "font-size = 21\n"),
+            ],
+        );
+        assert_eq!(code, 0);
+        assert!(err.is_empty(), "{err}");
+        assert!(out.contains("background = #282a36\n"), "{out}");
+        assert!(out.contains("font-size = 21\n"), "{out}");
+        assert!(!out.contains("theme") && !out.contains("include"), "{out}");
     }
 }

@@ -9,13 +9,15 @@ mod color;
 mod config;
 mod keys;
 mod load;
+mod loader;
+mod themes;
 
 pub use color::Color;
 pub use config::{Config, CursorShape};
 pub use keys::{default_template, effective};
 pub use load::{
-    Loaded, candidate_paths, candidate_paths_with, load, load_with, parse, read_config,
-    read_config_with,
+    Loaded, candidate_paths, candidate_paths_with, load, load_path_with, load_with, parse,
+    read_config, read_config_with,
 };
 
 /// Something wrong in the configuration that did not stop it from being used.

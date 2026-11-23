@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -22,7 +22,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 - Un comentario empieza con `#` al principio de la línea, o con un `#` precedido de un espacio y seguido de otro espacio o del final de la línea. Así `#1a1b26` es un color y `# nota` es un comentario.
 - Las claves repetibles (`keybind`, `font-family`, `palette`) se acumulan en orden.
 - `clave =` (vacío) restablece el valor por defecto.
-- `include = ruta.conf` carga otro archivo (útil para temas).
+- `include = ruta.conf` carga otro archivo en ese punto (ver [Temas e include](#temas-e-include)).
 - Los errores **no abortan** el arranque: la línea inválida se avisa con su número (ver [Errores](#errores)) y el resto del archivo se aplica.
 - Las claves de esta página que uTrr aún no aplica se ignoran sin aviso.
 - **Recarga en caliente** al guardar el archivo y, desde fuera, con `SIGUSR2`. La acción `reload_config` y su atajo llegan con el incremento 7.
@@ -46,7 +46,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
-| `theme` | nombre o ruta | — | Tema incluido o archivo |
+| `theme` | nombre o ruta | — | Tema incluido (`tokyo-night`, `dracula`, `gruvbox-dark`, `solarized-dark`) o archivo. Es la base del archivo: lo que escribes gana |
 | `background` | color `#rrggbb` | oscuro | Fondo |
 | `foreground` | color | claro | Texto |
 | `cursor-color` | color | = `foreground` | Cursor |
@@ -154,5 +154,42 @@ Cada mensaje dice qué clave falla y qué acepta, con el mismo texto de la plant
 /home/yo/.config/utrr/utrr.conf:7: `cursor-style` expects block, bar or underline, found `line`
 ```
 
-Una clave que se parece a una real propone la correcta (``unknown key `font-sze`; did you mean `font-size`?``) y una línea con `:` en lugar de `=` lo dice. Las claves de esta página que uTrr aún no aplica (como `theme`) no avisan, tampoco en `+validate-config`.
+Una clave que se parece a una real propone la correcta (``unknown key `font-sze`; did you mean `font-size`?``) y una línea con `:` en lugar de `=` lo dice. Las claves de esta página que uTrr aún no aplica (como `shell`) no avisan, tampoco en `+validate-config`.
+
+## Temas e include
+
+### `include`
+
+`include = ruta` lee otro archivo en el punto donde está la línea, como si sus líneas estuvieran ahí.
+
+```
+background = #000000
+include = colores.conf     # puede cambiar el fondo de arriba
+foreground = #ffffff       # y esto gana a lo que dijera colores.conf
+```
+
+- **La ruta** es relativa al **directorio del archivo que tiene el `include`**, no al directorio de trabajo: un `include = ../comun.conf` dentro de `temas/mio.conf` busca en el directorio de `temas/`. Una ruta absoluta se usa tal cual y `~/` es tu directorio personal.
+- **Lo último gana.** Las claves repetibles (`palette`, `font-family`) se acumulan a través de los archivos, y `clave =` sin valor restablece el valor por defecto también dentro de un archivo incluido.
+- **Ciclos y límites.** Un archivo que se incluye a sí mismo, directa o indirectamente, avisa con la cadena (`include cycle: a.conf -> b.conf -> a.conf`) y ese `include` se salta. Como respaldo, se leen como mucho 10 archivos anidados y 64 en total.
+- **Errores.** Un `include` de un archivo que no existe o no se puede leer avisa en su línea y el resto se aplica. Un error dentro del archivo incluido sale con **su** archivo y su línea (`/ruta/colores.conf:3: …`), también en el título de la ventana (`uTrr: configuration error, colores.conf:3: …`).
+- **Recarga en caliente.** Guardar cualquier archivo incluido recarga la configuración, igual que el principal. Añadir o quitar un `include` cambia lo que se vigila en la recarga siguiente. Como en el principal, un directorio que no existía al arrancar no se vigila hasta reiniciar (o `kill -USR2`).
+
+### `theme`
+
+`theme = nombre` elige un tema que viene con uTrr:
+
+| Tema | Fondo | Texto |
+|---|---|---|
+| `tokyo-night` | `#1a1b26` | `#c0caf5` | 
+| `dracula` | `#282a36` | `#f8f8f2` |
+| `gruvbox-dark` | `#282828` | `#ebdbb2` |
+| `solarized-dark` | `#002b36` | `#839496` |
+
+Cada tema fija `background`, `foreground`, `cursor-color` y las 16 primeras entradas de `palette`. `tokyo-night` es el aspecto de uTrr sin configuración.
+
+- **El tema es la base del archivo.** Se aplica antes que las demás líneas del archivo donde aparece, esté donde esté la línea `theme`. Lo que escribes tú (`background = …`) gana siempre, vaya antes o después de él. Si `theme` aparece varias veces, vale la última; `theme =` sin valor lo quita.
+- **Un nombre o una ruta.** Si el valor contiene `/`, empieza por `~` o termina en `.conf` es una ruta (relativa al archivo, como un `include`); si no, es el nombre de un tema de uTrr. Un nombre desconocido avisa con la lista de los que hay y propone el que se parece (`unknown theme `tokio-night`; did you mean `tokyo-night`?`).
+- **Un tema propio** es un archivo `.conf` normal con esas mismas claves: [ejemplos/tema.conf](ejemplos/tema.conf). Se usa con `theme = ~/temas/mio.conf`.
+- **Un tema no puede elegir otro tema**, pero sí usar `include`.
+- No hay una carpeta de temas del usuario: un tema propio se da por ruta.
 

@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -73,7 +74,7 @@ struct Gui {
     /// What the configuration gave, to see what a reload changes.
     settings: Settings,
     /// Keeps the watch on the configuration file alive; `None` when it could not start.
-    _config_watcher: Option<ConfigWatcher>,
+    config_watcher: Option<ConfigWatcher>,
     /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
     config_pending: Arc<AtomicBool>,
     config_debounce: Debounce,
@@ -99,6 +100,7 @@ impl Gui {
         proxy: EventLoopProxy<UserEvent>,
         settings: &Settings,
         title: String,
+        config_files: &[PathBuf],
     ) -> anyhow::Result<Self> {
         let attributes = Window::default_attributes()
             .with_title(&title)
@@ -158,7 +160,7 @@ impl Gui {
         let output_pending = Arc::new(AtomicBool::new(false));
         let pty = spawn_shell(&terminal, &output_pending, proxy.clone(), (rows, cols))?;
         let config_pending = Arc::new(AtomicBool::new(false));
-        let config_watcher = start_config_watch(&proxy, &config_pending);
+        let config_watcher = start_config_watch(&proxy, &config_pending, config_files);
 
         // Lets the system deliver composed text (dead keys, CJK) as `Ime::Commit`.
         window.set_ime_allowed(true);
@@ -171,7 +173,7 @@ impl Gui {
             output_pending,
             pty,
             settings: settings.clone(),
-            _config_watcher: config_watcher,
+            config_watcher,
             config_pending,
             config_debounce: Debounce::new(CONFIG_QUIET),
             grid: (rows, cols),
@@ -218,7 +220,8 @@ impl Gui {
             tracing::warn!("configuration: no file could be read, keeping the current one");
             return;
         };
-        self.show_config_errors(&loaded.warnings);
+        self.show_config_errors(&loaded.warnings, loaded.path.as_deref());
+        self.follow_config_files(&loaded.files);
         let changes = self.apply_settings(Settings::from_config(&config));
         if changes.is_empty() {
             tracing::info!("configuration reloaded: nothing changed");
@@ -231,10 +234,18 @@ impl Gui {
         }
     }
 
+    /// Watches the files the configuration just read, besides the places the main one
+    /// may be: an `include` that was added is now watched and one that was removed is not.
+    fn follow_config_files(&mut self, files: &[PathBuf]) {
+        if let Some(watcher) = self.config_watcher.as_mut() {
+            watcher.retarget(&watched_paths(files));
+        }
+    }
+
     /// Puts the mistakes of the configuration in the title of the window, or takes them
     /// out when there are none. The window is only touched when the title changes.
-    fn show_config_errors(&mut self, warnings: &[utrr_config::Warning]) {
-        let title = window_title(warnings);
+    fn show_config_errors(&mut self, warnings: &[utrr_config::Warning], main: Option<&Path>) {
+        let title = window_title(warnings, main);
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
@@ -682,6 +693,18 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
     })
 }
 
+/// What the watcher follows: the places the main file may be, so that creating it counts,
+/// and every file the configuration read.
+fn watched_paths(files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = utrr_config::candidate_paths();
+    for file in files {
+        if !paths.contains(file) {
+            paths.push(file.clone());
+        }
+    }
+    paths
+}
+
 fn color_bytes(color: utrr_render::Rgb) -> [u8; 3] {
     [color.r, color.g, color.b]
 }
@@ -691,6 +714,7 @@ fn color_bytes(color: utrr_render::Rgb) -> [u8; 3] {
 fn start_config_watch(
     proxy: &EventLoopProxy<UserEvent>,
     pending: &Arc<AtomicBool>,
+    files: &[PathBuf],
 ) -> Option<ConfigWatcher> {
     let signal_proxy = proxy.clone();
     if let Err(error) = watcher::on_reload_signal(move || {
@@ -699,7 +723,7 @@ fn start_config_watch(
         tracing::warn!(%error, "cannot listen for SIGUSR2; it will not reload the configuration");
     }
     let (proxy, pending) = (proxy.clone(), Arc::clone(pending));
-    match watcher::watch(&utrr_config::candidate_paths(), move || {
+    match watcher::watch(&watched_paths(files), move || {
         // One queued event is enough: the loop takes the next burst from the next one.
         if !pending.swap(true, Ordering::AcqRel) {
             let _ = proxy.send_event(UserEvent::ConfigChanged);
@@ -722,6 +746,8 @@ pub struct App {
     settings: Settings,
     /// The mistakes of the configuration at startup, until the window shows them.
     warnings: Vec<utrr_config::Warning>,
+    /// The files the configuration read at startup; the first is the main one.
+    config_files: Vec<PathBuf>,
     gui: Option<Gui>,
     error: Option<anyhow::Error>,
 }
@@ -731,11 +757,13 @@ impl App {
         proxy: EventLoopProxy<UserEvent>,
         settings: Settings,
         warnings: Vec<utrr_config::Warning>,
+        config_files: Vec<PathBuf>,
     ) -> Self {
         Self {
             proxy,
             settings,
             warnings,
+            config_files,
             gui: None,
             error: None,
         }
@@ -752,8 +780,15 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gui.is_some() {
             return;
         }
-        let title = window_title(&std::mem::take(&mut self.warnings));
-        match Gui::new(event_loop, self.proxy.clone(), &self.settings, title) {
+        let main = self.config_files.first().cloned();
+        let title = window_title(&std::mem::take(&mut self.warnings), main.as_deref());
+        match Gui::new(
+            event_loop,
+            self.proxy.clone(),
+            &self.settings,
+            title,
+            &self.config_files,
+        ) {
             Ok(gui) => self.gui = Some(gui),
             Err(error) => {
                 self.error = Some(error);

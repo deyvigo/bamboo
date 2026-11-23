@@ -22,6 +22,8 @@ pub(crate) struct Key {
     pub name: &'static str,
     pub description: &'static str,
     pub reload: Reload,
+    /// The loader handles the key (it needs the file system), not `apply`.
+    pub file_level: bool,
     /// What the key accepts, for the template.
     pub values: &'static str,
     /// The line of the template: the default, or a commented example when there is none.
@@ -38,8 +40,6 @@ pub(crate) struct Key {
 /// Keys of `configuracion.md` that uTrr does not apply yet. They are accepted and ignored
 /// without a warning, so a file copied from the documentation does not fill the log.
 pub(crate) const PENDING: &[&str] = &[
-    "theme",
-    "include",
     "font-weight",
     "font-weight-bold",
     "font-features",
@@ -88,15 +88,23 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// The key `name` was probably meant to be: the closest one, if it is at most two edits
-/// away and the name is not so short that anything would match. Keys that are documented
-/// but not applied yet are not proposed.
-pub(crate) fn suggest(name: &str) -> Option<&'static str> {
-    KEYS.iter()
-        .map(|key| (distance(name, key.name), key.name))
+/// The one of `candidates` that `name` was probably meant to be: the closest, if it is
+/// at most two edits away and the name is not so short that anything would match.
+pub(crate) fn suggest_among<'a>(
+    name: &str,
+    candidates: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    candidates
+        .map(|candidate| (distance(name, candidate), candidate))
         .filter(|(distance, _)| *distance <= 2 && *distance * 2 < name.len())
         .min_by_key(|(distance, _)| *distance)
-        .map(|(_, key)| key)
+        .map(|(_, candidate)| candidate)
+}
+
+/// The key `name` was probably meant to be. Keys that are documented but not applied yet
+/// are not proposed.
+pub(crate) fn suggest(name: &str) -> Option<&'static str> {
+    suggest_among(name, KEYS.iter().map(|key| key.name))
 }
 
 pub(crate) fn find(name: &str) -> Option<&'static Key> {
@@ -127,6 +135,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "font-family",
         description: "The font family. Repeat it for fallbacks. Read but not applied yet.",
         reload: Reload::Live,
+        file_level: false,
         values: "a family name",
         template: "# font-family = JetBrains Mono",
         apply: |config, value| {
@@ -140,6 +149,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "font-size",
         description: "The font size in points.",
         reload: Reload::Live,
+        file_level: false,
         values: "a number from 4 to 128",
         template: "font-size = 14",
         apply: |config, value| {
@@ -154,9 +164,32 @@ pub(crate) static KEYS: &[Key] = &[
         show: |config| vec![config.font_size.to_string()],
     },
     Key {
+        name: "theme",
+        description: "The colors of a theme: dracula, gruvbox-dark, solarized-dark or tokyo-night, or the path to a file. It is the base of the file: the lines of the file win over it.",
+        reload: Reload::Live,
+        file_level: true,
+        values: "a theme name or a path",
+        template: "# theme = tokyo-night",
+        apply: |_, _| Ok(()),
+        reset: |_| {},
+        show: |_| Vec::new(),
+    },
+    Key {
+        name: "include",
+        description: "Reads another file here, as if its lines were in this place. A relative path is from the directory of this file. Repeat it for more.",
+        reload: Reload::Live,
+        file_level: true,
+        values: "a path to a file",
+        template: "# include = colors.conf",
+        apply: |_, _| Ok(()),
+        reset: |_| {},
+        show: |_| Vec::new(),
+    },
+    Key {
         name: "background",
         description: "The background color.",
         reload: Reload::Live,
+        file_level: false,
         values: "#rrggbb",
         template: "background = #1a1b26",
         apply: |config, value| {
@@ -170,6 +203,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "foreground",
         description: "The text color.",
         reload: Reload::Live,
+        file_level: false,
         values: "#rrggbb",
         template: "foreground = #c0caf5",
         apply: |config, value| {
@@ -183,6 +217,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "cursor-color",
         description: "The cursor color. Without it, the cursor takes the text color.",
         reload: Reload::Live,
+        file_level: false,
         values: "#rrggbb",
         template: "# cursor-color = #c0caf5",
         apply: |config, value| {
@@ -199,6 +234,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "palette",
         description: "Replaces one color of the 256-color palette. Repeat it for more.",
         reload: Reload::Live,
+        file_level: false,
         values: "N=#rrggbb, with N from 0 to 255",
         template: "# palette = 1=#f7768e",
         apply: |config, value| {
@@ -220,6 +256,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "window-padding-x",
         description: "The horizontal window padding, in points.",
         reload: Reload::Live,
+        file_level: false,
         values: "a whole number from 0 to 256",
         template: "window-padding-x = 8",
         apply: |config, value| {
@@ -233,6 +270,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "window-padding-y",
         description: "The vertical window padding, in points.",
         reload: Reload::Live,
+        file_level: false,
         values: "a whole number from 0 to 256",
         template: "window-padding-y = 6",
         apply: |config, value| {
@@ -246,6 +284,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "cursor-style",
         description: "The shape of the cursor at startup. A program can change it.",
         reload: Reload::Live,
+        file_level: false,
         values: "block, bar or underline",
         template: "cursor-style = block",
         apply: |config, value| {
@@ -273,6 +312,7 @@ pub(crate) static KEYS: &[Key] = &[
         name: "cursor-blink",
         description: "Whether the cursor blinks at startup. A program can change it.",
         reload: Reload::Live,
+        file_level: false,
         values: "true or false",
         template: "cursor-blink = true",
         apply: |config, value| {
@@ -316,7 +356,7 @@ pub fn default_template() -> String {
 /// The configuration in effect, as `.conf` text that reads back as the same one.
 pub fn effective(config: &Config) -> String {
     let mut out = String::new();
-    for key in KEYS {
+    for key in KEYS.iter().filter(|key| !key.file_level) {
         let lines = (key.show)(config);
         if lines.is_empty() {
             out.push_str(&format!("# {} =\n", key.name));
