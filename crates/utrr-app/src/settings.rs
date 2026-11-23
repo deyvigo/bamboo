@@ -10,8 +10,9 @@ use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    /// The main font family; `None` is the system's monospace font.
-    pub font_family: Option<String>,
+    /// The font families in order of preference: the first is the main font and the rest
+    /// are looked up for the characters it lacks. Empty is the system's monospace font.
+    pub font_family: Vec<String>,
     /// The OpenType features text is shaped with.
     pub font_features: Vec<Feature>,
     /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
@@ -74,6 +75,38 @@ pub fn window_title(warnings: &[Warning], main: Option<&Path>) -> String {
     }
 }
 
+/// The missing families the window must tell about: the ones `families` names before the
+/// font that ended up as the main one, which the user wanted to see and does not. If none
+/// was found, all of them. A fallback family that is missing only goes to the log.
+pub fn missing_before_main(families: &[String], missing: &[String]) -> Vec<String> {
+    families
+        .iter()
+        .take_while(|family| missing.contains(family))
+        .cloned()
+        .collect()
+}
+
+/// [`window_title`] plus the font families `font-family` names that are not installed,
+/// each by its name: they are not configuration errors, so they are not counted with
+/// them and `utrr +validate-config` does not know them.
+pub fn window_title_with_fonts(
+    warnings: &[Warning],
+    missing: &[String],
+    main: Option<&Path>,
+) -> String {
+    let title = window_title(warnings, main);
+    let fonts = match missing {
+        [] => return title,
+        [family] => format!("font family not found: {family}"),
+        many => format!("fonts not found: {}", many.join(", ")),
+    };
+    if warnings.is_empty() {
+        format!("{title}: {fonts}")
+    } else {
+        format!("{title}; {fonts}")
+    }
+}
+
 /// What differs between two [`Settings`], so a reload touches only that.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -131,7 +164,7 @@ impl Settings {
             *target = rgb(*color);
         }
         Self {
-            font_family: config.font_family.first().cloned(),
+            font_family: config.font_family.clone(),
             font_features: config
                 .font_features
                 .iter()
@@ -275,13 +308,12 @@ mod tests {
     #[test]
     fn the_font_family_and_features_come_from_the_file() {
         let default = settings("");
-        assert_eq!(default.font_family, None);
+        assert!(default.font_family.is_empty());
         assert_eq!(tags(&default), ["calt", "liga"]);
         let custom = settings(
             "font-family = Fira Code\nfont-family = Symbols\nfont-features = -liga, -calt\n",
         );
-        // Only the first family is used until the fallback arrives (H5.3).
-        assert_eq!(custom.font_family.as_deref(), Some("Fira Code"));
+        assert_eq!(custom.font_family, ["Fira Code", "Symbols"]);
         assert_eq!(tags(&custom), ["-liga", "-calt"]);
     }
 
@@ -304,13 +336,64 @@ mod tests {
                 ..Changes::default()
             }
         );
-        // Another fallback family changes nothing yet.
+        // A fallback family changes the font, and so does their order.
         let first = settings("font-family = A\n");
+        let both = settings("font-family = A\nfont-family = B\n");
+        assert!(first.diff(&both).font_family);
         assert!(
-            first
-                .diff(&settings("font-family = A\nfont-family = B\n"))
-                .is_empty()
+            both.diff(&settings("font-family = B\nfont-family = A\n"))
+                .font_family
         );
+        assert!(both.diff(&both.clone()).is_empty());
+    }
+
+    fn names(families: &[&str]) -> Vec<String> {
+        families.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    #[test]
+    fn the_title_names_every_missing_family() {
+        assert_eq!(window_title_with_fonts(&[], &[], None), "uTrr");
+        assert_eq!(
+            window_title_with_fonts(&[], &names(&["asdasd"]), None),
+            "uTrr: font family not found: asdasd"
+        );
+        assert_eq!(
+            window_title_with_fonts(&[], &names(&["asdasd", "Symbols Nerd Font"]), None),
+            "uTrr: fonts not found: asdasd, Symbols Nerd Font"
+        );
+    }
+
+    #[test]
+    fn only_the_families_before_the_main_font_are_told_about() {
+        let all = names(&["Fantasque", "Symbols"]);
+        assert!(missing_before_main(&all, &names(&["Symbols"])).is_empty());
+        assert_eq!(
+            missing_before_main(&all, &names(&["Fantasque"])),
+            ["Fantasque"]
+        );
+        assert_eq!(
+            missing_before_main(&all, &names(&["Fantasque", "Symbols"])),
+            ["Fantasque", "Symbols"]
+        );
+        assert!(missing_before_main(&all, &[]).is_empty());
+        assert!(missing_before_main(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn missing_families_are_not_counted_as_configuration_errors() {
+        let title = window_title_with_fonts(&[], &names(&["A", "B", "C"]), None);
+        assert!(!title.contains("configuration error"), "{title}");
+        assert!(!title.contains("validate-config"), "{title}");
+    }
+
+    #[test]
+    fn the_title_keeps_the_configuration_errors_and_adds_the_families() {
+        let broken = warnings("font-sze = 12\n");
+        let only_config = window_title_with_fonts(&broken, &[], None);
+        assert_eq!(only_config, window_title(&broken, None));
+        let both = window_title_with_fonts(&broken, &names(&["Nope"]), None);
+        assert_eq!(both, format!("{only_config}; font family not found: Nope"));
     }
 
     #[test]

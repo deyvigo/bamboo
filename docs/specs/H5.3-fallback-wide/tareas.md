@@ -13,12 +13,13 @@
 - [ ] Comprobación manual de la fase A con `scripts/wide.sh` y CI en verde
 
 **B. Fallback y aviso**
-- [ ] Sonda de CoreText para el respaldo del sistema (decisión 2)
-- [ ] `utrr-font`: varias familias, apertura perezosa y orden de búsqueda, con tests (R9, R10, R15)
-- [ ] `utrr-font`: run partido por fuente y `Part` con índice de fuente, con tests (R11, R12)
-- [ ] `utrr-app`: avisos de familia ausente en el log y el título, con tests (R13)
-- [ ] `utrr +list-fonts`, con tests (R14)
-- [ ] Documentación y comprobación manual de la fase B
+- [x] Sonda de CoreText para el respaldo del sistema (decisión 2): sirve para elegir y para dibujar, no para abrir el archivo
+- [x] `utrr-font`: varias familias, apertura perezosa y orden de búsqueda, con tests (R9, R10, R15)
+- [x] `utrr-font`: run partido por fuente y `Part` con índice de fuente, con tests (R11, R12)
+- [x] `utrr-app`: avisos de familia ausente en el log y el título, con tests (R13)
+- [x] `utrr +list-fonts`, con tests (R14)
+- [x] Documentación de la fase B
+- [ ] Comprobación manual de la fase B con `scripts/wide.sh` y una familia inexistente, y CI en verde
 
 **C. Emoji en color**
 - [ ] `utrr-font`: rasterizar a RGBA y escalar al par, con tests (R16, R17, R20)

@@ -1,5 +1,5 @@
-//! The commands of the command line (`utrr +show-config`, `utrr +validate-config`), which
-//! print and exit without opening a window.
+//! The commands of the command line (`utrr +show-config`, `utrr +validate-config`,
+//! `utrr +list-fonts`), which print and exit without opening a window.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -15,6 +15,8 @@ pub struct Sources<'a> {
     pub load: &'a dyn Fn() -> Loaded,
     /// Reads a file given by path.
     pub read: &'a dyn Fn(&Path) -> io::Result<String>,
+    /// The font families installed, for `+list-fonts`.
+    pub families: &'a dyn Fn() -> Vec<String>,
 }
 
 /// Runs the command in `args` (the first one starts with `+`) and returns the exit code.
@@ -24,15 +26,35 @@ pub fn run(args: &[String], sources: &Sources, out: &mut dyn Write, err: &mut dy
     match command.as_str() {
         "+show-config" => show_config(options, sources.load, out, err),
         "+validate-config" => validate_config(options, sources, out, err),
+        "+list-fonts" => list_fonts(options, sources.families, out, err),
         other => {
             let _ = writeln!(err, "utrr: unknown action `{other}`");
             let _ = writeln!(
                 err,
-                "available actions: +show-config [--default], +validate-config [FILE]"
+                "available actions: +show-config [--default], +validate-config [FILE], +list-fonts"
             );
             2
         }
     }
+}
+
+/// `utrr +list-fonts`: prints the font families that can go in `font-family`, one per
+/// line, sorted and without repeats.
+fn list_fonts(
+    options: &[String],
+    families: &dyn Fn() -> Vec<String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    if let Some(option) = options.first() {
+        let _ = writeln!(err, "utrr: `+list-fonts` takes no argument, got `{option}`");
+        let _ = writeln!(err, "usage: utrr +list-fonts");
+        return 2;
+    }
+    for family in families() {
+        let _ = writeln!(out, "{family}");
+    }
+    0
 }
 
 /// `utrr +validate-config [FILE]`: reads the file in effect, or `FILE`, and reports
@@ -161,6 +183,7 @@ mod tests {
             env: &test_env,
             load: &load,
             read: &read,
+            families: &|| Vec::new(),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = run(&args, &sources, &mut out, &mut err);
@@ -216,6 +239,57 @@ mod tests {
         assert_eq!(code, 2);
         assert!(out.is_empty());
         assert!(err.contains("unknown action `+nothing`"), "{err}");
+    }
+
+    fn list_fonts(args: &[&str], families: &[&str]) -> (i32, String, String) {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+        let families: Vec<String> = families.iter().map(|name| (*name).to_string()).collect();
+        let read =
+            |_: &Path| -> io::Result<String> { Err(io::Error::from(io::ErrorKind::NotFound)) };
+        let load = || utrr_config::read_config_with(&|_| None, &read);
+        let all = || families.clone();
+        let sources = Sources {
+            env: &test_env,
+            load: &load,
+            read: &read,
+            families: &all,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(&args, &sources, &mut out, &mut err);
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    #[test]
+    fn list_fonts_prints_one_family_per_line() {
+        let (code, out, err) = list_fonts(&["+list-fonts"], &["Fira Code", "Menlo"]);
+        assert_eq!(code, 0);
+        assert_eq!(out, "Fira Code\nMenlo\n");
+        assert!(err.is_empty());
+    }
+
+    #[test]
+    fn list_fonts_with_no_fonts_prints_nothing() {
+        let (code, out, _) = list_fonts(&["+list-fonts"], &[]);
+        assert_eq!(code, 0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn list_fonts_takes_no_arguments() {
+        let (code, out, err) = list_fonts(&["+list-fonts", "--all"], &["Menlo"]);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("takes no argument"), "{err}");
+    }
+
+    #[test]
+    fn the_unknown_action_message_lists_list_fonts() {
+        let (_, _, err) = run_with(&["+nothing"], "");
+        assert!(err.contains("+list-fonts"), "{err}");
     }
 
     #[test]
@@ -300,6 +374,7 @@ mod tests {
             env: &test_env,
             load: &load,
             read: &read,
+            families: &|| Vec::new(),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(run(&args, &sources, &mut out, &mut err), 0);
@@ -354,6 +429,7 @@ mod tests {
             env: &test_env,
             load: &load,
             read: &read,
+            families: &|| Vec::new(),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(run(&args, &sources, &mut out, &mut err), 1);

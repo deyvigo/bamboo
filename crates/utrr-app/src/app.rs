@@ -25,7 +25,7 @@ use winit::{
 use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::pointer::{self, Pointer};
-use crate::settings::{Changes, Settings, window_title};
+use crate::settings::{Changes, Settings, missing_before_main, window_title_with_fonts};
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -67,6 +67,11 @@ struct Gui {
     window: Arc<Window>,
     /// The title the window has now: it says whether the configuration has mistakes.
     title: String,
+    /// What the title is made of: the mistakes of the configuration, the families
+    /// `font-family` names that are not installed and the main file for the first.
+    config_warnings: Vec<utrr_config::Warning>,
+    missing_fonts: Vec<String>,
+    main_config: Option<PathBuf>,
     renderer: Renderer,
     terminal: SharedTerminal,
     /// Set while an `Output` event is queued, so output bursts wake the loop once.
@@ -100,9 +105,11 @@ impl Gui {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<UserEvent>,
         settings: &Settings,
-        title: String,
+        config_warnings: Vec<utrr_config::Warning>,
         config_files: &[PathBuf],
     ) -> anyhow::Result<Self> {
+        let main_config = config_files.first().cloned();
+        let title = window_title_with_fonts(&config_warnings, &[], main_config.as_deref());
         let attributes = Window::default_attributes()
             .with_title(&title)
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
@@ -113,7 +120,7 @@ impl Gui {
         let scale_factor = window.scale_factor();
 
         // Size the window to fit the grid exactly, now that the cell size is known.
-        let font = load_font(settings, scale_factor)?;
+        let (font, missing_fonts) = load_font(settings, scale_factor)?;
         let size = initial_window_size(&font, scale_factor, settings.padding_pt);
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
@@ -177,6 +184,9 @@ impl Gui {
         let gui = Self {
             window,
             title,
+            config_warnings,
+            missing_fonts,
+            main_config,
             renderer,
             terminal,
             output_pending,
@@ -254,7 +264,19 @@ impl Gui {
     /// Puts the mistakes of the configuration in the title of the window, or takes them
     /// out when there are none. The window is only touched when the title changes.
     fn show_config_errors(&mut self, warnings: &[utrr_config::Warning], main: Option<&Path>) {
-        let title = window_title(warnings, main);
+        self.config_warnings = warnings.to_vec();
+        self.main_config = main.map(Path::to_path_buf);
+        self.refresh_title();
+    }
+
+    /// Sets the title the mistakes of the configuration and the missing font families
+    /// make. The window is only touched when the title changes.
+    fn refresh_title(&mut self) {
+        let title = window_title_with_fonts(
+            &self.config_warnings,
+            &self.missing_fonts,
+            self.main_config.as_deref(),
+        );
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
@@ -274,7 +296,11 @@ impl Gui {
             // A new family may have another cell size: the font is loaded at the new size
             // and brings the features along.
             match load_font(&new, self.window.scale_factor()) {
-                Ok(font) => self.renderer.set_font(font),
+                Ok((font, missing)) => {
+                    self.renderer.set_font(font);
+                    self.missing_fonts = missing;
+                    self.refresh_title();
+                }
                 Err(error) => tracing::warn!(%error, "keeping the font in use"),
             }
             let cell = self.renderer.cell_metrics();
@@ -583,27 +609,25 @@ impl Gui {
 /// (`macos-option-as-alt`).
 const OPTION_AS_META: OptionAsMeta = OptionAsMeta::None;
 
-/// How long a change of the blink phase takes to show with `style`.
-/// Loads the font the settings ask for, with its features.
+/// Loads the fonts the settings ask for, with their features.
 ///
-/// A family that is not installed is logged by name and the system's monospace font is
-/// used instead.
-fn load_font(settings: &Settings, scale_factor: f64) -> Result<Font, utrr_font::FontError> {
-    let named = settings.font_family.as_deref().and_then(|family| {
-        let font = Font::load_family(family, settings.font_size_pt, scale_factor);
-        if font.is_none() {
-            tracing::warn!(family, "font family not found, using the default font");
-        }
-        font
-    });
-    let mut font = match named {
-        Some(font) => font,
-        None => Font::load(settings.font_size_pt, scale_factor)?,
-    };
+/// A family that is not installed is logged by name and left out; if none is installed the
+/// system's monospace font is the main one. Returns the ones the title of the window tells
+/// about: those named before the main font (see [`missing_before_main`]).
+fn load_font(
+    settings: &Settings,
+    scale_factor: f64,
+) -> Result<(Font, Vec<String>), utrr_font::FontError> {
+    let (mut font, missing) =
+        Font::load_families(&settings.font_family, settings.font_size_pt, scale_factor)?;
+    for family in &missing {
+        tracing::warn!(family, "font family not found");
+    }
     font.set_features(&settings.font_features);
-    Ok(font)
+    Ok((font, missing_before_main(&settings.font_family, &missing)))
 }
 
+/// How long a change of the blink phase takes to show with `style`.
 fn blink_transition(style: BlinkStyle) -> Duration {
     match style {
         BlinkStyle::Blink => Duration::ZERO,
@@ -842,13 +866,11 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gui.is_some() {
             return;
         }
-        let main = self.config_files.first().cloned();
-        let title = window_title(&std::mem::take(&mut self.warnings), main.as_deref());
         match Gui::new(
             event_loop,
             self.proxy.clone(),
             &self.settings,
-            title,
+            std::mem::take(&mut self.warnings),
             &self.config_files,
         ) {
             Ok(gui) => self.gui = Some(gui),

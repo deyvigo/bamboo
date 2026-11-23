@@ -16,6 +16,7 @@ fn main() -> anyhow::Result<()> {
             env: &|name| std::env::var(name).ok(),
             load: &utrr_config::read_config,
             read: &|path| std::fs::read_to_string(path),
+            families: &utrr_font::list_families,
         };
         let code = commands::run(
             &args,

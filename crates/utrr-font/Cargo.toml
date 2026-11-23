@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFURL", "CFCGTypes", "CFArray", "CFDictionary"] }
+objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontDescriptor", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage"] }
 harfrust.workspace = true
 memmap2.workspace = true
 swash.workspace = true
