@@ -36,8 +36,8 @@ GlyphAtlas (máscara)        ColorAtlas (RGBA8, creado con el primer color, 1×1
 instancia.glyph: bit 31 = «está en el atlas de color»
 grid.wgsl: segundo binding (textura de color); si el bit está puesto, muestrea RGBA y mezcla sobre el fondo
 ```
-- `swash` ya devuelve RGBA para `Source::ColorBitmap` y `ColorOutline` (probado con Apple Color Emoji: 28×28 a 28 px, `content Color`). `rasterize_cell` pide `Source::ColorOutline(0)`, `ColorBitmap` y `Outline`, en ese orden, y devuelve máscara o color según el contenido.
-- El bitmap se escala (muestreo bilineal en CPU, una vez por glifo) al par y se corta en dos celdas. Si el glifo no es ancho, a una.
+- Como la fase B dibuja con CoreText las fuentes que da el sistema, el emoji sale de ahí: `SystemFont::draw_color` pinta el glifo con `CTFontDrawGlyphs` en un contexto de bitmap RGBA premultiplicado, escalado con la matriz del contexto para caber en `span` celdas (sin deformarlo ni pasar de 1) y centrado en ellas. `Font::is_color(cell)` y `Font::rasterize_color_cell` son la API; `swash` no interviene. `Part` gana `span` (cuántas celdas ocupa la imagen: 2 en un carácter ancho, 1 si no, 0 si no es de color).
+- La marca de «es de color» es el rasgo `kCTFontTraitColorGlyphs` de la fuente, no del glifo.
 - `ColorAtlas` reutiliza `AtlasLayout` y `SlotMap` con celdas de 4 bytes. Se crea con la primera subida; antes, el binding apunta a una textura 1×1.
 - El bind group se recrea al crear el atlas de color (una vez) y al reconstruir los atlas.
 

@@ -2,7 +2,7 @@ use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Feature, Font, ShapeHints};
 use utrr_term::{Attrs, Cell, CursorShape, Style, Terminal, Underline};
 
 use crate::Rgb;
-use crate::atlas::{BLANK_SLOT, GlyphAtlas};
+use crate::atlas::{BLANK_SLOT, COLOR_BIT, ColorAtlas, GlyphAtlas};
 use crate::layout::scaled_padding;
 use crate::palette::{self, Palette};
 
@@ -252,6 +252,12 @@ pub(crate) struct GridRenderer {
     settings: GridSettings,
     font: Font,
     atlas: GlyphAtlas,
+    /// The glyphs in color (emoji), which only exists once there is one.
+    color_atlas: ColorAtlas,
+    /// Where a color glyph is rasterized before it is uploaded.
+    color_scratch: Vec<u8>,
+    /// To create the color atlas when the first emoji appears.
+    device: wgpu::Device,
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
@@ -335,6 +341,7 @@ impl GridRenderer {
         surface_size: (u32, u32),
     ) -> Self {
         let atlas = GlyphAtlas::new(device, font.cell_metrics());
+        let color_atlas = ColorAtlas::new(device, font.cell_metrics());
         let padding = scaled_padding(settings.padding_pt, settings.scale_factor);
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -380,10 +387,25 @@ impl GridRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
-        let bind_group =
-            Self::create_bind_group(device, &bind_group_layout, &uniform_buffer, &atlas);
+        let bind_group = Self::create_bind_group(
+            device,
+            &bind_group_layout,
+            &uniform_buffer,
+            &atlas,
+            &color_atlas,
+        );
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("grid shader"),
@@ -444,6 +466,9 @@ impl GridRenderer {
             settings,
             font,
             atlas,
+            color_atlas,
+            color_scratch: Vec::new(),
+            device: device.clone(),
             pipeline,
             bind_group_layout,
             bind_group,
@@ -477,6 +502,7 @@ impl GridRenderer {
         layout: &wgpu::BindGroupLayout,
         uniform_buffer: &wgpu::Buffer,
         atlas: &GlyphAtlas,
+        color_atlas: &ColorAtlas,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("grid bind group"),
@@ -489,6 +515,10 @@ impl GridRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(atlas.view()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(color_atlas.view()),
                 },
             ],
         })
@@ -610,6 +640,7 @@ impl GridRenderer {
     pub fn set_font_features(&mut self, features: &[Feature]) {
         self.font.set_features(features);
         self.atlas.reset();
+        self.color_atlas.reset();
         self.force_all = true;
     }
 
@@ -653,6 +684,8 @@ impl GridRenderer {
             .set_size(self.settings.font_size_pt, self.settings.scale_factor);
         self.padding = scaled_padding(self.settings.padding_pt, self.settings.scale_factor);
         self.atlas = GlyphAtlas::new(device, self.font.cell_metrics());
+        // The color atlas goes back to the 1×1 texture until an emoji needs it again.
+        self.color_atlas = ColorAtlas::new(device, self.font.cell_metrics());
         #[cfg(test)]
         {
             self.atlas_rebuilds += 1;
@@ -662,6 +695,7 @@ impl GridRenderer {
             &self.bind_group_layout,
             &self.uniform_buffer,
             &self.atlas,
+            &self.color_atlas,
         );
         self.force_all = true;
         self.write_uniforms(queue);
@@ -761,6 +795,7 @@ impl GridRenderer {
                 // The atlas is full: start over with an empty one and every row.
                 tracing::debug!("glyph atlas full, resetting it");
                 self.atlas.reset();
+                self.color_atlas.reset();
                 self.dirty_rows.clear();
                 self.dirty_rows.extend(0..self.settings.rows);
                 degrade = true;
@@ -905,6 +940,25 @@ impl GridRenderer {
         // shape over a translucent background.
         let glyph = if look.hidden {
             BLANK_SLOT
+        } else if self.font.is_color(&glyphs) {
+            if self.color_atlas.ensure(&self.device) {
+                // The shader reads the atlas that now exists instead of the 1×1 texture.
+                self.bind_group = Self::create_bind_group(
+                    &self.device,
+                    &self.bind_group_layout,
+                    &self.uniform_buffer,
+                    &self.atlas,
+                    &self.color_atlas,
+                );
+            }
+            match self
+                .color_atlas
+                .slot_for(queue, &mut self.font, &glyphs, &mut self.color_scratch)
+            {
+                Some(slot) => slot | COLOR_BIT,
+                None if degrade => BLANK_SLOT,
+                None => return Err(AtlasFull),
+            }
         } else {
             match self
                 .atlas
@@ -1868,6 +1922,142 @@ mod gpu_tests {
         let again = harness.frame_after("\x1b[1;1H漢");
         assert_eq!(first.cell(0, 0), again.cell(0, 0));
         assert_eq!(first.cell(0, 1), again.cell(0, 1));
+    }
+
+    // Emoji in color (H5.3, phase C).
+
+    /// How many different tones, coarsely, the pixels that are not the background have.
+    fn tones(pixels: &[Pixel]) -> usize {
+        pixels
+            .iter()
+            .filter(|px| **px != pixel(BACKGROUND))
+            .map(|px| [px[0] / 32, px[1] / 32, px[2] / 32])
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+
+    fn pair(frame: &Frame, row: usize, col: usize) -> Vec<Pixel> {
+        let mut pixels = frame.cell(row, col);
+        pixels.extend(frame.cell(row, col + 1));
+        pixels
+    }
+
+    #[test]
+    fn an_emoji_is_drawn_in_color_across_its_two_cells() {
+        let mut harness = harness!(4, 20);
+        let frame = harness.frame_after("\x1b[?25l\u{1F600}");
+        for col in [0, 1] {
+            let pixels = frame.cell(0, col);
+            assert!(
+                pixels.iter().any(|px| *px != pixel(BACKGROUND)),
+                "column {col}"
+            );
+        }
+        assert!(all_equal(&frame.cell(0, 2), BACKGROUND));
+        let both = pair(&frame, 0, 0);
+        assert!(tones(&both) > 3, "{} tones", tones(&both));
+        assert_eq!(count(&both, FOREGROUND), 0, "not the color of the text");
+    }
+
+    #[test]
+    fn the_color_of_the_text_does_not_change_an_emoji() {
+        let mut plain = harness!(4, 20);
+        let mut red = harness!(4, 20);
+        let plain = plain.frame_after("\x1b[?25l\u{1F600}");
+        let red = red.frame_after("\x1b[?25l\x1b[31m\u{1F600}");
+        assert!(pair(&plain, 0, 0) == pair(&red, 0, 0));
+    }
+
+    #[test]
+    fn an_emoji_goes_over_the_background_of_its_cells() {
+        let mut with = harness!(4, 20);
+        let mut without = harness!(4, 20);
+        let with = with.frame_after("\x1b[?25l\x1b[44m\u{1F600}");
+        let without = without.frame_after("\x1b[?25l\x1b[44m  ");
+        // The corners of the pair are not covered by the picture.
+        assert!(with.cell(0, 0)[0] == without.cell(0, 0)[0]);
+        assert_ne!(with.cell(0, 0)[0], pixel(BACKGROUND));
+        assert!(pair(&with, 0, 0) != pair(&without, 0, 0));
+    }
+
+    #[test]
+    fn hidden_text_draws_no_emoji() {
+        let mut harness = harness!(4, 20);
+        let frame = harness.frame_after("\x1b[?25l\x1b[8m\u{1F600}");
+        assert!(all_equal(&frame.cell(0, 0), BACKGROUND));
+        assert!(all_equal(&frame.cell(0, 1), BACKGROUND));
+    }
+
+    #[test]
+    fn the_color_atlas_exists_only_once_an_emoji_needs_it() {
+        let mut harness = harness!(4, 20);
+        let _ = harness.frame_after("\x1b[?25lhello \u{6f22}\u{5b57}");
+        assert!(!harness.grid.color_atlas.is_created(), "no emoji, no atlas");
+        assert_eq!(harness.grid.color_atlas.uploads(), 0);
+        let _ = harness.frame_after("\x1b[2;1H\u{1F600}");
+        assert!(harness.grid.color_atlas.is_created());
+        assert_eq!(harness.grid.color_atlas.uploads(), 2, "one slot per half");
+        // The same emoji again reuses the slots.
+        let _ = harness.frame_after("\x1b[3;1H\u{1F600}\u{1F600}");
+        assert_eq!(harness.grid.color_atlas.uploads(), 2);
+        assert_eq!(harness.grid.color_atlas.slot_count(), 2);
+    }
+
+    #[test]
+    fn an_emoji_next_to_text_leaves_the_text_alone() {
+        let mut harness = harness!(4, 20);
+        let mut alone = harness!(4, 20);
+        let frame = harness.frame_after("\x1b[?25lab\u{1F600}cd");
+        let alone = alone.frame_after("\x1b[?25lab    cd");
+        for (col, reference) in [(0, 0), (1, 1), (4, 6), (5, 7)] {
+            assert!(
+                frame.cell(0, col) == alone.cell(0, reference),
+                "column {col}"
+            );
+        }
+    }
+
+    #[test]
+    fn changing_the_features_draws_the_emoji_again_the_same() {
+        let mut harness = harness!(4, 20);
+        let before = harness.frame_after("\x1b[?25l\u{1F600}");
+        harness.grid.set_font_features(&[]);
+        assert_eq!(harness.grid.color_atlas.slot_count(), 0, "forgotten");
+        let after = harness.frame();
+        assert!(pair(&before, 0, 0) == pair(&after, 0, 0));
+        assert_eq!(harness.grid.color_atlas.slot_count(), 2);
+    }
+
+    #[test]
+    fn a_new_font_goes_back_to_the_small_texture_until_an_emoji_comes() {
+        let mut harness = harness!(4, 20);
+        let _ = harness.frame_after("\x1b[?25l\u{1F600}");
+        assert!(harness.grid.color_atlas.is_created());
+        let font = Font::load(14.0, SCALE).unwrap();
+        harness.grid.set_font(&harness.device, &harness.queue, font);
+        assert!(!harness.grid.color_atlas.is_created());
+        let frame = harness.frame();
+        assert!(
+            harness.grid.color_atlas.is_created(),
+            "the emoji is still there"
+        );
+        assert!(tones(&pair(&frame, 0, 0)) > 3);
+    }
+
+    #[test]
+    fn a_full_color_atlas_starts_over_without_losing_the_screen() {
+        let mut harness = harness!(4, 40);
+        let capacity = harness.grid.atlas.layout().capacity() as usize;
+        let mut last = None;
+        // More different emoji than the atlas has slots, over several screens.
+        let emoji: Vec<char> = ('\u{1F900}'..='\u{1F9FF}').collect();
+        for screen in emoji.chunks(80) {
+            let text: String = screen.iter().collect();
+            last = Some(harness.frame_after(&format!("\x1b[?25l\x1b[H{text}")));
+        }
+        assert!(emoji.len() * 2 > capacity, "the test must fill the atlas");
+        let last = last.unwrap();
+        assert!(tones(&pair(&last, 0, 0)) > 1 || tones(&pair(&last, 0, 2)) > 1);
     }
 
     #[test]

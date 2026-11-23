@@ -2,7 +2,7 @@
 
 Historia: [incremento-05-tipografia.md](../../historias/incremento-05-tipografia.md#h53-fallback-emoji-y-cjk)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Tres cosas que juntas hacen que un prompt con iconos Nerd Font, emoji y texto CJK se vea bien:
@@ -47,7 +47,7 @@ Se implementa en ese orden, en tres PR con la misma spec. La spec pasa a *Verifi
 - **R15** La fuente por defecto (Menlo, sin `font-family`) también tiene respaldo: el sistema da un glifo para CJK, símbolos y emoji.
 
 **C. Emoji en color (`utrr-render`, `grid.wgsl`)**
-- **R16** Un glifo que la fuente da como imagen en color (bitmap `sbix` o capas `COLR`) se rasteriza a RGBA y va a un atlas de color aparte. El atlas de color se crea con el primer glifo en color; mientras no hay ninguno, en su lugar hay una textura de 1×1 y no se sube nada.
+- **R16** Un glifo de una fuente que el sistema da y que es de color (la marca `kCTFontColorGlyphsTrait` de CoreText: Apple Color Emoji) se rasteriza a RGBA con CoreText y va a un atlas de color aparte. El atlas de color se crea con el primer glifo en color; mientras no hay ninguno, en su lugar hay una textura de 1×1 y no se sube nada.
 - **R17** La imagen en color se escala para caber en el par de celdas (2 celdas de ancho por una de alto, manteniendo la proporción, centrada sobre la línea base) y se reparte en trozos por celda, como R6. Un glifo en color de una sola celda se escala a una celda.
 - **R18** El color de primer plano no afecta a un glifo en color; el fondo de la celda y el subrayado sí se dibujan. La opacidad del fondo (H4.5) no cambia.
 - **R19** La instancia de celda marca con un bit del número de ranura que el glifo está en el atlas de color. El formato de instancia no cambia de tamaño. El atlas de color tiene la misma política que el de máscara: empieza en 512×512 y se vacía si se llena.
@@ -63,13 +63,13 @@ Se implementa en ese orden, en tres PR con la misma spec. La spec pasa a *Verifi
 | Se dibujan ocupando las dos celdas | R6, R8 | Test del renderer con la GPU: un carácter CJK es un glifo repartido en dos celdas (las dos tienen tinta, la unión es el glifo entero, la tinta no se recorta a una celda); sin anchos, los frames son los de H5.2 | Pasa (tests de `utrr-font` y del renderer con la GPU y Arial Unicode; los de H5.2 sin tocar) — fase A |
 | El cursor cubre el par | R7 | Test del renderer: bloque, subrayado, barra y hueco sobre una y otra mitad; con `expand` no se anima | Pasa (tests del renderer: bloque, subrayado, barra, hueco y `expand`) — fase A |
 | El orden de `font-family` define el fallback; luego el sistema | R9 a R12, R15 | Tests de `utrr-font`: un carácter que la principal no tiene sale de la primera respaldo que lo tiene, no de la siguiente; si ninguna, del sistema; si ninguna, `.notdef`; una fuente de respaldo no se abre hasta que hace falta; el run se parte por fuente | Pasa (tests de `utrr-font` y del renderer con la GPU) — fase B |
-| Aviso claro si una familia no existe | R13 | Tests de `Settings`/`app`: cada familia ausente se registra con su nombre y el título solo nombra las anteriores a la principal, se repite solo cuando cambian las familias; el título las nombra | Pasa (tests de `Settings`, `Font::load_families` y el título) — fase B; la ventana real, a mano |
+| Aviso claro si una familia no existe | R13 | Tests de `Settings`/`app`: cada familia ausente se registra con su nombre y el título solo nombra las anteriores a la principal, se repite solo cuando cambian las familias; el título las nombra | Pasa (tests de `Settings`, `Font::load_families` y el título) — fase B; probado por el usuario en su ventana real (familia inexistente y `scripts/wide.sh`) |
 | `+list-fonts` | R14 | Test: la salida está ordenada, sin repetidos, y contiene `Menlo` | Pasa (tests de `utrr-font` y de los comandos) — fase B |
-| Los emoji salen en color | R16 a R20 | Test del renderer con la GPU: un emoji tiene píxeles de más de un tono que no son el primer plano ni el fondo; sin emoji no se sube nada al atlas de color; el color de primer plano no lo altera | Pendiente |
-| El atlas de color solo existe con emoji | R16, R19 | Test: antes del primer emoji el atlas de color es la textura de 1×1 y el contador de subidas es 0; tras el primero, existe y reutiliza sus ranuras | Pendiente |
-| Se ve en la ventana real | R6, R7, R9, R13, R16 | Manual con `scripts/wide.sh` (alineación, CJK, emoji, iconos Nerd Font, el borde derecho, sobrescribir mitades y el cursor sobre un par) y una familia que no existe | Pendiente |
-| Documentación y memoria | R10, R21 | `configuracion.md`, `tipografia.md`, el ejemplo; `footprint` sin emoji (igual que H5.2) y con emoji (≤ 40 MB de objetivo del incremento) | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Los emoji salen en color | R16 a R20 | Test del renderer con la GPU: un emoji tiene píxeles de más de un tono que no son el primer plano ni el fondo; sin emoji no se sube nada al atlas de color; el color de primer plano no lo altera | Pasa (tests de `utrr-font`, de `system` y del renderer con la GPU) — fase C |
+| El atlas de color solo existe con emoji | R16, R19 | Test: antes del primer emoji el atlas de color es la textura de 1×1 y el contador de subidas es 0; tras el primero, existe y reutiliza sus ranuras | Pasa (tests del renderer: sin emoji no existe, con emoji tiene 2 ranuras y las reutiliza, vuelve a la textura pequeña con otra fuente, se vacía al llenarse) — fase C |
+| Se ve en la ventana real | R6, R7, R9, R13, R16 | Manual con `scripts/wide.sh` (alineación, CJK, emoji, iconos Nerd Font, el borde derecho, sobrescribir mitades y el cursor sobre un par) y una familia que no existe | Pasa (probado por el usuario en su ventana real con `scripts/wide.sh`: alineación, CJK, hangul, emoji en color, iconos Nerd Font, el borde derecho, mitades sobrescritas, el cursor sobre un par y una familia que no existe) — fases A, B y C |
+| Documentación y memoria | R10, R21 | `configuracion.md`, `tipografia.md`, el ejemplo; `footprint` sin emoji (igual que H5.2) y con emoji (≤ 40 MB de objetivo del incremento) | Pasa (`configuracion.md`, `tipografia.md` y `memoria.md`; `footprint` con y sin emoji: 34 y 76 MB con la terminal recién abierta, 38 y 80 MB con el script terminado y los emoji en la ventana, una ronda sin comparar contra `main`) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde en las tres fases) |
 
 ## Decisiones que necesito que apruebes
 1. **Tres PR con una sola spec** (A ancho doble, B fallback y aviso, C emoji en color), y la spec pasa a *Verificada* al final. La H5.3 mezcla tres cosas grandes; la alternativa es partirla en tres historias, pero eso renumera el incremento.

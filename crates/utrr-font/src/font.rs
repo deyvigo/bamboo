@@ -92,12 +92,14 @@ pub struct ShapeHints<'a> {
 /// the right of this one (so `dx` is negative for a glyph that starts in an earlier cell).
 ///
 /// `font` says which font the glyph is of: 0 is the main one, then the other
-/// `font-family` ones in order and then the ones the system gave.
+/// `font-family` ones in order and then the ones the system gave. `span` is how many cells
+/// a glyph in color is scaled to fit, 1 or 2; it is 0 for the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Part {
     pub glyph: u16,
     pub dx: i8,
     pub font: u8,
+    pub span: u8,
 }
 
 /// What is drawn in one cell: up to [`MAX_PARTS`] glyphs, usually one at `dx` 0.
@@ -118,6 +120,7 @@ impl CellGlyphs {
             glyph,
             dx: 0,
             font: 0,
+            span: 0,
         });
         cell
     }
@@ -364,6 +367,30 @@ impl Font {
         }
     }
 
+    /// Whether `cell` shows a glyph that is an image in color, as an emoji is: draw it
+    /// with [`Font::rasterize_color_cell`] and not with [`Font::rasterize_cell`], which
+    /// would only give its silhouette.
+    pub fn is_color(&self, cell: &CellGlyphs) -> bool {
+        cell.parts().first().is_some_and(|part| {
+            matches!(self.sets.get(usize::from(part.font)), Some(Slot::System(font)) if font.is_color())
+        })
+    }
+
+    /// Rasterizes what the color cell `cell` shows into `out` as `width × height` pixels
+    /// of premultiplied RGBA, one cell, the first row on top. `out` is resized and
+    /// overwritten. A cell that is not in color gives a transparent bitmap.
+    pub fn rasterize_color_cell(&mut self, cell: &CellGlyphs, out: &mut Vec<u8>) {
+        let CellMetrics { width, height, .. } = self.metrics;
+        out.clear();
+        out.resize(width as usize * height as usize * 4, 0);
+        for part in cell.parts() {
+            if let Some(Slot::System(font)) = self.sets.get(usize::from(part.font)) {
+                let x = i64::from(part.dx) * i64::from(width);
+                font.draw_color(part.glyph, part.span, x, self.metrics, out);
+            }
+        }
+    }
+
     /// Draws one glyph into the cell bitmap `out`, keeping the darker pixel where two
     /// glyphs overlap.
     fn blit(&mut self, part: Part, style: FaceStyle, out: &mut [u8]) {
@@ -377,7 +404,7 @@ impl Font {
             Some(Slot::Open(set)) => set,
             Some(Slot::System(font)) => {
                 let x = i64::from(part.dx) * i64::from(width);
-                font.draw(glyph, x, baseline, width, height, out);
+                font.draw(glyph, x, self.metrics, out);
                 return;
             }
             _ => return,
@@ -660,23 +687,48 @@ impl Font {
         };
         let width = i64::from(self.metrics.width);
         let id = set as u8;
+        let color = font.is_color();
         for (cell, ch) in chars.iter().enumerate() {
             let glyph = font.glyph(*ch);
             let Some((left, ink)) = font.ink(glyph).filter(|_| glyph != 0) else {
                 continue;
             };
             let right = left.round() as i64 + ink.round().max(1.0) as i64;
-            if wide.binary_search(&cell).is_err() {
+            let wide_cell = wide.binary_search(&cell).is_ok();
+            if color {
+                // A glyph in color is a picture scaled to fit the cells of its char: the
+                // two of a wide one, or one.
+                let cells = if wide_cell && cell + 1 < chars.len() {
+                    2
+                } else {
+                    1
+                };
+                if cells == 2 {
+                    self.groups.push((cell, cell + 1));
+                }
+                for step in 0..cells {
+                    out[cell + step].push(Part {
+                        glyph,
+                        dx: -(step as i8),
+                        font: id,
+                        span: cells as u8,
+                    });
+                }
+                continue;
+            }
+            if !wide_cell {
                 out[cell].push(Part {
                     glyph,
                     dx: 0,
                     font: id,
+                    span: 0,
                 });
                 if may_overflow(chars, cell) && right > width {
                     out[cell + 1].push(Part {
                         glyph,
                         dx: -1,
                         font: id,
+                        span: 0,
                     });
                 }
                 continue;
@@ -691,6 +743,7 @@ impl Font {
                     glyph,
                     dx: -(step as i8),
                     font: id,
+                    span: 0,
                 });
             }
         }
@@ -840,12 +893,18 @@ impl Font {
             let right = left + (extents.width as f32 * ratio).round().max(1.0) as i64;
             let wide_cell = wide.binary_search(&cell).is_ok();
             if plain && !wide_cell {
-                out[cell].push(Part { glyph, dx: 0, font });
+                out[cell].push(Part {
+                    glyph,
+                    dx: 0,
+                    font,
+                    span: 0,
+                });
                 if may_overflow(chars, cell) && right > width {
                     out[cell + 1].push(Part {
                         glyph,
                         dx: -1,
                         font,
+                        span: 0,
                     });
                 }
                 continue;
@@ -871,7 +930,12 @@ impl Font {
                 let target = cell as i64 + step;
                 // `dx` is where the glyph's own cell is, seen from the target cell.
                 if let Ok(dx) = i8::try_from(-step) {
-                    out[target as usize].push(Part { glyph, dx, font });
+                    out[target as usize].push(Part {
+                        glyph,
+                        dx,
+                        font,
+                        span: 0,
+                    });
                 }
             }
         }
@@ -1502,7 +1566,8 @@ mod tests {
             [Part {
                 glyph,
                 dx: 0,
-                font: 0
+                font: 0,
+                span: 0,
             }]
         );
         assert_eq!(
@@ -1510,7 +1575,8 @@ mod tests {
             [Part {
                 glyph,
                 dx: -1,
-                font: 0
+                font: 0,
+                span: 0,
             }]
         );
         assert!(cells[2].parts().iter().all(|p| p.glyph != glyph));
@@ -1521,7 +1587,8 @@ mod tests {
             [Part {
                 glyph,
                 dx: 0,
-                font: 0
+                font: 0,
+                span: 0,
             }]
         );
         assert!(cut[1].is_blank());
@@ -1755,5 +1822,78 @@ mod tests {
             !may_overflow(&['\u{f09b}'], 0),
             "the last cell has no next one"
         );
+    }
+
+    // Emoji in color (H5.3, phase C).
+
+    fn emoji_font() -> Option<Font> {
+        let mut font = font(2.0);
+        let cells = shaped_wide(&mut font, "\u{1F600} ", &[0]);
+        if font.is_color(&cells[0]) {
+            Some(font)
+        } else {
+            eprintln!("skipped: no color emoji font");
+            None
+        }
+    }
+
+    fn color_pixels(font: &mut Font, cell: &CellGlyphs) -> Vec<[u8; 4]> {
+        let mut bitmap = Vec::new();
+        font.rasterize_color_cell(cell, &mut bitmap);
+        bitmap.as_chunks::<4>().0.to_vec()
+    }
+
+    #[test]
+    fn an_emoji_is_a_color_glyph_across_its_two_cells() {
+        let Some(mut font) = emoji_font() else { return };
+        let cells = shaped_wide(&mut font, "a\u{1F600} b", &[1]);
+        assert!(!font.is_color(&cells[0]), "a letter is not in color");
+        assert!(!font.is_color(&cells[3]));
+        assert!(
+            font.is_color(&cells[1]) && font.is_color(&cells[2]),
+            "{cells:?}"
+        );
+        assert_eq!(cells[1].parts()[0].span, 2);
+        assert_eq!(cells[2].parts()[0].dx, -1);
+        for cell in [&cells[1], &cells[2]] {
+            let pixels = color_pixels(&mut font, cell);
+            assert!(pixels.iter().any(|px| px[3] > 0), "both halves have ink");
+        }
+    }
+
+    #[test]
+    fn an_emoji_has_more_than_one_hue() {
+        let Some(mut font) = emoji_font() else { return };
+        let cells = shaped_wide(&mut font, "\u{1F600} ", &[0]);
+        let mut pixels = color_pixels(&mut font, &cells[0]);
+        pixels.extend(color_pixels(&mut font, &cells[1]));
+        let opaque: Vec<_> = pixels.iter().filter(|px| px[3] == 255).collect();
+        assert!(!opaque.is_empty());
+        let distinct: std::collections::HashSet<_> = opaque
+            .iter()
+            .map(|px| [px[0] / 32, px[1] / 32, px[2] / 32])
+            .collect();
+        assert!(distinct.len() > 2, "{} tones", distinct.len());
+        // Premultiplied: no channel is above the alpha.
+        assert!(pixels.iter().all(|px| px[..3].iter().all(|c| *c <= px[3])));
+    }
+
+    #[test]
+    fn a_cell_that_is_not_in_color_gives_a_transparent_bitmap() {
+        let mut font = font(1.0);
+        let cells = shaped(&mut font, "a");
+        assert!(!font.is_color(&cells[0]));
+        assert!(
+            color_pixels(&mut font, &cells[0])
+                .iter()
+                .all(|px| px[3] == 0)
+        );
+    }
+
+    #[test]
+    fn symbols_of_other_fonts_are_not_in_color() {
+        let mut font = font(1.0);
+        let cells = shaped_wide(&mut font, "\u{6f22} ", &[0]);
+        assert!(!font.is_color(&cells[0]));
     }
 }
