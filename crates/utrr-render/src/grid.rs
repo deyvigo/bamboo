@@ -3685,6 +3685,173 @@ mod gpu_tests {
         assert_eq!(partial.pixels, full.pixels);
     }
 
+    // --- lines, blocks and separators drawn by code (H5.4) ---
+
+    /// The rows of a cell, each a row of pixels.
+    fn rows_of(cell: &[Pixel], width: u32) -> Vec<&[Pixel]> {
+        cell.chunks(width as usize).collect()
+    }
+
+    #[test]
+    fn a_line_is_drawn_in_the_text_color_without_a_blurred_edge() {
+        let mut harness = harness!(4, 12);
+        let frame = harness.frame_after("─┼");
+        for col in 0..2 {
+            let cell = frame.cell(0, col);
+            assert!(cell.contains(&pixel(FOREGROUND)), "column {col}");
+            assert!(
+                cell.iter()
+                    .all(|&p| p == pixel(FOREGROUND) || p == pixel(BACKGROUND)),
+                "column {col}"
+            );
+        }
+    }
+
+    #[test]
+    fn bold_and_italic_do_not_change_what_is_drawn_by_code() {
+        let text = "┌─┘╬▄\u{e0b0}╭";
+        let plain = harness!(4, 12).frame_after(text);
+        let styled = harness!(4, 12).frame_after(&format!("\x1b[1;3m{text}"));
+        for col in 0..8 {
+            assert!(plain.cell(0, col) == styled.cell(0, col), "column {col}");
+        }
+    }
+
+    #[test]
+    fn a_row_of_lines_has_no_seam_between_its_cells() {
+        let mut harness = harness!(3, 12);
+        let frame = harness.frame_after("──────");
+        let width = frame.metrics.width;
+        let first = frame.cell(0, 0);
+        let band: Vec<usize> = rows_of(&first, width)
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row[0] == pixel(FOREGROUND))
+            .map(|(y, _)| y)
+            .collect();
+        assert!(!band.is_empty());
+        for col in 0..6 {
+            let cell = frame.cell(0, col);
+            let rows = rows_of(&cell, width);
+            for (y, row) in rows.iter().enumerate() {
+                let expected = if band.contains(&y) {
+                    FOREGROUND
+                } else {
+                    BACKGROUND
+                };
+                assert!(
+                    row.iter().all(|&p| p == pixel(expected)),
+                    "column {col}, row {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_of_lines_has_no_seam_between_its_rows() {
+        let mut harness = harness!(5, 12);
+        let frame = harness.frame_after("│\r\n│\r\n│");
+        let width = frame.metrics.width;
+        let first = frame.cell(0, 0);
+        let band: Vec<usize> = (0..width as usize)
+            .filter(|&x| first[x] == pixel(FOREGROUND))
+            .collect();
+        assert!(!band.is_empty());
+        for row in 0..3 {
+            let cell = frame.cell(row, 0);
+            for (y, pixels) in rows_of(&cell, width).iter().enumerate() {
+                for (x, &p) in pixels.iter().enumerate() {
+                    let expected = if band.contains(&x) {
+                        FOREGROUND
+                    } else {
+                        BACKGROUND
+                    };
+                    assert!(p == pixel(expected), "row {row}, y {y}, x {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_is_one_closed_line_at_its_corners() {
+        let mut harness = harness!(5, 12);
+        let frame = harness.frame_after("┌──┐\r\n│  │\r\n└──┘");
+        let width = frame.metrics.width;
+        let height = frame.metrics.height;
+        let (x0, y0) = frame.padding;
+        // The horizontal band is where the line `─` has ink, found in a cell of it.
+        let line = frame.cell(0, 1);
+        let band_row = rows_of(&line, width)
+            .iter()
+            .position(|row| row[0] == pixel(FOREGROUND))
+            .expect("the line has ink") as u32;
+        let band_column = frame
+            .cell(1, 0)
+            .iter()
+            .take(width as usize)
+            .position(|&p| p == pixel(FOREGROUND))
+            .expect("the bar has ink") as u32;
+        // Along the top and the bottom: from the bar of the left corner to the bar of the
+        // right one, every pixel has ink.
+        let bar_right = band_column + 3 * width;
+        for (row, y) in [(0, band_row), (2, band_row)] {
+            for x in band_column..=bar_right {
+                let p = frame.at(x0 + x, y0 + row * height + y);
+                assert!(p == pixel(FOREGROUND), "row {row}, x {x}");
+            }
+        }
+        // And down the left and right sides, from the top line to the bottom one.
+        for x in [band_column, bar_right] {
+            for y in band_row..=(2 * height + band_row) {
+                let p = frame.at(x0 + x, y0 + y);
+                assert!(p == pixel(FOREGROUND), "x {x}, y {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_fill_their_cell_and_the_shades_blend_with_the_background() {
+        let mut harness = harness!(4, 12);
+        let frame = harness.frame_after("█▀▒");
+        assert!(frame.cell(0, 0).iter().all(|&p| p == pixel(FOREGROUND)));
+        let half = frame.cell(0, 1);
+        let height = frame.metrics.height as usize;
+        let width = frame.metrics.width as usize;
+        // An odd height rounds the half up.
+        let split = width * height.div_ceil(2);
+        assert!(half[..split].iter().all(|&p| p == pixel(FOREGROUND)));
+        assert!(half[split..].iter().all(|&p| p == pixel(BACKGROUND)));
+        let shade = frame.cell(0, 2);
+        assert!(shade.iter().all(|&p| p == shade[0]));
+        assert!(shade[0][0] > BACKGROUND.r && shade[0][0] < FOREGROUND.r);
+    }
+
+    #[test]
+    fn a_powerline_separator_is_drawn_without_a_font_that_has_it() {
+        let mut harness = harness!(4, 12);
+        let frame = harness.frame_after("\u{e0b0}\u{e0b4}");
+        for col in 0..2 {
+            assert!(
+                frame.cell(0, col).contains(&pixel(FOREGROUND)),
+                "column {col}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_drawn_char_shares_one_glyph_and_a_redraw_makes_no_new_ones() {
+        let mut harness = harness!(4, 12);
+        harness.frame_after("┌─┐\r\n┌─┐\r\n┌─┐");
+        let slots = harness.grid.atlas.slot_count();
+        assert!(slots >= 3);
+        harness.grid.force_all = true;
+        harness.frame();
+        assert_eq!(harness.grid.atlas.slot_count(), slots);
+        harness.feed("\x1b[H\x1b[2J┌─┐┌─┐");
+        harness.frame();
+        assert_eq!(harness.grid.atlas.slot_count(), slots);
+    }
+
     // --- the blink style from the configuration (H4.6) ---
 
     #[test]

@@ -9,7 +9,7 @@ use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
 use swash::{FontRef, Style, Weight};
 
-use crate::system;
+use crate::{lines, system};
 
 /// System monospace fonts, in order of preference.
 const CANDIDATES: &[&str] = &[
@@ -125,6 +125,19 @@ impl CellGlyphs {
         cell
     }
 
+    /// A cell that shows `ch` drawn by code (a line, a block or a separator) and not by a
+    /// font.
+    fn drawn(ch: char) -> Self {
+        let mut cell = Self::default();
+        cell.push(Part {
+            glyph: ch as u32 as u16,
+            dx: 0,
+            font: lines::DRAWN_FONT,
+            span: 0,
+        });
+        cell
+    }
+
     pub fn parts(&self) -> &[Part] {
         &self.parts[..usize::from(self.len)]
     }
@@ -213,6 +226,8 @@ pub struct Font {
     sets: Vec<Slot>,
     /// The font of each char of the run being shaped, by position in `sets`.
     assigned: Vec<u8>,
+    /// The chars of the run being shaped with the ones drawn by code swapped for spaces.
+    plain: Vec<char>,
     /// Chars no font has, so the system is not asked again.
     unavailable: HashSet<char>,
     features: Vec<harfrust::Feature>,
@@ -308,6 +323,7 @@ impl Font {
         Some(Self {
             sets: vec![Slot::Open(FontSet::new(faces))],
             assigned: Vec::new(),
+            plain: Vec::new(),
             unavailable: HashSet::new(),
             features: shaping_features(&DEFAULT_FEATURES),
             groups: Vec::new(),
@@ -351,6 +367,9 @@ impl Font {
     /// The glyph sits on the baseline and is clipped to the cell. A character the font
     /// lacks is drawn as the font's `.notdef` glyph. `out` is resized and overwritten.
     pub fn rasterize(&mut self, ch: char, style: FaceStyle, out: &mut Vec<u8>) {
+        if lines::is_drawn(ch) {
+            return self.rasterize_cell(&CellGlyphs::drawn(ch), style, out);
+        }
         let glyph = self.main().faces[style.slot()]
             .swash()
             .map_or(0, |font| font.charmap().map(ch));
@@ -400,6 +419,12 @@ impl Font {
             baseline,
         } = self.metrics;
         let glyph = part.glyph;
+        if part.font == lines::DRAWN_FONT {
+            if let Some(ch) = char::from_u32(u32::from(glyph)) {
+                lines::draw(ch, width, height, out);
+            }
+            return;
+        }
         let set = match self.sets.get(usize::from(part.font)) {
             Some(Slot::Open(set)) => set,
             Some(Slot::System(font)) => {
@@ -461,6 +486,34 @@ impl Font {
     /// that cell and the next one, and is cut at the edge of the pair instead of at the
     /// edge of its own cell.
     pub fn shape(
+        &mut self,
+        chars: &[char],
+        style: FaceStyle,
+        hints: ShapeHints<'_>,
+        out: &mut Vec<CellGlyphs>,
+    ) {
+        if !chars.iter().copied().any(lines::is_drawn) {
+            return self.shape_chars(chars, style, hints, out);
+        }
+        // What is drawn by code is shaped as a space, which cuts a ligature like any space
+        // and asks no font for the char, and then its cell is replaced by the drawing.
+        let mut plain = std::mem::take(&mut self.plain);
+        plain.clear();
+        plain.extend(
+            chars
+                .iter()
+                .map(|&ch| if lines::is_drawn(ch) { ' ' } else { ch }),
+        );
+        self.shape_chars(&plain, style, hints, out);
+        self.plain = plain;
+        for (cell, &ch) in out.iter_mut().zip(chars) {
+            if lines::is_drawn(ch) {
+                *cell = CellGlyphs::drawn(ch);
+            }
+        }
+    }
+
+    fn shape_chars(
         &mut self,
         chars: &[char],
         style: FaceStyle,
@@ -1895,5 +1948,102 @@ mod tests {
         let mut font = font(1.0);
         let cells = shaped_wide(&mut font, "\u{6f22} ", &[0]);
         assert!(!font.is_color(&cells[0]));
+    }
+
+    // --- chars drawn by code (H5.4) ---
+
+    fn drawn_part(cell: &CellGlyphs) -> bool {
+        matches!(cell.parts(), [part] if part.font == lines::DRAWN_FONT && part.dx == 0)
+    }
+
+    #[test]
+    fn a_line_a_block_and_a_separator_are_drawn_by_code_even_if_the_font_has_them() {
+        let mut font = font(2.0);
+        let cells = shaped(&mut font, "a─▀b\u{e0b0}");
+        assert!(!drawn_part(&cells[0]) && !drawn_part(&cells[3]));
+        assert!(drawn_part(&cells[1]), "{:?}", cells[1]);
+        assert!(drawn_part(&cells[2]));
+        assert!(drawn_part(&cells[4]));
+        assert_eq!(cells[1].parts()[0].glyph, '─' as u16);
+    }
+
+    #[test]
+    fn a_drawn_char_asks_no_font_for_itself() {
+        let mut font = font(2.0);
+        let (sets, unavailable) = (font.sets.len(), font.unavailable.len());
+        // Menlo has no glyph at U+E0B0 and the system has none to give.
+        shaped(&mut font, "\u{e0b0}\u{e0b4}\u{2580}");
+        assert_eq!(
+            (font.sets.len(), font.unavailable.len()),
+            (sets, unavailable)
+        );
+    }
+
+    #[test]
+    fn a_drawn_cell_is_the_drawing_of_the_char() {
+        let mut font = font(2.0);
+        let CellMetrics { width, height, .. } = font.cell_metrics();
+        for ch in ['─', '┼', '╬', '█', '▒', '╭', '\u{e0b0}'] {
+            let cells = shaped(&mut font, &ch.to_string());
+            let mut expected = vec![0; (width * height) as usize];
+            lines::draw(ch, width, height, &mut expected);
+            let mut got = Vec::new();
+            font.rasterize_cell(&cells[0], FaceStyle::REGULAR, &mut got);
+            assert!(got == expected, "{ch:?}");
+            font.rasterize(ch, FaceStyle::REGULAR, &mut got);
+            assert!(got == expected, "{ch:?} alone");
+            assert!(got.iter().any(|&v| v > 0));
+        }
+    }
+
+    #[test]
+    fn a_drawn_char_is_the_same_in_every_style() {
+        let mut font = font(2.0);
+        let mut regular = Vec::new();
+        font.rasterize('┌', FaceStyle::REGULAR, &mut regular);
+        for style in [
+            FaceStyle {
+                bold: true,
+                italic: false,
+            },
+            FaceStyle {
+                bold: false,
+                italic: true,
+            },
+            FaceStyle {
+                bold: true,
+                italic: true,
+            },
+        ] {
+            let mut other = Vec::new();
+            font.rasterize('┌', style, &mut other);
+            assert!(other == regular, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn a_drawn_char_cuts_a_ligature_like_a_space() {
+        let mut font = ligature_font();
+        assert!(shaped(&mut font, "->").iter().any(CellGlyphs::is_spanning));
+        let cells = shaped(&mut font, "-─>");
+        assert!(cells.iter().all(|cell| !cell.is_spanning()), "{cells:?}");
+        assert!(drawn_part(&cells[1]));
+    }
+
+    #[test]
+    fn an_icon_does_not_go_on_over_a_drawn_cell() {
+        let Some(mut font) = Font::load_family("FantasqueSansM Nerd Font", 14.0, 2.0) else {
+            eprintln!("skipped: the Nerd Font is not installed");
+            return;
+        };
+        let cells = shaped(&mut font, "\u{f09b}─");
+        assert!(drawn_part(&cells[1]), "{:?}", cells[1]);
+    }
+
+    #[test]
+    fn what_is_not_drawn_by_code_is_shaped_as_before() {
+        let mut font = font(2.0);
+        let cells = shaped(&mut font, "a b\u{2800}\u{e0b8}");
+        assert!(cells.iter().all(|cell| !drawn_part(cell)), "{cells:?}");
     }
 }
