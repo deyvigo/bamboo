@@ -15,6 +15,6 @@
 
 **Cierre**
 - [x] Documentación (`tipografia.md`), comprobación manual y `footprint` (R12, R13)
-- [ ] fmt, clippy, test y CI en verde
+- [x] fmt, clippy, test y CI en verde
 
 **Para la H5.5:** repetir la comprobación manual de `scripts/boxes.sh` con otro `line-height`, cuando la clave se aplique.
