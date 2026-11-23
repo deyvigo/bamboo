@@ -1,8 +1,9 @@
 //! The table of keys: one place says what each key accepts, its default and its
 //! description, and the parser, the template and `+show-config` all read it.
 
+use crate::config::default_features;
 use crate::config::default_palette;
-use crate::{BlinkStyle, Color, Config, CursorShape};
+use crate::{BlinkStyle, Color, Config, CursorShape, Feature};
 
 /// Whether a change to the key reaches a running uTrr.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +43,6 @@ pub(crate) struct Key {
 pub(crate) const PENDING: &[&str] = &[
     "font-weight",
     "font-weight-bold",
-    "font-features",
     "font-ligatures-cursor",
     "line-height",
     "letter-spacing",
@@ -137,7 +137,7 @@ fn color(text: &str) -> Result<Color, Invalid> {
 pub(crate) static KEYS: &[Key] = &[
     Key {
         name: "font-family",
-        description: "The font family. Repeat it for fallbacks. Read but not applied yet.",
+        description: "The font family. The first one is the main font; the others are read but not used yet.",
         reload: Reload::Live,
         file_level: false,
         values: "a family name",
@@ -148,6 +148,34 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.font_family.clear(),
         show: |config| config.font_family.clone(),
+    },
+    Key {
+        name: "font-features",
+        description: "The OpenType features of the font, separated by commas. A `-` turns one off: `-liga, -calt` turns ligatures off.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a list of four-letter feature tags, each with an optional + or -",
+        template: "font-features = calt, liga",
+        apply: |config, value| {
+            let features = value
+                .split(',')
+                .map(|tag| Feature::parse(tag.trim()))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Invalid)?;
+            config.font_features = features;
+            Ok(())
+        },
+        reset: |config| config.font_features = default_features(),
+        show: |config| {
+            vec![
+                config
+                    .font_features
+                    .iter()
+                    .map(|feature| feature.text())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ]
+        },
     },
     Key {
         name: "font-size",
