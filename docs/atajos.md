@@ -76,4 +76,4 @@ Las teclas que no coinciden con ningún atajo se codifican como bytes para el pr
 
 - Modo legado para teclas de edición, cursores y funciones.
 - Protocolo de teclado extendido (secuencias `CSI u`) cuando la aplicación lo solicita.
-- `macos-option-as-alt` controla si `option` envía Meta (`ESC` + tecla) para atajos de zsh como `alt+b` o `alt+f`.
+- `macos-option-as-alt` controla si `option` envía Meta (`ESC` + tecla) para atajos de zsh como `alt+b` o `alt+f`. Por defecto está en `false` y `option` compone los caracteres especiales del teclado.
