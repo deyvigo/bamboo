@@ -70,6 +70,21 @@ impl Grid {
         self.cells[from * cols..(from + count) * cols].fill(Cell::BLANK);
     }
 
+    /// Resizes the grid without reflowing: the first `drop_top` rows are discarded,
+    /// then rows and columns are cut or padded with blanks at the bottom and right.
+    pub(crate) fn resize(&mut self, rows: usize, cols: usize, drop_top: usize) {
+        assert!(rows > 0 && cols > 0, "grid size must be non-zero");
+        let mut cells = vec![Cell::BLANK; rows * cols];
+        let kept_cols = self.cols.min(cols);
+        for row in 0..rows.min(self.rows.saturating_sub(drop_top)) {
+            let source = self.row(row + drop_top);
+            cells[row * cols..row * cols + kept_cols].copy_from_slice(&source[..kept_cols]);
+        }
+        self.cells = cells;
+        self.rows = rows;
+        self.cols = cols;
+    }
+
     pub(crate) fn clear(&mut self) {
         self.cells.fill(Cell::BLANK);
     }
@@ -104,6 +119,32 @@ mod tests {
     #[should_panic(expected = "non-zero")]
     fn zero_size_is_rejected() {
         let _ = Grid::new(0, 5);
+    }
+
+    #[test]
+    fn resize_pads_with_blanks_and_keeps_the_content() {
+        let mut grid = filled();
+        grid.resize(4, 3, 0);
+        assert_eq!((grid.rows(), grid.cols()), (4, 3));
+        assert_eq!(grid.row_text(0), "aa");
+        assert_eq!(grid.row_text(2), "cc");
+        assert_eq!(grid.row_text(3), "");
+    }
+
+    #[test]
+    fn resize_truncates_columns_and_rows() {
+        let mut grid = filled();
+        grid.resize(2, 1, 0);
+        assert_eq!(grid.row_text(0), "a");
+        assert_eq!(grid.row_text(1), "b");
+    }
+
+    #[test]
+    fn resize_can_drop_rows_from_the_top() {
+        let mut grid = filled();
+        grid.resize(2, 2, 1);
+        assert_eq!(grid.row_text(0), "bb");
+        assert_eq!(grid.row_text(1), "cc");
     }
 
     #[test]

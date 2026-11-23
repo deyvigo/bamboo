@@ -26,9 +26,9 @@ Tampoco entran la pantalla completa (`cmd+ctrl+f`, ver H7.7) ni el comportamient
 |---|---|---|---|
 | Ventana con winit y superficie wgpu (Metal) | R1, R8 | `cargo run` abre la ventana; el log de arranque indica backend `Metal`; `cargo tree -p utrr-render` no incluye `vulkan`, `gles` ni `dx12` | Pasa (log `backend=Metal`; solo se enlaza `objc2-metal`) |
 | Contenido nítido en Retina | R2, R6 | Manual: el tamaño de superficie en el log es `inner_size` (físico) y coincide con `ventana lógica × scale_factor` | Pasa (log: 1920×1200 con factor 2.0) |
-| Se actualiza al cambiar de pantalla con otro factor de escala | R3 | Manual: arrastrar la ventana entre pantallas; el log muestra `ScaleFactorChanged` y la nueva superficie | Parcial: arrastre y cambios de resolución confirmados con factor `2.0`; **falta probar con una pantalla de distinto factor** (por ejemplo, portátil `2.0` ↔ monitor externo `1.0`) |
+| Se actualiza al cambiar de pantalla con otro factor de escala | R3 | Manual: arrastrar la ventana entre pantallas; el log muestra `ScaleFactorChanged` y la nueva superficie | Pasa (probado con un cambio real de factor entre el portátil y el monitor externo en modo sin HiDPI (`2.0 ↔ 1.0`, varias veces); el log muestra `scale factor changed` con el valor nuevo) |
 | Redimensionable sin fallos | R3, R4 | Manual: redimensionar y minimizar/restaurar sin pánico. Test unitario de la función que acota el tamaño (`0` → omitir) | Pasa (redimensión, minimizar y restaurar confirmados por el usuario; tests unitarios pasan) |
 | Cerrar termina con código 0 y sin errores | R7 | `cargo run; echo $?` imprime `0` y stderr no contiene `WARN` ni `ERROR` | Pasa (código de salida `0`; el usuario confirma que stderr solo muestra líneas `INFO`) |
 | Dibujo solo bajo demanda | R5 | Manual: con la ventana en reposo, CPU ≈ 0 % (`top -pid`) | Pasa (0,0 % en `top`) |
 | Control de memoria | R9 | `footprint <pid>` con la ventana en reposo, registrado en `memoria.md` | Pasa (31 MB ≤ 32 MB) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Parcial: local pasa; falta la CI tras el push |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (CI en verde) |
