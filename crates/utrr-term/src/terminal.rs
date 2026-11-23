@@ -11,6 +11,15 @@ struct Cursor {
     col: usize,
 }
 
+/// The normal screen while the alternate one is in use, with its saved cursor. The
+/// alternate screen only exists between entering and leaving, so its memory is freed on
+/// exit.
+#[derive(Debug)]
+struct Inactive {
+    grid: Grid,
+    saved: SavedCursor,
+}
+
 /// What `ESC 7` (DECSC) saves and `ESC 8` (DECRC) restores. The cursor shape is not part
 /// of it: it belongs to the terminal.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,6 +38,8 @@ pub struct Terminal {
     grid: Grid,
     cursor: Cursor,
     saved: SavedCursor,
+    /// Some while the alternate screen is active: the normal screen, put aside.
+    inactive: Option<Inactive>,
     /// First and last rows (inclusive) of the scrolling region, set by DECSTBM.
     scroll_top: usize,
     scroll_bottom: usize,
@@ -60,6 +71,7 @@ impl Terminal {
             grid: Grid::new(rows, cols),
             cursor: Cursor::default(),
             saved: SavedCursor::default(),
+            inactive: None,
             scroll_top: 0,
             scroll_bottom: rows - 1,
             auto_wrap: true,
@@ -95,6 +107,11 @@ impl Terminal {
     /// The cursor position as `(row, col)`.
     pub fn cursor(&self) -> (usize, usize) {
         (self.cursor.row, self.cursor.col)
+    }
+
+    /// Whether the alternate screen is the active one.
+    pub fn alternate_screen(&self) -> bool {
+        self.inactive.is_some()
     }
 
     pub fn cursor_visible(&self) -> bool {
@@ -151,6 +168,14 @@ impl Terminal {
         self.saved.cursor.row = self.saved.cursor.row.saturating_sub(drop_top);
         for cursor in [&mut self.cursor, &mut self.saved.cursor] {
             cursor.row = cursor.row.min(rows - 1);
+            cursor.col = cursor.col.min(cols - 1);
+        }
+        if let Some(inactive) = &mut self.inactive {
+            // The normal screen is resized too, keeping the row its saved cursor is on.
+            let drop = (inactive.saved.cursor.row + 1).saturating_sub(rows);
+            inactive.grid.resize(rows, cols, drop);
+            let cursor = &mut inactive.saved.cursor;
+            cursor.row = (cursor.row - drop).min(rows - 1);
             cursor.col = cursor.col.min(cols - 1);
         }
         self.damaged = vec![true; rows];
@@ -322,6 +347,10 @@ impl Terminal {
     }
 
     fn reset(&mut self) {
+        if let Some(inactive) = self.inactive.take() {
+            // Back to the normal screen; the alternate one is dropped.
+            self.grid = inactive.grid;
+        }
         self.grid.clear(Cell::BLANK);
         self.pen = Style::default();
         self.pen_index = Some(0);
@@ -410,6 +439,50 @@ impl Terminal {
         let count = count.min(cells.len());
         cells[..count].fill(blank);
         self.damage_row(row);
+    }
+
+    /// Puts the scrolling region, DECOM and the pending wrap back to their defaults, as
+    /// happens on every change of screen.
+    fn reset_screen_modes(&mut self) {
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows() - 1;
+        self.origin_mode = false;
+        self.pending_wrap = false;
+    }
+
+    /// Switches to a blank alternate screen, optionally saving the cursor of the normal
+    /// one first (`?1049`). Ignored when it is already active.
+    fn enter_alternate(&mut self, save_cursor: bool) {
+        if self.inactive.is_some() {
+            return;
+        }
+        if save_cursor {
+            self.save_cursor();
+        }
+        let alternate = Grid::new(self.rows(), self.cols());
+        self.inactive = Some(Inactive {
+            grid: std::mem::replace(&mut self.grid, alternate),
+            // The alternate screen starts with its own, default, saved cursor.
+            saved: std::mem::take(&mut self.saved),
+        });
+        self.reset_screen_modes();
+        self.damage_all();
+    }
+
+    /// Drops the alternate screen and goes back to the normal one, optionally restoring
+    /// its saved cursor (`?1049`). Ignored when the normal screen is already active.
+    fn leave_alternate(&mut self, restore_cursor: bool) {
+        let Some(inactive) = self.inactive.take() else {
+            return;
+        };
+        // Assigning drops the alternate grid, which frees its memory.
+        self.grid = inactive.grid;
+        self.saved = inactive.saved;
+        self.reset_screen_modes();
+        if restore_cursor {
+            self.restore_cursor();
+        }
+        self.damage_all();
     }
 
     /// `IL`: inserts blank lines at the cursor, inside the region, and goes to column 0.
@@ -524,6 +597,12 @@ impl Terminal {
                     self.cursor_visible = enable;
                     self.damage_row(self.cursor.row);
                 }
+                47 | 1047 if enable => self.enter_alternate(false),
+                47 | 1047 => self.leave_alternate(false),
+                1048 if enable => self.save_cursor(),
+                1048 => self.restore_cursor(),
+                1049 if enable => self.enter_alternate(true),
+                1049 => self.leave_alternate(true),
                 _ => {}
             }
         }
@@ -984,7 +1063,7 @@ mod tests {
             "c\x1b]7;file:///tmp\x1b\\", // OSC terminated by ST
             "d\x1b[?2004h",              // bracketed paste
             "e\x1b(B",                   // charset
-            "f\x1b[?1049h",              // alternate screen
+            "f\x1b[?1004h",              // focus reporting
             "g\x1b[6n",                  // device status report
             "h\x07",                     // bell
         ));
@@ -1981,5 +2060,215 @@ mod tests {
         terminal.clear_damage();
         feed(&mut terminal, "\n");
         assert_eq!(damaged(&terminal), [0, 1, 2, 3, 4, 5]);
+    }
+
+    // --- alternate screen (H3.2) ---
+
+    const MAIN: [&str; 6] = ["r0", "r1", "r2", "r3", "r4", "r5"];
+
+    #[test]
+    fn entering_gives_a_blank_screen_and_keeps_the_cursor() {
+        let mut terminal = screen();
+        assert!(!terminal.alternate_screen());
+        feed(&mut terminal, "\x1b[?1049h");
+        assert!(terminal.alternate_screen());
+        assert_eq!(rows_of(&terminal), ["", "", "", "", "", ""]);
+        assert_eq!(terminal.cursor(), (5, 2));
+    }
+
+    #[test]
+    fn leaving_brings_back_the_normal_screen_and_its_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;4H\x1b[?1049h");
+        feed(&mut terminal, "\x1b[1;1Hvim\x1b[5;5Hmore\x1b[?1049l");
+        assert!(!terminal.alternate_screen());
+        assert_eq!(rows_of(&terminal), MAIN);
+        assert_eq!(terminal.cursor(), (2, 3), "the cursor saved on entering");
+    }
+
+    #[test]
+    fn leaving_restores_the_pen_the_wrap_and_origin_mode() {
+        let mut terminal = Terminal::new(6, 10);
+        feed(
+            &mut terminal,
+            "\x1b[31mabcdefghij\x1b[?1049h\x1b[0m\x1b[2;1Hxyz\x1b[?1049l",
+        );
+        feed(&mut terminal, "k");
+        assert_eq!(text(&terminal, 1), "k", "the pending wrap came back");
+        let cell = terminal.grid().cell(1, 0);
+        assert_eq!(
+            terminal.styles().get(cell.style).fg,
+            Color::Indexed(1),
+            "and the pen"
+        );
+
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[?6h\x1b[?1049h");
+        assert!(!terminal.origin_mode, "off in the alternate screen");
+        feed(&mut terminal, "\x1b[?1049l");
+        assert!(terminal.origin_mode, "restored with the cursor");
+    }
+
+    #[test]
+    fn entering_and_leaving_reset_the_region_and_cancel_a_pending_wrap() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[?1049h");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 5));
+        feed(&mut terminal, "\x1b[2;3r\x1b[?1049l");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 5));
+
+        let mut terminal = Terminal::new(6, 10);
+        feed(&mut terminal, "abcdefghij\x1b[?1047h");
+        feed(&mut terminal, "x");
+        assert_eq!(
+            text(&terminal, 0),
+            "         x",
+            "it landed on the last column"
+        );
+        assert_eq!(text(&terminal, 1), "", "and did not wrap");
+    }
+
+    #[test]
+    fn the_pen_the_cursor_shape_and_its_visibility_do_not_change() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[31m\x1b[5 q\x1b[?25l\x1b[?1049h");
+        assert_eq!(terminal.cursor_style().shape, CursorShape::Bar);
+        assert!(!terminal.cursor_visible());
+        feed(&mut terminal, "x");
+        let cell = terminal.grid().cell(5, 2);
+        assert_eq!(terminal.styles().get(cell.style).fg, Color::Indexed(1));
+    }
+
+    #[test]
+    fn modes_1047_and_47_switch_screens_without_touching_the_cursor() {
+        for (enter, leave) in [("\x1b[?1047h", "\x1b[?1047l"), ("\x1b[?47h", "\x1b[?47l")] {
+            let mut terminal = screen();
+            feed(&mut terminal, "\x1b[3;3H\x1b7\x1b[4;4H");
+            feed(&mut terminal, enter);
+            assert_eq!(rows_of(&terminal), ["", "", "", "", "", ""], "{enter:?}");
+            assert_eq!(terminal.cursor(), (3, 3), "{enter:?} keeps the cursor");
+            feed(&mut terminal, "\x1b[1;1Hzz");
+            feed(&mut terminal, leave);
+            assert_eq!(rows_of(&terminal), MAIN, "{leave:?}");
+            assert_eq!(
+                terminal.cursor(),
+                (0, 2),
+                "{leave:?} does not restore the cursor"
+            );
+            feed(&mut terminal, "\x1b8");
+            assert_eq!(terminal.cursor(), (2, 2), "the saved cursor is still there");
+        }
+    }
+
+    #[test]
+    fn mode_1048_saves_and_restores_the_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;3H\x1b[?1048h\x1b[1;1H\x1b[?1048l");
+        assert_eq!(terminal.cursor(), (2, 2));
+    }
+
+    #[test]
+    fn every_entry_is_a_blank_screen() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[?1049h\x1b[1;1Hleft behind\x1b[?1049l");
+        feed(&mut terminal, "\x1b[?1049h");
+        assert_eq!(rows_of(&terminal), ["", "", "", "", "", ""]);
+    }
+
+    #[test]
+    fn each_screen_has_its_own_saved_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;2H\x1b[?1049h");
+        feed(&mut terminal, "\x1b[4;4H\x1b7\x1b[1;1H\x1b[?1049l");
+        assert_eq!(
+            terminal.cursor(),
+            (1, 1),
+            "what ?1049 saved, not the ESC 7 inside"
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_starts_with_a_default_saved_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;3H\x1b7\x1b[?1049h\x1b[5;5H\x1b8");
+        assert_eq!(
+            terminal.cursor(),
+            (0, 0),
+            "nothing saved in the alternate screen"
+        );
+    }
+
+    #[test]
+    fn entering_twice_or_leaving_without_entering_does_nothing() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;2H\x1b[?1049h\x1b[4;4H\x1b[?1049h");
+        assert_eq!(terminal.cursor(), (3, 3), "the second entry saved nothing");
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!(
+            terminal.cursor(),
+            (1, 1),
+            "the first save is the one restored"
+        );
+
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;3H\x1b7\x1b[5;5H\x1b[?1049l");
+        assert_eq!(
+            terminal.cursor(),
+            (4, 4),
+            "leaving the normal screen restores nothing"
+        );
+        feed(&mut terminal, "\x1b[?1047l\x1b[?47l");
+        assert_eq!(rows_of(&terminal), MAIN);
+    }
+
+    #[test]
+    fn resizing_in_the_alternate_screen_resizes_both() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;2H\x1b[?1049h");
+        terminal.resize(8, 12);
+        assert_eq!((terminal.rows(), terminal.cols()), (8, 12));
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!((terminal.rows(), terminal.cols()), (8, 12));
+        assert_eq!(text(&terminal, 0), "r0");
+        assert_eq!(terminal.cursor(), (1, 1));
+    }
+
+    #[test]
+    fn shrinking_in_the_alternate_screen_keeps_the_saved_cursor_row_visible() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[?1049h");
+        terminal.resize(4, 6);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!(rows_of(&terminal), ["r2", "r3", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (3, 2));
+    }
+
+    #[test]
+    fn a_full_reset_leaves_the_alternate_screen_and_clears_the_normal_one() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[?1049hhello\x1bc");
+        assert!(!terminal.alternate_screen());
+        assert_eq!(rows_of(&terminal), ["", "", "", "", "", ""]);
+        assert_eq!(terminal.cursor(), (0, 0));
+        feed(&mut terminal, "\x1b8");
+        assert_eq!(terminal.cursor(), (0, 0), "the saved cursor is gone too");
+    }
+
+    #[test]
+    fn changing_screens_damages_every_row() {
+        let mut terminal = screen();
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[?1049h");
+        assert_eq!(damaged(&terminal), [0, 1, 2, 3, 4, 5]);
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!(damaged(&terminal), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn scrolling_in_the_alternate_screen_leaves_the_normal_one_alone() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[?1049h\x1b[6;1H\n\n\n\x1b[?1049l");
+        assert_eq!(rows_of(&terminal), MAIN);
     }
 }
