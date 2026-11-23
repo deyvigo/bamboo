@@ -1,73 +1,17 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::keys::{PENDING, find, suggest};
+use crate::loader::Loader;
 use crate::{Config, Warning};
 
-/// Cuts a comment off a line: a `#` that starts the line, or one that follows a space
-/// and is followed by a space or the end of the line. That keeps `#1a1b26` a color.
-fn strip_comment(line: &str) -> &str {
-    let mut previous = None;
-    let mut chars = line.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if ch == '#' {
-            let after_space = previous.is_none_or(|p: char| p.is_whitespace());
-            let before_space = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
-            if previous.is_none() || (after_space && before_space) {
-                return &line[..index];
-            }
-        }
-        previous = Some(ch);
-    }
-    line
-}
-
 /// Reads the text of a configuration file. Lines with a mistake are skipped and reported
-/// with their number; the rest is applied.
+/// with their number; the rest is applied. `include` and `theme` are ignored: there is no
+/// file system around the text (see [`read_config_with`]).
 pub fn parse(text: &str) -> (Config, Vec<Warning>) {
     let mut config = Config::default();
-    let mut warnings = Vec::new();
-    // A key that is not repeatable and appears again keeps the last value; a repeatable
-    // one that has just been reset starts again from nothing.
-    for (index, raw) in text.lines().enumerate() {
-        let line = strip_comment(raw).trim();
-        if line.is_empty() {
-            continue;
-        }
-        let number = index + 1;
-        let mut warn = |message: String| {
-            warnings.push(Warning {
-                file: None,
-                line: Some(number),
-                message,
-            });
-        };
-        let Some((name, value)) = line.split_once('=') else {
-            let hint = if line.contains(':') {
-                ": use `=` between the key and the value"
-            } else {
-                ""
-            };
-            warn(format!("expected `key = value`, found `{line}`{hint}"));
-            continue;
-        };
-        let (name, value) = (name.trim(), value.trim());
-        let Some(key) = find(name) else {
-            if !PENDING.contains(&name) {
-                warn(match suggest(name) {
-                    Some(close) => format!("unknown key `{name}`; did you mean `{close}`?"),
-                    None => format!("unknown key `{name}`"),
-                });
-            }
-            continue;
-        };
-        if value.is_empty() {
-            (key.reset)(&mut config);
-        } else if (key.apply)(&mut config, value).is_err() {
-            warn(format!("`{name}` expects {}, found `{value}`", key.values));
-        }
-    }
-    (config, warnings)
+    let mut loader = Loader::without_files();
+    loader.apply_text(&mut config, text, None, false);
+    (config, loader.warnings)
 }
 
 /// The places a configuration file may be, in order of priority.
@@ -106,11 +50,57 @@ pub struct Loaded {
     /// does cannot be read. A caller that already has a configuration keeps it then.
     pub config: Option<Config>,
     pub warnings: Vec<Warning>,
+    /// Every file the configuration asked for: the main one, then those it includes and
+    /// the themes it names by path, in the order they were met. Those that could not be
+    /// read are there too, so that a watcher sees them appear.
+    pub files: Vec<PathBuf>,
+}
+
+/// Reads the file at `path` and what it includes. `env` and `read` stand for the
+/// environment and the file system.
+pub fn load_path_with(
+    path: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+    read: &dyn Fn(&Path) -> io::Result<String>,
+) -> Loaded {
+    match read(path) {
+        Ok(text) => loaded_from(path, &text, env, read, Vec::new()),
+        Err(error) => Loaded {
+            path: Some(path.to_path_buf()),
+            config: None,
+            warnings: vec![Warning {
+                file: Some(path.to_path_buf()),
+                line: None,
+                message: format!("cannot read the file: {error}"),
+            }],
+            files: vec![path.to_path_buf()],
+        },
+    }
+}
+
+fn loaded_from(
+    path: &Path,
+    text: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    read: &dyn Fn(&Path) -> io::Result<String>,
+    mut warnings: Vec<Warning>,
+) -> Loaded {
+    let mut config = Config::default();
+    let mut loader = Loader::new(env, read);
+    loader.apply_main(&mut config, text, path);
+    warnings.append(&mut loader.warnings);
+    Loaded {
+        path: Some(path.to_path_buf()),
+        config: Some(config),
+        warnings,
+        files: loader.files,
+    }
 }
 
 /// Finds and reads the configuration, looking at `$UTRR_CONFIG`,
 /// `$XDG_CONFIG_HOME/utrr/utrr.conf` and `~/.config/utrr/utrr.conf`, and using the first
-/// file that exists. `env` and `read` stand for the environment and the file system.
+/// file that exists, with what it includes. `env` and `read` stand for the environment
+/// and the file system.
 pub fn read_config_with(
     env: &dyn Fn(&str) -> Option<String>,
     read: &dyn Fn(&Path) -> io::Result<String>,
@@ -118,18 +108,7 @@ pub fn read_config_with(
     let mut warnings = Vec::new();
     for (path, explicit) in candidates(env) {
         match read(&path) {
-            Ok(text) => {
-                let (config, found) = parse(&text);
-                warnings.extend(found.into_iter().map(|warning| Warning {
-                    file: Some(path.clone()),
-                    ..warning
-                }));
-                return Loaded {
-                    path: Some(path),
-                    config: Some(config),
-                    warnings,
-                };
-            }
+            Ok(text) => return loaded_from(&path, &text, env, read, warnings),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if explicit {
                     warnings.push(Warning {
@@ -146,9 +125,10 @@ pub fn read_config_with(
                     message: format!("cannot read the file: {error}"),
                 });
                 return Loaded {
-                    path: Some(path),
+                    path: Some(path.clone()),
                     config: None,
                     warnings,
+                    files: vec![path],
                 };
             }
         }
@@ -157,6 +137,7 @@ pub fn read_config_with(
         path: None,
         config: None,
         warnings,
+        files: Vec::new(),
     }
 }
 
@@ -362,6 +343,28 @@ mod tests {
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn the_example_theme_of_the_documentation_reads_without_warnings() {
+        let text = include_str!("../../../docs/ejemplos/tema.conf");
+        let (config, warnings) = parse(text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.background, Color::from_hex(0x1e1e2e));
+        assert_eq!(config.palette[15], Color::from_hex(0xa6adc8));
+        // It is also a valid theme: it chooses no other theme.
+        let loaded = crate::read_config_with(
+            &|name| (name == "UTRR_CONFIG").then(|| "/c/utrr.conf".to_string()),
+            &|path| {
+                if path == Path::new("/c/utrr.conf") {
+                    Ok("theme = t.conf\n".to_string())
+                } else {
+                    Ok(text.to_string())
+                }
+            },
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config.unwrap().background, Color::from_hex(0x1e1e2e));
     }
 
     #[test]
@@ -697,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_key_that_is_documented_but_not_applied_is_neither_reported_nor_proposed() {
-        let (_, warnings) = parse("theme = dark\nscrollback-lines = 10\n");
+        let (_, warnings) = parse("scrollback-lines = 10\nshell = zsh\n");
         assert!(warnings.is_empty());
         // A typo of one of them is not proposed either: only the applied keys are.
         assert_eq!(only_warning("shel = zsh"), "unknown key `shel`".to_string());
