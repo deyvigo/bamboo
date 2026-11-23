@@ -1,3 +1,4 @@
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -41,8 +42,8 @@ const PROVISIONAL_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
 pub enum UserEvent {
     /// The shell wrote output and the screen needs redrawing.
     Output,
-    /// The shell closed its terminal.
-    ShellExited,
+    /// The shell process ended; the window closes with it.
+    ShellExited(Option<ExitStatus>),
 }
 
 type SharedTerminal = Arc<Mutex<Terminal>>;
@@ -231,6 +232,15 @@ fn pty_size(rows: usize, cols: usize) -> Size {
     }
 }
 
+/// Records how the shell ended: quietly for a clean exit, as a warning otherwise.
+fn log_shell_exit(status: Option<ExitStatus>) {
+    match status {
+        Some(status) if status.success() => tracing::info!("shell exited"),
+        Some(status) => tracing::warn!(%status, "shell exited with a failure"),
+        None => tracing::warn!("shell exited with an unknown status"),
+    }
+}
+
 /// Starts the user's shell and feeds its output into `terminal`.
 fn spawn_shell(
     terminal: &SharedTerminal,
@@ -254,8 +264,8 @@ fn spawn_shell(
                 let _ = data_proxy.send_event(UserEvent::Output);
             }
         },
-        move || {
-            let _ = proxy.send_event(UserEvent::ShellExited);
+        move |status| {
+            let _ = proxy.send_event(UserEvent::ShellExited(status));
         },
     )?;
     tracing::info!(shell = ?options.program, pid = pty.pid(), "shell started");
@@ -319,10 +329,13 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            // Closing the window when the shell exits is H1.4.
-            UserEvent::ShellExited => tracing::info!("shell exited"),
+            UserEvent::ShellExited(status) => {
+                log_shell_exit(status);
+                // Dropping the `Gui` on the way out cleans up what the shell left behind.
+                event_loop.exit();
+            }
             UserEvent::Output => {
                 if let Some(gui) = &self.gui {
                     gui.output_pending.store(false, Ordering::Release);
