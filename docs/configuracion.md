@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar (la recarga en caliente es H4.2). De las claves de abajo se aplican `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -25,7 +25,7 @@ El archivo se lee al arrancar (la recarga en caliente es H4.2). De las claves de
 - `include = ruta.conf` carga otro archivo (útil para temas).
 - Los errores **no abortan** el arranque: la línea inválida se registra con su número (el aviso en la interfaz llega en H4.3) y el resto del archivo se aplica.
 - Las claves de esta página que uTrr aún no aplica se ignoran sin aviso.
-- **Recarga en caliente** al guardar el archivo y con la acción `reload_config`.
+- **Recarga en caliente** al guardar el archivo y, desde fuera, con `SIGUSR2`. La acción `reload_config` y su atajo llegan con el incremento 7.
 
 ## Referencia de claves
 
@@ -124,4 +124,17 @@ El archivo se lee al arrancar (la recarga en caliente es H4.2). De las claves de
 
 ## Aplicación de cambios
 
-Al recargar se compara la configuración nueva con la anterior y solo se actualiza lo que cambió. Por ejemplo, el atlas de glifos solo se regenera si cambia algo tipográfico. Un ejemplo completo está en [ejemplos/utrr.conf](ejemplos/utrr.conf).
+Al recargar se compara la configuración nueva con la anterior y solo se actualiza lo que cambió. El atlas de glifos solo se regenera si cambia `font-size`; los colores, la paleta, el padding y el cursor no lo tocan. Un ejemplo completo está en [ejemplos/utrr.conf](ejemplos/utrr.conf).
+
+## Recarga en caliente
+
+Con uTrr abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 60 ms (se esperan 50 ms sin cambios nuevos para agrupar los eventos de un guardado).
+
+- **Qué se aplica:** todas las claves que uTrr aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`). Ninguna necesita reinicio. `utrr +show-config --default` indica en cada clave si se aplica al guardar.
+- **La ventana no cambia de tamaño:** con otra fuente o padding, la cuadrícula gana o pierde filas y columnas, como al cambiar de pantalla.
+- **El cursor:** `cursor-style` y `cursor-blink` son el estilo por defecto. Si un programa cambió el cursor con `DECSCUSR` (por ejemplo, `vim`), se respeta hasta que pida el valor por defecto.
+- **Los errores no paran la recarga:** una línea inválida se registra con su número y el resto se aplica. Una clave que desaparece del archivo vuelve a su valor por defecto.
+- **Si el archivo no se puede leer o desaparece** (un editor que guarda escribiendo un archivo nuevo y renombrándolo lo hace un instante, o se borró), se conserva la configuración que había y se registra un aviso.
+- **Qué ubicaciones se vigilan:** el directorio de cada una de las tres del [orden de búsqueda](#ubicación) que exista al arrancar, y solo cuentan los archivos con esos nombres. Funciona con editores que guardan de forma atómica y crear el archivo con uTrr abierto cuenta.
+- **Limitación:** si un directorio no existía al arrancar (por ejemplo `~/.config/utrr/`), no se vigila hasta reiniciar. Mientras tanto se puede recargar con `SIGUSR2`.
+- **Recarga a mano:** `kill -USR2 $(pgrep -x utrr)` recarga al momento, sin esperar los 50 ms. Sirve cuando la vigilancia no llega.
