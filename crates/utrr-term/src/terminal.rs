@@ -25,6 +25,61 @@ struct Inactive {
     saved: SavedCursor,
 }
 
+/// How much of the mouse a program wants to hear about (`?1000`, `?1002`, `?1003`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseLevel {
+    /// No mouse reporting.
+    #[default]
+    None,
+    /// Presses, releases and the wheel (`?1000`).
+    Click,
+    /// Also motion while a button is held (`?1002`).
+    Drag,
+    /// Also motion with no button held (`?1003`).
+    Motion,
+}
+
+/// How mouse events are written (`?1006`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseFormat {
+    /// `ESC [ M` and three bytes.
+    #[default]
+    Normal,
+    /// `ESC [ < b ; x ; y M` or `m` (`?1006`).
+    Sgr,
+}
+
+/// The modes a program sets to say how it wants keys, the mouse and the focus.
+///
+/// They belong to the terminal, not to a screen: switching to the alternate screen does
+/// not change them, and `ESC c` resets them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputModes {
+    /// DECCKM (`?1`): the arrows send `ESC O A` instead of `ESC [ A`.
+    pub cursor_keys: bool,
+    /// DECKPAM (`ESC =`) and DECKPNM (`ESC >`): the numeric keypad sends application keys.
+    pub keypad: bool,
+    /// `?1004`: report when the window gains or loses the focus.
+    pub focus_reporting: bool,
+    /// `?1007`: on the alternate screen, the wheel sends arrow keys.
+    pub alternate_scroll: bool,
+    pub mouse_level: MouseLevel,
+    pub mouse_format: MouseFormat,
+}
+
+impl Default for InputModes {
+    fn default() -> Self {
+        Self {
+            cursor_keys: false,
+            keypad: false,
+            focus_reporting: false,
+            alternate_scroll: true,
+            mouse_level: MouseLevel::None,
+            mouse_format: MouseFormat::Normal,
+        }
+    }
+}
+
 /// What `ESC 7` (DECSC) saves and `ESC 8` (DECRC) restores. The cursor shape is not part
 /// of it: it belongs to the terminal.
 #[derive(Clone, Copy, Debug, Default)]
@@ -56,6 +111,8 @@ pub struct Terminal {
     protect_new: bool,
     /// Whether `?40` allowed `?3` to act.
     allow_column_mode: bool,
+    /// How the program wants keys, the mouse and the focus.
+    input_modes: InputModes,
     /// Replies to the queries of the program, waiting to be written to the shell.
     replies: Vec<u8>,
     /// The default text and background colors, as `[r, g, b]`, set by the application.
@@ -91,6 +148,7 @@ impl Terminal {
             origin_mode: false,
             protect_new: false,
             allow_column_mode: false,
+            input_modes: InputModes::default(),
             replies: Vec::new(),
             default_colors: None,
             cell_pixels: None,
@@ -111,6 +169,11 @@ impl Terminal {
     /// The styles the cells of the grid refer to.
     pub fn styles(&self) -> &StyleTable {
         &self.styles
+    }
+
+    /// How the program wants keys, the mouse and the focus.
+    pub fn input_modes(&self) -> InputModes {
+        self.input_modes
     }
 
     pub fn rows(&self) -> usize {
@@ -396,6 +459,7 @@ impl Terminal {
         self.origin_mode = false;
         self.protect_new = false;
         self.allow_column_mode = false;
+        self.input_modes = InputModes::default();
         self.pending_wrap = false;
         self.cursor_visible = true;
         self.cursor_style = CursorStyle::DEFAULT;
@@ -668,9 +732,17 @@ impl Terminal {
         }
     }
 
+    /// The last level set wins; turning one off only matters if it is the active one.
+    fn set_mouse_level(&mut self, level: MouseLevel, enable: bool) {
+        if enable {
+            self.input_modes.mouse_level = level;
+        } else if self.input_modes.mouse_level == level {
+            self.input_modes.mouse_level = MouseLevel::None;
+        }
+    }
+
     fn set_private_mode(&mut self, params: &Params, enable: bool) {
         for mode in params.iter().filter_map(|param| param.first()) {
-            // The other modes arrive in later increments.
             match *mode {
                 6 => {
                     self.origin_mode = enable;
@@ -696,6 +768,19 @@ impl Terminal {
                     self.damage_all();
                 }
                 40 => self.allow_column_mode = enable,
+                1 => self.input_modes.cursor_keys = enable,
+                1000 => self.set_mouse_level(MouseLevel::Click, enable),
+                1002 => self.set_mouse_level(MouseLevel::Drag, enable),
+                1003 => self.set_mouse_level(MouseLevel::Motion, enable),
+                1004 => self.input_modes.focus_reporting = enable,
+                1006 => {
+                    self.input_modes.mouse_format = if enable {
+                        MouseFormat::Sgr
+                    } else {
+                        MouseFormat::Normal
+                    }
+                }
+                1007 => self.input_modes.alternate_scroll = enable,
                 25 => {
                     self.cursor_visible = enable;
                     self.damage_row(self.cursor.row);
@@ -963,6 +1048,8 @@ impl Perform for Terminal {
             }
             b'M' => self.reverse_index(),
             b'c' => self.reset(),
+            b'=' => self.input_modes.keypad = true,
+            b'>' => self.input_modes.keypad = false,
             _ => {}
         }
     }
@@ -2707,5 +2794,94 @@ mod tests {
         let mut terminal = Terminal::new(4, 6);
         feed(&mut terminal, "\x1b[?40h\x1bcab\x1b[?3h");
         assert_eq!(text(&terminal, 0), "ab");
+    }
+
+    #[test]
+    fn input_modes_start_with_only_the_wheel_scroll() {
+        let modes = Terminal::new(24, 80).input_modes();
+        assert_eq!(modes, InputModes::default());
+        assert!(modes.alternate_scroll);
+        assert!(!modes.cursor_keys && !modes.keypad && !modes.focus_reporting);
+        assert_eq!(modes.mouse_level, MouseLevel::None);
+        assert_eq!(modes.mouse_format, MouseFormat::Normal);
+    }
+
+    #[test]
+    fn each_input_mode_turns_on_and_off() {
+        let mut terminal = term("\x1b[?1h\x1b=\x1b[?1004h\x1b[?1007l\x1b[?1006h");
+        let modes = terminal.input_modes();
+        assert!(modes.cursor_keys && modes.keypad && modes.focus_reporting);
+        assert!(!modes.alternate_scroll);
+        assert_eq!(modes.mouse_format, MouseFormat::Sgr);
+        feed(
+            &mut terminal,
+            "\x1b[?1l\x1b>\x1b[?1004l\x1b[?1007h\x1b[?1006l",
+        );
+        assert_eq!(terminal.input_modes(), InputModes::default());
+    }
+
+    #[test]
+    fn the_last_mouse_level_wins() {
+        let mut terminal = term("\x1b[?1000h");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::Click);
+        feed(&mut terminal, "\x1b[?1003h");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::Motion);
+        feed(&mut terminal, "\x1b[?1002h");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::Drag);
+    }
+
+    #[test]
+    fn turning_off_another_mouse_level_keeps_the_active_one() {
+        let mut terminal = term("\x1b[?1002h\x1b[?1000l");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::Drag);
+        feed(&mut terminal, "\x1b[?1002l");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::None);
+    }
+
+    #[test]
+    fn the_mouse_format_does_not_depend_on_the_level() {
+        let mut terminal = term("\x1b[?1006h");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::None);
+        feed(&mut terminal, "\x1b[?1000h\x1b[?1000l");
+        assert_eq!(terminal.input_modes().mouse_format, MouseFormat::Sgr);
+    }
+
+    #[test]
+    fn a_full_reset_restores_the_input_modes() {
+        let terminal = term("\x1b[?1h\x1b=\x1b[?1004h\x1b[?1007l\x1b[?1003h\x1b[?1006h\x1bc");
+        assert_eq!(terminal.input_modes(), InputModes::default());
+    }
+
+    #[test]
+    fn switching_screens_keeps_the_input_modes() {
+        let mut terminal = term("\x1b[?1h\x1b[?1000h\x1b[?1049h");
+        assert!(terminal.input_modes().cursor_keys);
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::Click);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert!(terminal.input_modes().cursor_keys);
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::Click);
+    }
+
+    #[test]
+    fn input_modes_do_not_damage_rows_or_move_the_cursor() {
+        let mut terminal = term("hola");
+        terminal.clear_damage();
+        feed(
+            &mut terminal,
+            "\x1b[?1h\x1b=\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?1007l",
+        );
+        assert_eq!(terminal.damaged_rows().count(), 0);
+        assert_eq!(terminal.cursor(), (0, 4));
+    }
+
+    #[test]
+    fn vim_style_mouse_sequences_with_several_modes_at_once() {
+        let mut terminal = term("\x1b[?1006;1000h\x1b[?1002h");
+        let modes = terminal.input_modes();
+        assert_eq!(modes.mouse_level, MouseLevel::Drag);
+        assert_eq!(modes.mouse_format, MouseFormat::Sgr);
+        feed(&mut terminal, "\x1b[?1006;1000l\x1b[?1002l");
+        assert_eq!(terminal.input_modes().mouse_level, MouseLevel::None);
+        assert_eq!(terminal.input_modes().mouse_format, MouseFormat::Normal);
     }
 }
