@@ -5,4 +5,4 @@
 - [x] `utrr-app`: pasar el ajuste a winit y calcular `meta` con los `option` pulsados (R2, R3, R7)
 - [x] Probar a mano en la ventana real con la constante en `false` y en `left` (R2, R3)
 - [x] Corregir el valor por defecto en `configuracion.md` y la nota de `atajos.md`
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)

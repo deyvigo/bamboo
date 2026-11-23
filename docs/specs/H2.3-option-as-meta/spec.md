@@ -2,7 +2,7 @@
 
 Historia: [incremento-02-colores-cursor.md](../../historias/incremento-02-colores-cursor.md#h23-option-como-meta)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Un ajuste `macos-option-as-alt` decide si `option` envía Meta (`ESC` seguido de la tecla) o compone los caracteres especiales del teclado. Por defecto **no hace nada especial**: `option` compone caracteres (en un teclado español, `option+1` escribe `|`). Con el ajuste activado, las teclas con `option` envían `ESC` + el carácter, para atajos de zsh como `alt+b` y `alt+f`.
@@ -31,7 +31,7 @@ Un ajuste `macos-option-as-alt` decide si `option` envía Meta (`ESC` seguido de
 | Meta envía `ESC` + carácter | R3, R4 | Tests de `utrr-input`: `ESC b`, `ESC B`, `ESC` + `Ctrl+B`, y texto de varios bytes | Pasa (tests de `utrr-input`) |
 | `cmd` y las teclas con nombre no cambian | R5, R6 | Tests de `utrr-input` que ya existen más uno nuevo para `cmd`+`option` | Pasa (tests de `utrr-input`) |
 | Funciona en la ventana real | R2, R3 | Manual con la constante en `left`: `option` izquierdo + `b`/`f` mueve por palabras en zsh y el derecho escribe `\|`; y con la constante en `false`, `option+1` escribe `\|` | Pasa (comprobado por el usuario con `None` y con `Left`) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones tomadas
 1. **Por defecto no hace nada (R1, R2).** El usuario usa un teclado español, donde `option` escribe `|`, `@` y `#`; prefiere el comportamiento normal y activar Meta a propósito. Esto contradice el valor `left` que figuraba en [configuracion.md](../../configuracion.md), que se corrige junto con esta historia.
