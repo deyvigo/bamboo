@@ -2,7 +2,7 @@
 
 Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h42-recarga-en-caliente)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Con uTrr abierto, guardar el archivo `.conf` aplica los cambios sin reiniciar: tamaño de fuente, colores, paleta, padding y cursor. Un hilo vigila el archivo y avisa a la ventana; la ventana vuelve a leer la configuración, la compara con la que tiene y actualiza solo lo que cambió. En particular, el atlas de glifos solo se regenera si cambia el tamaño de la fuente.
@@ -63,7 +63,7 @@ Con uTrr abierto, guardar el archivo `.conf` aplica los cambios sin reiniciar: t
 | La señal recarga | R16 | Manual: cambiar el archivo sin guardarlo de forma que el vigilante lo vea (o con la vigilancia desactivada) y enviar `kill -USR2`; y test del manejo de la señal que pone el aviso en el bucle | Pasa (test: `SIGUSR2` llama al manejador; y con la aplicación real el registro muestra la recarga sin espera) |
 | CPU y memoria | R14 | `footprint` y CPU en reposo antes y después de la vigilancia, con el cursor fijo, registrado en [memoria.md](../../memoria.md); si suma más de 1 MB, se reconsidera | Pasa (ver `memoria.md`: 32,3 → 32,4 MB, +0,1 MB, y 0,00 s de CPU en 10 s) |
 | Documentación | R15 | `configuracion.md` y la plantilla de `--default` | Pasa |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **Dependencia nueva: `notify`, y un solo hilo.** Es la que ya recoge `arquitectura.md` para la vigilancia. En macOS usa FSEvents, que avisa en pocos milisegundos y sin sondeo, y trae su propio hilo; uTrr no añade otro, y el agrupado de ráfagas se hace en el bucle de eventos. Alternativa: mirar la fecha del archivo cada cierto tiempo; descartada porque obliga a un temporizador despierto y a elegir entre latencia y CPU (el plazo de 200 ms obligaría a sondear muchas veces por segundo). Se usa la 8.2 (8.2.2) y no la 9.0.0, que se publicó dos días antes de implementar la historia. Los hilos están bloqueados en reposo: coste esperado de cientos de KB, que se mide (R14) en lugar de suponerlo.

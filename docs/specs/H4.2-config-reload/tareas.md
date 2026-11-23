@@ -11,4 +11,4 @@
 - [x] Actualizar `configuracion.md` y la plantilla (R15)
 - [x] Comprobación manual en la ventana real, con `vim` y otro editor, y la latencia (R4–R9, R13)
 - [x] `footprint` y CPU en reposo (R14)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
