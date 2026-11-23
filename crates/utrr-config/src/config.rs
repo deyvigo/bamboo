@@ -1,0 +1,131 @@
+use crate::Color;
+
+/// The shape of the cursor at startup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+/// The settings of the `.conf` file that uTrr applies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// The families asked for. Read and validated, not applied yet.
+    pub font_family: Vec<String>,
+    /// Font size in points.
+    pub font_size: f32,
+    pub background: Color,
+    pub foreground: Color,
+    /// `None` follows the foreground.
+    pub cursor_color: Option<Color>,
+    /// The 256-color palette: 16 ANSI colors, the 6×6×6 cube and 24 grays.
+    pub palette: [Color; 256],
+    /// Horizontal and vertical window padding, in points.
+    pub padding: (u32, u32),
+    pub cursor_shape: CursorShape,
+    pub cursor_blink: bool,
+}
+
+/// The 16 ANSI colors: eight normal, then eight bright.
+const ANSI: [u32; 16] = [
+    0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6, // normal
+    0x414868, 0xff899d, 0x9fe044, 0xfaba4a, 0x8db0ff, 0xc7a9ff, 0xa4daff, 0xc0caf5, // bright
+];
+
+/// The six intensities of each channel of the 6×6×6 color cube.
+const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+/// The default palette.
+pub(crate) fn default_palette() -> [Color; 256] {
+    let mut palette = [Color::default(); 256];
+    for (index, entry) in palette.iter_mut().enumerate() {
+        *entry = match index {
+            0..=15 => Color::from_hex(ANSI[index]),
+            16..=231 => {
+                let n = index - 16;
+                Color {
+                    r: CUBE_LEVELS[n / 36],
+                    g: CUBE_LEVELS[n / 6 % 6],
+                    b: CUBE_LEVELS[n % 6],
+                }
+            }
+            _ => {
+                let gray = 8 + 10 * (index - 232) as u8;
+                Color {
+                    r: gray,
+                    g: gray,
+                    b: gray,
+                }
+            }
+        };
+    }
+    palette
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            font_family: Vec::new(),
+            font_size: 14.0,
+            background: Color::from_hex(0x1a1b26),
+            foreground: Color::from_hex(0xc0caf5),
+            cursor_color: None,
+            palette: default_palette(),
+            padding: (8, 6),
+            cursor_shape: CursorShape::Block,
+            cursor_blink: true,
+        }
+    }
+}
+
+impl Config {
+    /// The cursor color: the one set, or the foreground.
+    pub fn cursor_color(&self) -> Color {
+        self.cursor_color.unwrap_or(self.foreground)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_what_the_application_used_before() {
+        let config = Config::default();
+        assert_eq!(config.font_size, 14.0);
+        assert_eq!(config.background, Color::from_hex(0x1a1b26));
+        assert_eq!(config.foreground, Color::from_hex(0xc0caf5));
+        assert_eq!(config.cursor_color(), Color::from_hex(0xc0caf5));
+        assert_eq!(config.padding, (8, 6));
+        assert_eq!(config.cursor_shape, CursorShape::Block);
+        assert!(config.cursor_blink);
+        assert!(config.font_family.is_empty());
+    }
+
+    #[test]
+    fn the_cursor_follows_the_foreground_until_it_is_set() {
+        let mut config = Config {
+            foreground: Color::from_hex(0x112233),
+            ..Config::default()
+        };
+        assert_eq!(config.cursor_color(), Color::from_hex(0x112233));
+        config.cursor_color = Some(Color::from_hex(0xaabbcc));
+        assert_eq!(config.cursor_color(), Color::from_hex(0xaabbcc));
+    }
+
+    #[test]
+    fn the_default_palette_has_the_ansi_cube_and_grays() {
+        let palette = default_palette();
+        assert_eq!(palette[0], Color::from_hex(0x15161e));
+        assert_eq!(palette[1], Color::from_hex(0xf7768e));
+        assert_eq!(palette[15], Color::from_hex(0xc0caf5));
+        assert_eq!(palette[16], Color::from_hex(0x000000));
+        assert_eq!(palette[21], Color::from_hex(0x0000ff));
+        assert_eq!(palette[196], Color::from_hex(0xff0000));
+        assert_eq!(palette[231], Color::from_hex(0xffffff));
+        assert_eq!(palette[232], Color::from_hex(0x080808));
+        assert_eq!(palette[255], Color::from_hex(0xeeeeee));
+    }
+}

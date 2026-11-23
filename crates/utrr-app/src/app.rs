@@ -7,7 +7,7 @@ use utrr_font::Font;
 use utrr_input::{Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta};
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
-    BlinkStyle, GridSettings, Renderer, Rgb, grid_dimensions, grid_pixel_size, min_window_size,
+    BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding,
 };
 use utrr_term::{Processor, Terminal};
@@ -23,6 +23,7 @@ use winit::{
 
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::pointer::{self, Pointer};
+use crate::settings::Settings;
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
 const INITIAL_ROWS: usize = 24;
@@ -30,14 +31,6 @@ const INITIAL_COLS: usize = 80;
 /// The window cannot be made smaller than this many rows and columns.
 const MIN_ROWS: usize = 10;
 const MIN_COLS: usize = 40;
-
-/// Default colors and font. They will come from the config in increment 4.
-const BACKGROUND: Rgb = Rgb::from_hex(0x1a1b26);
-const FOREGROUND: Rgb = Rgb::from_hex(0xc0caf5);
-const CURSOR: Rgb = Rgb::from_hex(0xc0caf5);
-const FONT_SIZE_PT: f32 = 14.0;
-/// Horizontal and vertical window padding, in points.
-const PADDING_PT: (f32, f32) = (8.0, 6.0);
 
 /// Window size in logical pixels before the font is known; it is fitted to the initial
 /// grid right away.
@@ -83,7 +76,11 @@ struct Gui {
 }
 
 impl Gui {
-    fn new(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>) -> anyhow::Result<Self> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        proxy: EventLoopProxy<UserEvent>,
+        settings: &Settings,
+    ) -> anyhow::Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("uTrr")
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
@@ -92,13 +89,13 @@ impl Gui {
         let scale_factor = window.scale_factor();
 
         // Size the window to fit the grid exactly, now that the cell size is known.
-        let font = Font::load(FONT_SIZE_PT, scale_factor)?;
-        let size = initial_window_size(&font, scale_factor);
+        let font = Font::load(settings.font_size_pt, scale_factor)?;
+        let size = initial_window_size(&font, scale_factor, settings.padding_pt);
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
             (size.width, size.height),
             font.cell_metrics(),
-            scaled_padding(PADDING_PT, scale_factor),
+            scaled_padding(settings.padding_pt, scale_factor),
         );
         tracing::info!(
             width = size.width,
@@ -117,22 +114,32 @@ impl Gui {
             GridSettings {
                 rows,
                 cols,
-                font_size_pt: FONT_SIZE_PT,
+                font_size_pt: settings.font_size_pt,
                 scale_factor,
-                padding_pt: PADDING_PT,
-                background: BACKGROUND,
-                foreground: FOREGROUND,
-                cursor: CURSOR,
+                padding_pt: settings.padding_pt,
+                background: settings.background,
+                foreground: settings.foreground,
+                cursor: settings.cursor,
+                palette: settings.palette.clone(),
             },
         )?;
 
         renderer.set_blink_style(CURSOR_BLINK_STYLE);
 
         let mut terminal = Terminal::new(rows, cols);
+        terminal.set_default_cursor_style(settings.cursor_style);
         // What the terminal needs to answer the queries of the programs.
         terminal.set_default_colors(
-            [FOREGROUND.r, FOREGROUND.g, FOREGROUND.b],
-            [BACKGROUND.r, BACKGROUND.g, BACKGROUND.b],
+            [
+                settings.foreground.r,
+                settings.foreground.g,
+                settings.foreground.b,
+            ],
+            [
+                settings.background.r,
+                settings.background.g,
+                settings.background.b,
+            ],
         );
         let cell = renderer.cell_metrics();
         terminal.set_cell_pixels(cell.width, cell.height);
@@ -448,8 +455,12 @@ fn winit_option_as_alt(setting: OptionAsMeta) -> OptionAsAlt {
 }
 
 /// The window size that fits the initial grid and its padding exactly.
-fn initial_window_size(font: &Font, scale_factor: f64) -> PhysicalSize<u32> {
-    let padding = scaled_padding(PADDING_PT, scale_factor);
+fn initial_window_size(
+    font: &Font,
+    scale_factor: f64,
+    padding_pt: (f32, f32),
+) -> PhysicalSize<u32> {
+    let padding = scaled_padding(padding_pt, scale_factor);
     let (width, height) = grid_pixel_size(font.cell_metrics(), INITIAL_ROWS, INITIAL_COLS, padding);
     PhysicalSize::new(width, height)
 }
@@ -580,14 +591,16 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
 /// Application state driven by the winit event loop.
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
+    settings: Settings,
     gui: Option<Gui>,
     error: Option<anyhow::Error>,
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+    pub fn new(proxy: EventLoopProxy<UserEvent>, settings: Settings) -> Self {
         Self {
             proxy,
+            settings,
             gui: None,
             error: None,
         }
@@ -604,7 +617,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gui.is_some() {
             return;
         }
-        match Gui::new(event_loop, self.proxy.clone()) {
+        match Gui::new(event_loop, self.proxy.clone(), &self.settings) {
             Ok(gui) => self.gui = Some(gui),
             Err(error) => {
                 self.error = Some(error);

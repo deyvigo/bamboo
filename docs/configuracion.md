@@ -10,16 +10,21 @@ En orden de prioridad:
 2. `$XDG_CONFIG_HOME/utrr/utrr.conf`
 3. `~/.config/utrr/utrr.conf`
 
-Sin archivo, uTrr arranca con los valores por defecto.
+Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no existe se avisa y se siguen buscando los demás. Sin archivo, uTrr arranca con los valores por defecto.
+
+### Qué se aplica hoy
+
+El archivo se lee al arrancar (la recarga en caliente es H4.2). De las claves de abajo se aplican `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style` y `cursor-blink`. `font-family` se lee y se valida, pero no elige la fuente hasta el incremento 5. El resto se acepta y se ignora.
 
 ## Sintaxis
 
 - `clave = valor`, una por línea. Se ignoran los espacios alrededor de `=`.
-- `#` inicia un comentario.
+- Un comentario empieza con `#` al principio de la línea, o con un `#` precedido de un espacio y seguido de otro espacio o del final de la línea. Así `#1a1b26` es un color y `# nota` es un comentario.
 - Las claves repetibles (`keybind`, `font-family`, `palette`) se acumulan en orden.
 - `clave =` (vacío) restablece el valor por defecto.
 - `include = ruta.conf` carga otro archivo (útil para temas).
-- Los errores **no abortan** el arranque: la línea inválida se registra con su número y se muestra un aviso en la interfaz.
+- Los errores **no abortan** el arranque: la línea inválida se registra con su número (el aviso en la interfaz llega en H4.3) y el resto del archivo se aplica.
+- Las claves de esta página que uTrr aún no aplica se ignoran sin aviso.
 - **Recarga en caliente** al guardar el archivo y con la acción `reload_config`.
 
 ## Referencia de claves

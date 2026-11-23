@@ -1,0 +1,477 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::keys::{PENDING, find};
+use crate::{Config, Warning};
+
+/// Cuts a comment off a line: a `#` that starts the line, or one that follows a space
+/// and is followed by a space or the end of the line. That keeps `#1a1b26` a color.
+fn strip_comment(line: &str) -> &str {
+    let mut previous = None;
+    let mut chars = line.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '#' {
+            let after_space = previous.is_none_or(|p: char| p.is_whitespace());
+            let before_space = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+            if previous.is_none() || (after_space && before_space) {
+                return &line[..index];
+            }
+        }
+        previous = Some(ch);
+    }
+    line
+}
+
+/// Reads the text of a configuration file. Lines with a mistake are skipped and reported
+/// with their number; the rest is applied.
+pub fn parse(text: &str) -> (Config, Vec<Warning>) {
+    let mut config = Config::default();
+    let mut warnings = Vec::new();
+    // A key that is not repeatable and appears again keeps the last value; a repeatable
+    // one that has just been reset starts again from nothing.
+    for (index, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let number = index + 1;
+        let mut warn = |message: String| {
+            warnings.push(Warning {
+                line: Some(number),
+                message,
+            });
+        };
+        let Some((name, value)) = line.split_once('=') else {
+            warn(format!("expected `key = value`, found `{line}`"));
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        let Some(key) = find(name) else {
+            if !PENDING.contains(&name) {
+                warn(format!("unknown key `{name}`"));
+            }
+            continue;
+        };
+        if value.is_empty() {
+            (key.reset)(&mut config);
+        } else if let Err(message) = (key.apply)(&mut config, value) {
+            warn(message);
+        }
+    }
+    (config, warnings)
+}
+
+/// The places a configuration file may be, in order of priority.
+fn candidates(env: &dyn Fn(&str) -> Option<String>) -> Vec<(PathBuf, bool)> {
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
+    let mut paths = Vec::new();
+    if let Some(path) = set("UTRR_CONFIG") {
+        paths.push((PathBuf::from(path), true));
+    }
+    if let Some(dir) = set("XDG_CONFIG_HOME") {
+        paths.push((Path::new(&dir).join("utrr/utrr.conf"), false));
+    }
+    if let Some(home) = set("HOME") {
+        paths.push((Path::new(&home).join(".config/utrr/utrr.conf"), false));
+    }
+    paths
+}
+
+/// Finds and reads the configuration, looking at `$UTRR_CONFIG`,
+/// `$XDG_CONFIG_HOME/utrr/utrr.conf` and `~/.config/utrr/utrr.conf`, and using the first
+/// file that exists. `env` and `read` stand for the environment and the file system.
+pub fn load_with(
+    env: &dyn Fn(&str) -> Option<String>,
+    read: &dyn Fn(&Path) -> io::Result<String>,
+) -> (Config, Vec<Warning>) {
+    let mut warnings = Vec::new();
+    for (path, explicit) in candidates(env) {
+        match read(&path) {
+            Ok(text) => {
+                let (config, mut found) = parse(&text);
+                warnings.append(&mut found);
+                return (config, warnings);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if explicit {
+                    warnings.push(Warning {
+                        line: None,
+                        message: format!(
+                            "$UTRR_CONFIG points to {}, which does not exist",
+                            path.display()
+                        ),
+                    });
+                }
+            }
+            Err(error) => {
+                warnings.push(Warning {
+                    line: None,
+                    message: format!("cannot read {}: {error}", path.display()),
+                });
+                return (Config::default(), warnings);
+            }
+        }
+    }
+    (Config::default(), warnings)
+}
+
+/// [`load_with`] on the real environment and file system.
+pub fn load() -> (Config, Vec<Warning>) {
+    load_with(&|name| std::env::var(name).ok(), &|path| {
+        std::fs::read_to_string(path)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::{Color, CursorShape, default_template, effective};
+
+    fn messages(warnings: &[Warning]) -> Vec<String> {
+        warnings.iter().map(ToString::to_string).collect()
+    }
+
+    // --- comments and syntax (R3, R4, R5) ---
+
+    #[test]
+    fn an_empty_file_or_one_with_only_comments_is_the_default() {
+        for text in ["", "\n\n", "# a comment\n   # another\n"] {
+            let (config, warnings) = parse(text);
+            assert_eq!(config, Config::default(), "{text:?}");
+            assert!(warnings.is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn spaces_around_the_parts_are_ignored() {
+        let (config, warnings) = parse("  font-size   =   18  \nbackground=#000000\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.font_size, 18.0);
+        assert_eq!(config.background, Color::from_hex(0));
+    }
+
+    #[test]
+    fn a_hash_is_a_comment_at_the_start_or_between_spaces() {
+        let (config, warnings) = parse(
+            "font-size = 20   # the size\ncursor-blink = false # no blink\n# font-size = 30\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.font_size, 20.0);
+        assert!(!config.cursor_blink);
+    }
+
+    #[test]
+    fn a_hash_in_a_color_is_not_a_comment() {
+        let (config, warnings) = parse("background = #101010 # dark\nforeground=#ffffff\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.background, Color::from_hex(0x101010));
+        assert_eq!(config.foreground, Color::from_hex(0xffffff));
+    }
+
+    #[test]
+    fn an_empty_value_brings_back_the_default() {
+        let (config, warnings) =
+            parse("font-size = 30\nfont-size =\ncursor-color = #112233\ncursor-color =\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.font_size, 14.0);
+        assert_eq!(config.cursor_color, None);
+    }
+
+    #[test]
+    fn the_last_value_of_a_key_wins() {
+        let (config, _) = parse("font-size = 10\nfont-size = 12\n");
+        assert_eq!(config.font_size, 12.0);
+    }
+
+    #[test]
+    fn palette_entries_accumulate_and_the_last_of_each_number_wins() {
+        let (config, warnings) =
+            parse("palette = 1=#111111\npalette = 2=#222222\npalette = 1=#333333\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.palette[1], Color::from_hex(0x333333));
+        assert_eq!(config.palette[2], Color::from_hex(0x222222));
+        assert_eq!(config.palette[3], Config::default().palette[3]);
+    }
+
+    #[test]
+    fn an_empty_palette_brings_back_the_whole_default() {
+        let (config, _) = parse("palette = 1=#111111\npalette =\n");
+        assert_eq!(config.palette, Config::default().palette);
+    }
+
+    #[test]
+    fn font_families_accumulate_in_order() {
+        let (config, warnings) =
+            parse("font-family = Fira Code\nfont-family = Symbols Nerd Font # fallback\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.font_family, ["Fira Code", "Symbols Nerd Font"]);
+        let (config, _) = parse("font-family = A\nfont-family =\nfont-family = B\n");
+        assert_eq!(config.font_family, ["B"]);
+    }
+
+    // --- values (R7–R11) ---
+
+    #[test]
+    fn every_key_takes_a_valid_value() {
+        let (config, warnings) = parse(
+            "font-size = 11.5\nbackground = #010203\nforeground = #040506\ncursor-color = #070809\n\
+             window-padding-x = 12\nwindow-padding-y = 0\ncursor-style = bar\ncursor-blink = false\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.font_size, 11.5);
+        assert_eq!(config.background, Color::from_hex(0x010203));
+        assert_eq!(config.foreground, Color::from_hex(0x040506));
+        assert_eq!(config.cursor_color(), Color::from_hex(0x070809));
+        assert_eq!(config.padding, (12, 0));
+        assert_eq!(config.cursor_shape, CursorShape::Bar);
+        assert!(!config.cursor_blink);
+    }
+
+    #[test]
+    fn the_limits_are_accepted() {
+        let (config, warnings) = parse(
+            "font-size = 4\nwindow-padding-x = 256\npalette = 0=#000001\npalette = 255=#000002\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.font_size, 4.0);
+        assert_eq!(config.padding.0, 256);
+        assert_eq!(config.palette[255], Color::from_hex(2));
+        let (config, warnings) = parse("font-size = 128\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.font_size, 128.0);
+    }
+
+    #[test]
+    fn values_out_of_range_or_malformed_are_rejected_and_keep_the_default() {
+        for text in [
+            "font-size = 3.9",
+            "font-size = 128.1",
+            "font-size = big",
+            "font-size = NaN",
+            "font-size = inf",
+            "background = red",
+            "background = #12345",
+            "cursor-color = 123456",
+            "window-padding-x = 257",
+            "window-padding-y = -1",
+            "window-padding-x = 1.5",
+            "cursor-style = ibeam",
+            "cursor-blink = yes",
+            "palette = 256=#000000",
+            "palette = x=#000000",
+            "palette = 1=000000",
+            "palette = 1",
+        ] {
+            let (config, warnings) = parse(text);
+            assert_eq!(config, Config::default(), "{text}");
+            assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+            assert_eq!(warnings[0].line, Some(1), "{text}");
+        }
+    }
+
+    // --- errors that do not stop the rest (R6) ---
+
+    #[test]
+    fn each_mistake_is_reported_with_its_line_and_the_rest_is_applied() {
+        let (config, warnings) = parse(
+            "font-size = 16\nthis line has no equals\nunknown-key = 1\nbackground = nope\ncursor-style = bar\n",
+        );
+        assert_eq!(config.font_size, 16.0);
+        assert_eq!(config.cursor_shape, CursorShape::Bar);
+        let lines: Vec<_> = warnings.iter().map(|warning| warning.line).collect();
+        assert_eq!(lines, [Some(2), Some(3), Some(4)]);
+        let text = messages(&warnings);
+        assert!(text[0].contains("expected `key = value`"), "{}", text[0]);
+        assert!(text[1].contains("unknown key `unknown-key`"), "{}", text[1]);
+        assert!(text[2].contains("#rrggbb"), "{}", text[2]);
+    }
+
+    #[test]
+    fn line_numbers_count_comments_and_blank_lines() {
+        let (_, warnings) = parse("# one\n\n# three\nbad line\n");
+        assert_eq!(warnings[0].line, Some(4));
+    }
+
+    #[test]
+    fn documented_keys_that_are_not_applied_yet_do_not_warn() {
+        let (config, warnings) = parse(
+            "shell = /bin/zsh\nkeybind = cmd+t=new_tab\nsidebar-width = 220\nmacos-option-as-alt = left\n\
+             font-features = calt, liga\nbackground-opacity = 0.9\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn the_example_file_of_the_documentation_reads_without_warnings() {
+        let text = include_str!("../../../docs/ejemplos/utrr.conf");
+        let (config, warnings) = parse(text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.font_family,
+            ["FantasqueSansM Nerd Font", "Symbols Nerd Font"]
+        );
+        assert_eq!(config.palette[1], Color::from_hex(0xf7768e));
+    }
+
+    // --- location (R1, R2) ---
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_string())
+        }
+    }
+
+    fn files(files: &[(&str, &str)]) -> impl Fn(&Path) -> io::Result<String> {
+        let map: HashMap<PathBuf, String> = files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), (*text).to_string()))
+            .collect();
+        move |path| {
+            map.get(path)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
+    }
+
+    const ENV: &[(&str, &str)] = &[
+        ("UTRR_CONFIG", "/custom/my.conf"),
+        ("XDG_CONFIG_HOME", "/xdg"),
+        ("HOME", "/home/me"),
+    ];
+    const ALL: &[(&str, &str)] = &[
+        ("/custom/my.conf", "font-size = 10"),
+        ("/xdg/utrr/utrr.conf", "font-size = 11"),
+        ("/home/me/.config/utrr/utrr.conf", "font-size = 12"),
+    ];
+
+    #[test]
+    fn utrr_config_wins_over_the_others() {
+        let (config, warnings) = load_with(&env(ENV), &files(ALL));
+        assert_eq!(config.font_size, 10.0);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn then_xdg_config_home_and_then_the_home_directory() {
+        let (config, _) = load_with(&env(&ENV[1..]), &files(ALL));
+        assert_eq!(config.font_size, 11.0);
+        let (config, _) = load_with(&env(&ENV[2..]), &files(ALL));
+        assert_eq!(config.font_size, 12.0);
+    }
+
+    #[test]
+    fn empty_variables_are_skipped() {
+        let vars = [
+            ("UTRR_CONFIG", ""),
+            ("XDG_CONFIG_HOME", ""),
+            ("HOME", "/home/me"),
+        ];
+        let (config, warnings) = load_with(&env(&vars), &files(ALL));
+        assert_eq!(config.font_size, 12.0);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn a_missing_utrr_config_warns_and_goes_on() {
+        let present = &ALL[1..];
+        let (config, warnings) = load_with(&env(ENV), &files(present));
+        assert_eq!(config.font_size, 11.0);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].line, None);
+        assert!(warnings[0].message.contains("/custom/my.conf"));
+    }
+
+    #[test]
+    fn a_missing_file_in_the_usual_places_is_silent() {
+        let (config, warnings) = load_with(&env(&ENV[1..]), &files(&[]));
+        assert_eq!(config, Config::default());
+        assert!(warnings.is_empty());
+        let (config, warnings) = load_with(&env(&[]), &files(ALL));
+        assert_eq!(config, Config::default());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_file_warns_and_gives_the_defaults() {
+        let read = |path: &Path| -> io::Result<String> {
+            if path == Path::new("/custom/my.conf") {
+                Err(io::Error::from(io::ErrorKind::InvalidData))
+            } else {
+                Ok("font-size = 12".to_string())
+            }
+        };
+        let (config, warnings) = load_with(&env(ENV), &read);
+        assert_eq!(
+            config,
+            Config::default(),
+            "it does not fall back to another file"
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("cannot read /custom/my.conf"));
+    }
+
+    #[test]
+    fn warnings_of_the_file_come_after_those_of_the_search() {
+        let present = [("/xdg/utrr/utrr.conf", "bogus = 1")];
+        let (_, warnings) = load_with(&env(ENV), &files(&present));
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0].line, None);
+        assert_eq!(warnings[1].line, Some(1));
+    }
+
+    // --- the text of the commands (R15, R17) ---
+
+    #[test]
+    fn the_default_template_reads_back_as_the_default_without_warnings() {
+        let template = default_template();
+        let (config, warnings) = parse(&template);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn the_template_describes_every_key() {
+        let template = default_template();
+        for key in crate::keys::KEYS {
+            assert!(template.contains(key.name), "{}", key.name);
+            assert!(template.contains(key.description), "{}", key.name);
+            assert!(template.contains(key.template), "{}", key.name);
+        }
+        assert!(template.starts_with("# uTrr configuration."));
+    }
+
+    #[test]
+    fn the_effective_default_reads_back_as_the_default() {
+        let text = effective(&Config::default());
+        let (config, warnings) = parse(&text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config, Config::default());
+        assert!(text.contains("font-size = 14\n"));
+        assert!(text.contains("background = #1a1b26\n"));
+        assert!(
+            !text.lines().any(|line| line.starts_with("palette =")),
+            "an unchanged palette prints no entries"
+        );
+    }
+
+    #[test]
+    fn the_effective_configuration_reads_back_as_the_same_one() {
+        let (config, _) = parse(
+            "font-size = 13.5\nfont-family = A\nfont-family = B\nbackground = #000000\n\
+             cursor-color = #ff00ff\nwindow-padding-x = 20\ncursor-style = underline\n\
+             cursor-blink = false\npalette = 4=#123456\npalette = 200=#abcdef\n",
+        );
+        let text = effective(&config);
+        let (again, warnings) = parse(&text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(again, config);
+        assert!(text.contains("palette = 4=#123456\n"));
+        assert!(text.contains("palette = 200=#abcdef\n"));
+    }
+}
