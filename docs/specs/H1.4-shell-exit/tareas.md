@@ -7,4 +7,4 @@
 - [x] Prueba con la aplicación real: shell de prueba que sale, y `SIGTERM` con un trabajo en segundo plano (R1, R6)
 - [x] Verificación manual: `exit`, `Ctrl+D`, cerrar la ventana con un comando en marcha (R1, R4, R6)
 - [x] Medir RSS y CPU en reposo y registrarlo en `memoria.md` (R7, R8)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)

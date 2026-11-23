@@ -39,4 +39,4 @@ Cuando la shell termina (`exit`, `Ctrl+D`, una señal o un fallo), la ventana se
 | No quedan procesos en el grupo de la shell | R5 | Test de `utrr-pty`: tras `sh -c 'sleep 30 & exit'` y descartar, `sleep` ya no existe | Pasa (test y prueba con la aplicación real: no queda `sleep` tras salir la shell) |
 | Sin zombis | R3, R4 | Los tests anteriores comprueban `kill(pid, 0)` = `ESRCH` | Pasa (los tests comprueban que los procesos desaparecen) |
 | Sin espera activa y memoria | R7, R8 | `footprint` y CPU en reposo con la aplicación abierta (≤ 35 MB, 0,0 %), registrado en [memoria.md](../../memoria.md) | Pasa (31 MB de *footprint*, CPU en reposo 0,0 %; el hilo de espera bloquea en `wait`, sin *polling*) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa en local (131 tests); falta la CI tras el push |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (131 tests en local y CI en verde) |
