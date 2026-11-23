@@ -2,11 +2,15 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use rustix::fs::OFlags;
 use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
 
@@ -16,24 +20,64 @@ use crate::{Size, SpawnOptions};
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// Stack of the reader thread. The buffer lives on the heap to leave room for parsers.
 const READER_STACK_SIZE: usize = 256 * 1024;
+const WAITER_STACK_SIZE: usize = 64 * 1024;
+
+/// How long a shell gets to react to `SIGHUP` before it is killed.
+const HANGUP_GRACE: Duration = Duration::from_millis(500);
+/// How long to wait for a killed shell to be reaped.
+const KILL_GRACE: Duration = Duration::from_secs(1);
+
+/// Whether the child has exited, shared with the thread that waits for it.
+#[derive(Default)]
+struct ExitState {
+    exited: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl ExitState {
+    fn mark_exited(&self) {
+        *self.exited.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    fn has_exited(&self) -> bool {
+        *self.exited.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until the child has exited or `timeout` passes; returns whether it exited.
+    fn wait_for_exit(&self, timeout: Duration) -> bool {
+        let guard = self.exited.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |exited| !*exited)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard
+    }
+}
 
 /// A child process attached to a pseudo-terminal.
 ///
-/// Dropping it closes the terminal, terminates the child and reaps it.
+/// Dropping it terminates the child and whatever it started, closes the terminal and
+/// reaps the child, so nothing is left behind.
 pub struct Pty {
     master: File,
-    child: Child,
+    /// The child's pid. The child is a session leader, so this is also its process
+    /// group id.
+    pid: Pid,
+    state: Arc<ExitState>,
 }
 
 impl Pty {
     /// Runs `options.program` in a new PTY.
     ///
     /// `on_data` receives every chunk read from the terminal, on the reader thread.
-    /// `on_exit` runs once when the terminal closes, after the last chunk.
+    /// `on_exit` runs once, on its own thread, after the child has exited and been reaped.
+    /// It does not wait for the terminal to close, so a background process that keeps it
+    /// open does not delay it. The status is `None` if waiting for the child failed.
     pub fn spawn(
         options: &SpawnOptions,
         mut on_data: impl FnMut(&[u8]) + Send + 'static,
-        on_exit: impl FnOnce() + Send + 'static,
+        on_exit: impl FnOnce(Option<ExitStatus>) + Send + 'static,
     ) -> io::Result<Self> {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
         // macOS has no O_CLOEXEC for openpt, so set it right after.
@@ -75,7 +119,11 @@ impl Pty {
                 Ok(())
             });
         }
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        let pid = i32::try_from(child.id())
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other("the child has an invalid pid"))?;
         // The parent must not keep the slave open or it would never see EOF.
         drop(command);
 
@@ -99,18 +147,35 @@ impl Pty {
                         }
                     }
                 }
-                on_exit();
+            })?;
+
+        let state = Arc::new(ExitState::default());
+        let waiter_state = Arc::clone(&state);
+        thread::Builder::new()
+            .name("utrr-pty-waiter".into())
+            .stack_size(WAITER_STACK_SIZE)
+            .spawn(move || {
+                let status = match child.wait() {
+                    Ok(status) => Some(status),
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to wait for the child process");
+                        None
+                    }
+                };
+                waiter_state.mark_exited();
+                on_exit(status);
             })?;
 
         Ok(Self {
             master: File::from(master),
-            child,
+            pid,
+            state,
         })
     }
 
     /// The process id of the child.
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.pid.as_raw_nonzero().get().unsigned_abs()
     }
 
     /// Tells the terminal its new size in cells. The kernel then sends `SIGWINCH` to
@@ -138,16 +203,38 @@ impl Pty {
 
 impl Drop for Pty {
     fn drop(&mut self) {
+        if !self.state.has_exited() {
+            // The shell is a session leader, so its pid is also its group id. An
+            // interactive shell forwards `SIGHUP` to its jobs, which sit in groups of
+            // their own, and then exits.
+            signal_group(self.pid, Signal::HUP);
+            if !self.state.wait_for_exit(HANGUP_GRACE) {
+                tracing::warn!("the shell ignored SIGHUP, killing it");
+                signal_group(self.pid, Signal::KILL);
+                if let Err(error) = kill_process(self.pid, Signal::KILL)
+                    && error != rustix::io::Errno::SRCH
+                {
+                    tracing::warn!(%error, "failed to kill the child process");
+                }
+                if !self.state.wait_for_exit(KILL_GRACE) {
+                    tracing::warn!("the child process did not exit after SIGKILL");
+                }
+            }
+        }
+        // Anything the shell left in its own group (it has been reaped, so the group
+        // id cannot belong to a living process unless it still has members).
+        signal_group(self.pid, Signal::KILL);
         // The reader thread is detached on purpose: a background job that outlives the
         // shell can keep the terminal open, and waiting for it here would hang. The
         // thread ends by itself when the last user of the terminal goes away.
-        if let Err(error) = self.child.kill()
-            && error.kind() != io::ErrorKind::InvalidInput
-        {
-            tracing::warn!(%error, "failed to terminate the child process");
-        }
-        if let Err(error) = self.child.wait() {
-            tracing::warn!(%error, "failed to reap the child process");
-        }
+    }
+}
+
+/// Sends `signal` to the process group `group`, ignoring a group that is already gone.
+fn signal_group(group: Pid, signal: Signal) {
+    if let Err(error) = kill_process_group(group, signal)
+        && error != rustix::io::Errno::SRCH
+    {
+        tracing::warn!(%error, ?signal, "failed to signal the process group");
     }
 }
