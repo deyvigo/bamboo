@@ -12,7 +12,7 @@ El orden de las historias es el de la implementación: cada una desbloquea a la 
 Como usuario, quiero que las aplicaciones que dividen la pantalla (`less`, `vim`) se dibujen bien, con su región de scroll y sus modos de pantalla.
 - **CA**: región de scroll (`CSI r`, DECSTBM): el scroll, `IL` y `DL` actúan solo dentro de la región; `SU` y `SD` desplazan la región.
 - **CA**: modos DECAWM (ajuste de línea) y DECOM (origen relativo a la región).
-- **CA**: `ESC 7` y `ESC 8` guardan y restauran el cursor, con su estilo y la forma del cursor (pendiente de H2.2).
+- **CA**: `ESC 7` y `ESC 8` guardan y restauran el cursor, con su estilo. La forma del cursor (DECSCUSR) no se guarda: es del terminal, como en xterm.
 - **CA**: borrado selectivo (`DECSED`, `DECSEL`).
 
 ### H3.2 Pantalla alternativa
