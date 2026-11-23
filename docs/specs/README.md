@@ -38,7 +38,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H2.4 Animación del parpadeo | [H2.4-cursor-animation](H2.4-cursor-animation/spec.md) | Verificada |
 | H3.1 Regiones de scroll y modos | [H3.1-scroll-regions](H3.1-scroll-regions/spec.md) | Verificada |
 | H3.2 Pantalla alternativa | [H3.2-alt-screen](H3.2-alt-screen/spec.md) | Verificada |
-| H3.3 Consultas del terminal | [H3.3-terminal-queries](H3.3-terminal-queries/spec.md) | En curso |
+| H3.3 Consultas del terminal | [H3.3-terminal-queries](H3.3-terminal-queries/spec.md) | Verificada |
 | H3.4 Teclas de aplicación y ratón | [H3.4-app-keys-mouse](H3.4-app-keys-mouse/spec.md) | Verificada |
 | H4.1 Archivo de configuración | [H4.1-config-file](H4.1-config-file/spec.md) | Verificada |
 

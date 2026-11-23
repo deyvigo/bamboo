@@ -231,6 +231,8 @@ pub(crate) struct GridRenderer {
     row_bytes: Vec<u8>,
     /// Rebuild every row on the next frame, for example after the atlas changed.
     force_all: bool,
+    /// DECSCNM is on: the default text and background colors are drawn swapped.
+    reversed: bool,
     cursor_state: CursorState,
     /// The cell under the cursor, drawn over the grid: the full-size instance and, with
     /// the expand style, one per animation step.
@@ -385,6 +387,7 @@ impl GridRenderer {
             surface_size,
             padding,
             force_all: true,
+            reversed: false,
             cursor_state: CursorState {
                 focused: true,
                 level: 1.0,
@@ -431,6 +434,20 @@ impl GridRenderer {
         self.padding
     }
 
+    /// The default text and background colors as they are drawn: swapped under DECSCNM.
+    fn default_colors(&self) -> (Rgb, Rgb) {
+        if self.reversed {
+            (self.settings.background, self.settings.foreground)
+        } else {
+            (self.settings.foreground, self.settings.background)
+        }
+    }
+
+    /// The background of the window and of the cells with the default background.
+    pub fn background(&self) -> Rgb {
+        self.default_colors().1
+    }
+
     fn write_uniforms(&self, queue: &wgpu::Queue) {
         let metrics = self.font.cell_metrics();
         let bytes = uniform_bytes(
@@ -440,7 +457,7 @@ impl GridRenderer {
             self.atlas.layout().per_row,
             metrics.baseline,
             pack_color(self.settings.cursor),
-            pack_color(self.settings.background),
+            pack_color(self.background()),
         );
         queue.write_buffer(&self.uniform_buffer, 0, &bytes);
     }
@@ -541,6 +558,11 @@ impl GridRenderer {
             (self.settings.rows, self.settings.cols),
             "the terminal size must match the grid settings"
         );
+        if terminal.reverse_screen() != self.reversed {
+            self.reversed = terminal.reverse_screen();
+            self.force_all = true;
+            self.write_uniforms(queue);
+        }
         self.collect_dirty_rows(terminal);
         let mut degrade = false;
         let mut index = 0;
@@ -638,17 +660,18 @@ impl GridRenderer {
         degrade: bool,
     ) -> Result<CellInstance, AtlasFull> {
         let settings = &self.settings;
+        let (default_fg, default_bg) = self.default_colors();
         let cell = terminal.grid().cell(row, col);
         let mut look = CellLook::new(
             terminal.styles().get(cell.style),
-            settings.foreground,
-            settings.background,
+            default_fg,
+            default_bg,
             &settings.palette,
         );
         if cursor == Some(CursorDraw::Block) && !animated {
             // The block swaps the colors of the cell with the cursor color. An animated
             // block does it in the shader, only inside the animated band.
-            look.fg = settings.background;
+            look.fg = default_bg;
             look.bg = settings.cursor;
             look.underline_color = look.fg;
         }
@@ -1354,6 +1377,47 @@ mod gpu_tests {
         );
         assert!(frame.cell(0, 3).contains(&pixel(custom)), "text in color 1");
         assert!(!frame.cell(0, 3).contains(&pixel(palette::indexed(1))));
+    }
+
+    #[test]
+    fn a_reversed_screen_swaps_the_default_colors_only() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H\x1b[41m \x1b[0m\x1b[31mH\x1b[0m\x1b[7m \x1b[0m");
+        let normal = harness.frame();
+        assert!(normal.cell(0, 0).contains(&pixel(FOREGROUND)));
+        harness.feed("\x1b[?5h");
+        let frame = harness.frame();
+        assert_eq!(harness.grid.background(), FOREGROUND);
+        assert!(
+            all_equal(&frame.cell(2, 0), FOREGROUND),
+            "an empty cell takes the old text color as its background"
+        );
+        let text = frame.cell(0, 0);
+        assert!(
+            text.contains(&pixel(BACKGROUND)),
+            "text in the old background color"
+        );
+        assert!(
+            all_equal(&frame.cell(0, 1), palette::indexed(1)),
+            "an explicit background is not swapped"
+        );
+        assert!(frame.cell(0, 2).contains(&pixel(palette::indexed(1))));
+        assert!(
+            all_equal(&frame.cell(0, 3), BACKGROUND),
+            "inverse video on top of the reversed screen shows the old background"
+        );
+    }
+
+    #[test]
+    fn leaving_the_reversed_screen_brings_the_colors_back() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H\x1b[?5h");
+        let _ = harness.frame();
+        harness.feed("\x1b[?5l");
+        let frame = harness.frame();
+        assert_eq!(harness.grid.background(), BACKGROUND);
+        assert!(all_equal(&frame.cell(2, 0), BACKGROUND));
+        assert!(frame.cell(0, 0).contains(&pixel(FOREGROUND)));
     }
 
     #[test]

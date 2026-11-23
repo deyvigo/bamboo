@@ -32,7 +32,6 @@ pub struct Renderer {
     /// Whether `config` has been applied to the surface with a non-zero size.
     configured: bool,
     grid: GridRenderer,
-    background: wgpu::Color,
 }
 
 impl Renderer {
@@ -81,14 +80,12 @@ impl Renderer {
             .ok_or(RendererError::UnsupportedSurface)?;
         tracing::info!(?format, ?present_mode, "surface format selected");
 
-        let background = settings.background.to_wgpu();
         let grid = GridRenderer::new(&device, &queue, format, font, settings, (width, height));
         let mut renderer = Self {
             surface,
             device,
             queue,
             grid,
-            background,
             config: wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format,
@@ -215,7 +212,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.background),
+                        load: wgpu::LoadOp::Clear(self.grid.background().to_wgpu()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

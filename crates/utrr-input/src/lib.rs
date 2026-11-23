@@ -86,6 +86,8 @@ pub struct KeyModes {
     pub cursor_keys: bool,
     /// DECKPAM: the numeric keypad sends `ESC O` sequences.
     pub keypad: bool,
+    /// LNM: Enter sends `CR LF` instead of `CR`.
+    pub newline: bool,
 }
 
 /// Modifier keys held during a key press.
@@ -152,7 +154,7 @@ pub fn encode<'a>(key: Key<'a>, mods: Modifiers, modes: KeyModes) -> Option<Cow<
     }
     match key {
         Key::Text(text) => encode_text(text, mods),
-        Key::Enter => Some(Cow::Borrowed(b"\r")),
+        Key::Enter => Some(Cow::Borrowed(enter(modes))),
         Key::Backspace => Some(Cow::Borrowed(backspace(mods))),
         Key::Tab if mods.shift => Some(Cow::Borrowed(b"\x1b[Z")),
         Key::Tab => Some(Cow::Borrowed(b"\t")),
@@ -172,6 +174,11 @@ pub fn encode<'a>(key: Key<'a>, mods: Modifiers, modes: KeyModes) -> Option<Cow<
     }
 }
 
+/// What Enter sends: `CR`, or `CR LF` when the program asked for LNM.
+fn enter(modes: KeyModes) -> &'static [u8] {
+    if modes.newline { b"\r\n" } else { b"\r" }
+}
+
 /// A keypad key: an application sequence when the program asked for it, and the same
 /// bytes as the key it stands for otherwise.
 fn encode_keypad(key: KeypadKey, mods: Modifiers, modes: KeyModes) -> Option<Cow<'static, [u8]>> {
@@ -184,7 +191,7 @@ fn encode_keypad(key: KeypadKey, mods: Modifiers, modes: KeyModes) -> Option<Cow
     match key.text() {
         Some(text) => encode_text(text, mods).map(|bytes| Cow::Owned(bytes.into_owned())),
         None if mods.logo => None,
-        None => Some(Cow::Borrowed(b"\r")),
+        None => Some(Cow::Borrowed(enter(modes))),
     }
 }
 
@@ -337,10 +344,17 @@ mod tests {
     const APP_CURSOR: KeyModes = KeyModes {
         cursor_keys: true,
         keypad: false,
+        newline: false,
     };
     const APP_KEYPAD: KeyModes = KeyModes {
         cursor_keys: false,
         keypad: true,
+        newline: false,
+    };
+    const NEWLINE: KeyModes = KeyModes {
+        cursor_keys: false,
+        keypad: false,
+        newline: true,
     };
 
     #[test]
@@ -758,5 +772,32 @@ mod tests {
         ] {
             assert_eq!(bytes(key, logo), None, "{key:?}");
         }
+    }
+
+    #[test]
+    fn enter_sends_cr_and_with_lnm_cr_lf() {
+        assert_eq!(bytes(Key::Enter, NONE), Some(b"\r".to_vec()));
+        assert_eq!(bytes_in(Key::Enter, NONE, NEWLINE), Some(b"\r\n".to_vec()));
+    }
+
+    #[test]
+    fn the_keypad_enter_follows_lnm_when_it_types_its_text() {
+        let key = Key::Keypad(KeypadKey::Enter);
+        assert_eq!(bytes(key, NONE), Some(b"\r".to_vec()));
+        assert_eq!(bytes_in(key, NONE, NEWLINE), Some(b"\r\n".to_vec()));
+    }
+
+    #[test]
+    fn lnm_does_not_change_other_keys_or_the_reserved_combinations() {
+        assert_eq!(bytes_in(Key::Tab, NONE, NEWLINE), Some(b"\t".to_vec()));
+        assert_eq!(bytes_in(Key::Text("a"), NONE, NEWLINE), Some(b"a".to_vec()));
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(bytes_in(Key::Enter, logo, NEWLINE), None);
+    }
+
+    #[test]
+    fn enter_with_meta_keeps_the_line_ending_of_lnm() {
+        // Meta only prefixes text; Enter stays what it is.
+        assert_eq!(bytes_in(Key::Enter, META, NEWLINE), Some(b"\r\n".to_vec()));
     }
 }

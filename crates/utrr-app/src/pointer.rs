@@ -16,6 +16,7 @@ pub fn key_modes(modes: InputModes) -> KeyModes {
     KeyModes {
         cursor_keys: modes.cursor_keys,
         keypad: modes.keypad,
+        newline: modes.newline,
     }
 }
 

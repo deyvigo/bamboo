@@ -61,6 +61,8 @@ pub struct InputModes {
     pub keypad: bool,
     /// `?1004`: report when the window gains or loses the focus.
     pub focus_reporting: bool,
+    /// LNM (`CSI 20 h`): a line feed also returns the carriage, and Enter sends `CR LF`.
+    pub newline: bool,
     /// `?1007`: on the alternate screen, the wheel sends arrow keys.
     pub alternate_scroll: bool,
     pub mouse_level: MouseLevel,
@@ -73,10 +75,75 @@ impl Default for InputModes {
             cursor_keys: false,
             keypad: false,
             focus_reporting: false,
+            newline: false,
             alternate_scroll: true,
             mouse_level: MouseLevel::None,
             mouse_format: MouseFormat::Normal,
         }
+    }
+}
+
+/// A character set that G0 or G1 can hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Charset {
+    /// Characters are written as they come (`ESC ( B`).
+    #[default]
+    Ascii,
+    /// The DEC special graphics set, with the line-drawing characters (`ESC ( 0`).
+    DecGraphics,
+}
+
+/// The character sets in use: G0 and G1, and which of them is active (`SI` and `SO`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Charsets {
+    g: [Charset; 2],
+    /// `SO` made G1 the active set; `SI` goes back to G0.
+    shifted: bool,
+}
+
+impl Charsets {
+    fn active(self) -> Charset {
+        self.g[usize::from(self.shifted)]
+    }
+}
+
+/// What the DEC special graphics set shows for `c`: the characters from `_` to `~` are
+/// symbols and line-drawing pieces, and everything else is written as it comes.
+fn dec_graphics(c: char) -> char {
+    match c {
+        '_' => ' ',
+        '`' => '\u{25c6}',
+        'a' => '\u{2592}',
+        'b' => '\u{2409}',
+        'c' => '\u{240c}',
+        'd' => '\u{240d}',
+        'e' => '\u{240a}',
+        'f' => '\u{b0}',
+        'g' => '\u{b1}',
+        'h' => '\u{2424}',
+        'i' => '\u{240b}',
+        'j' => '\u{2518}',
+        'k' => '\u{2510}',
+        'l' => '\u{250c}',
+        'm' => '\u{2514}',
+        'n' => '\u{253c}',
+        'o' => '\u{23ba}',
+        'p' => '\u{23bb}',
+        'q' => '\u{2500}',
+        'r' => '\u{23bc}',
+        's' => '\u{23bd}',
+        't' => '\u{251c}',
+        'u' => '\u{2524}',
+        'v' => '\u{2534}',
+        'w' => '\u{252c}',
+        'x' => '\u{2502}',
+        'y' => '\u{2264}',
+        'z' => '\u{2265}',
+        '{' => '\u{3c0}',
+        '|' => '\u{2260}',
+        '}' => '\u{a3}',
+        '~' => '\u{b7}',
+        other => other,
     }
 }
 
@@ -88,6 +155,7 @@ struct SavedCursor {
     pen: Style,
     pending_wrap: bool,
     origin_mode: bool,
+    charsets: Charsets,
 }
 
 /// The state of a terminal screen, driven by the bytes a program writes.
@@ -111,6 +179,12 @@ pub struct Terminal {
     protect_new: bool,
     /// Whether `?40` allowed `?3` to act.
     allow_column_mode: bool,
+    /// DECSCNM: the default text and background colors are drawn swapped.
+    reverse_screen: bool,
+    /// G0, G1 and which one is active. They belong to the terminal, not to a screen.
+    charsets: Charsets,
+    /// One flag per column: there is a tab stop there. Shared by both screens.
+    tab_stops: Vec<bool>,
     /// How the program wants keys, the mouse and the focus.
     input_modes: InputModes,
     /// Replies to the queries of the program, waiting to be written to the shell.
@@ -151,6 +225,9 @@ impl Terminal {
             origin_mode: false,
             protect_new: false,
             allow_column_mode: false,
+            reverse_screen: false,
+            charsets: Charsets::default(),
+            tab_stops: default_tab_stops(cols),
             input_modes: InputModes::default(),
             replies: Vec::new(),
             default_colors: None,
@@ -173,6 +250,11 @@ impl Terminal {
     /// The styles the cells of the grid refer to.
     pub fn styles(&self) -> &StyleTable {
         &self.styles
+    }
+
+    /// DECSCNM: whether the default text and background colors are drawn swapped.
+    pub fn reverse_screen(&self) -> bool {
+        self.reverse_screen
     }
 
     /// How the program wants keys, the mouse and the focus.
@@ -265,6 +347,11 @@ impl Terminal {
         let drop_top = (self.cursor.row + 1).saturating_sub(rows);
         let old_cols = self.cols();
         self.grid.resize(rows, cols, drop_top);
+        // New columns get the default stops; the ones already set stay.
+        self.tab_stops.truncate(cols);
+        for col in self.tab_stops.len()..cols {
+            self.tab_stops.push(col % TAB_WIDTH == 0);
+        }
         self.cursor.row -= drop_top;
         if self.pending_wrap && cols != old_cols {
             // The cursor was logically past the last column: keep it right after the
@@ -436,6 +523,7 @@ impl Terminal {
             pen: self.pen,
             pending_wrap: self.pending_wrap,
             origin_mode: self.origin_mode,
+            charsets: self.charsets,
         };
     }
 
@@ -443,6 +531,7 @@ impl Terminal {
     fn restore_cursor(&mut self) {
         let saved = self.saved;
         self.origin_mode = saved.origin_mode;
+        self.charsets = saved.charsets;
         self.pen = saved.pen;
         self.pen_index = None;
         self.move_cursor(saved.cursor.row, saved.cursor.col);
@@ -450,9 +539,53 @@ impl Terminal {
         self.pending_wrap = saved.pending_wrap && self.cursor.col + 1 == self.cols();
     }
 
+    /// The column of the next tab stop after `col`, or the last column when there is none.
+    fn next_tab_stop(&self, col: usize) -> usize {
+        (col + 1..self.cols())
+            .find(|&candidate| self.tab_stops[candidate])
+            .unwrap_or(self.cols() - 1)
+    }
+
+    /// The column of the previous tab stop before `col`, or the first column.
+    fn previous_tab_stop(&self, col: usize) -> usize {
+        (0..col)
+            .rev()
+            .find(|&candidate| self.tab_stops[candidate])
+            .unwrap_or(0)
+    }
+
+    /// `HT` and `CHT`: forward `count` tab stops.
+    fn tab_forward(&mut self, count: usize) {
+        let mut col = self.cursor.col;
+        for _ in 0..count {
+            col = self.next_tab_stop(col);
+        }
+        self.move_cursor(self.cursor.row, col);
+    }
+
+    /// `CBT`: backward `count` tab stops.
+    fn tab_backward(&mut self, count: usize) {
+        let mut col = self.cursor.col;
+        for _ in 0..count {
+            col = self.previous_tab_stop(col);
+        }
+        self.move_cursor(self.cursor.row, col);
+    }
+
     fn tab(&mut self) {
-        let next = (self.cursor.col / TAB_WIDTH + 1) * TAB_WIDTH;
-        self.move_cursor(self.cursor.row, next);
+        self.tab_forward(1);
+    }
+
+    /// `TBC`: `0` clears the stop at the cursor, `3` clears them all; others do nothing.
+    fn clear_tab_stops(&mut self, mode: usize) {
+        match mode {
+            0 => {
+                let col = self.cursor.col;
+                self.tab_stops[col] = false;
+            }
+            3 => self.tab_stops.fill(false),
+            _ => {}
+        }
     }
 
     fn reset(&mut self) {
@@ -471,6 +604,9 @@ impl Terminal {
         self.origin_mode = false;
         self.protect_new = false;
         self.allow_column_mode = false;
+        self.tab_stops = default_tab_stops(self.cols());
+        self.reverse_screen = false;
+        self.charsets = Charsets::default();
         self.input_modes = InputModes::default();
         self.pending_wrap = false;
         self.cursor_visible = true;
@@ -753,6 +889,15 @@ impl Terminal {
         }
     }
 
+    /// `CSI Pm h` and `l`: only LNM (20) is supported; the other ANSI modes are ignored.
+    fn set_ansi_mode(&mut self, params: &Params, enable: bool) {
+        for mode in params.iter().filter_map(|param| param.first()) {
+            if *mode == 20 {
+                self.input_modes.newline = enable;
+            }
+        }
+    }
+
     fn set_private_mode(&mut self, params: &Params, enable: bool) {
         for mode in params.iter().filter_map(|param| param.first()) {
             match *mode {
@@ -777,6 +922,10 @@ impl Terminal {
                     self.scroll_bottom = self.rows() - 1;
                     self.origin_mode = false;
                     self.move_cursor(0, 0);
+                    self.damage_all();
+                }
+                5 if enable != self.reverse_screen => {
+                    self.reverse_screen = enable;
                     self.damage_all();
                 }
                 40 => self.allow_column_mode = enable,
@@ -870,6 +1019,11 @@ fn erase(cells: &mut [Cell], blank: Cell, selective: bool) {
 }
 
 /// The first value of the `index`-th parameter, or `default` when it is missing or zero.
+/// The default tab stops: every eight columns.
+fn default_tab_stops(cols: usize) -> Vec<bool> {
+    (0..cols).map(|col| col % TAB_WIDTH == 0).collect()
+}
+
 fn param(params: &Params, index: usize, default: usize) -> usize {
     params
         .iter()
@@ -898,11 +1052,15 @@ impl Perform for Terminal {
         }
         let style = self.pen_style();
         let Cursor { row, col } = self.cursor;
+        let ch = match self.charsets.active() {
+            Charset::Ascii => c,
+            Charset::DecGraphics => dec_graphics(c),
+        };
         self.grid.set(
             row,
             col,
             Cell {
-                ch: c,
+                ch,
                 style,
                 flags: if self.protect_new { Cell::PROTECTED } else { 0 },
             },
@@ -921,7 +1079,14 @@ impl Perform for Terminal {
         match byte {
             0x08 => self.move_cursor(self.cursor.row, self.cursor.col.saturating_sub(1)),
             0x09 => self.tab(),
-            0x0a..=0x0c => self.line_feed(),
+            0x0e => self.charsets.shifted = true,
+            0x0f => self.charsets.shifted = false,
+            0x0a..=0x0c => {
+                self.line_feed();
+                if self.input_modes.newline {
+                    self.move_cursor(self.cursor.row, 0);
+                }
+            }
             0x0d => self.move_cursor(self.cursor.row, 0),
             _ => {}
         }
@@ -998,6 +1163,11 @@ impl Perform for Terminal {
             'E' => self.move_cursor(self.down_target(row, n), 0),
             'F' => self.move_cursor(self.up_target(row, n), 0),
             'G' => self.move_cursor(row, n - 1),
+            'h' => self.set_ansi_mode(params, true),
+            'l' => self.set_ansi_mode(params, false),
+            'I' => self.tab_forward(n),
+            'Z' => self.tab_backward(n),
+            'g' => self.clear_tab_stops(mode(params)),
             'H' | 'f' => self.move_cursor(self.addressed_row(n - 1), param(params, 1, 1) - 1),
             'd' => self.move_cursor(self.addressed_row(n - 1), col),
             'J' => self.erase_in_display(mode(params), false),
@@ -1054,6 +1224,19 @@ impl Perform for Terminal {
             }
             return;
         }
+        // `ESC ( x` designates G0 and `ESC ) x` G1: `0` is the DEC special graphics set and
+        // `B` is ASCII. Any other set is not supported and leaves things as they are.
+        if let [slot @ (b'(' | b')')] = intermediates {
+            let charset = match byte {
+                b'0' => Some(Charset::DecGraphics),
+                b'B' => Some(Charset::Ascii),
+                _ => None,
+            };
+            if let Some(charset) = charset {
+                self.charsets.g[usize::from(*slot == b')')] = charset;
+            }
+            return;
+        }
         if !intermediates.is_empty() {
             return;
         }
@@ -1066,6 +1249,10 @@ impl Perform for Terminal {
                 self.line_feed();
             }
             b'M' => self.reverse_index(),
+            b'H' => {
+                let col = self.cursor.col;
+                self.tab_stops[col] = true;
+            }
             b'c' => self.reset(),
             b'=' => self.input_modes.keypad = true,
             b'>' => self.input_modes.keypad = false,
@@ -2940,5 +3127,392 @@ mod tests {
         });
         feed(&mut terminal, "\x1b[6 q");
         assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false));
+    }
+
+    fn stops(terminal: &Terminal) -> Vec<usize> {
+        (0..terminal.cols())
+            .filter(|&col| terminal.tab_stops[col])
+            .collect()
+    }
+
+    #[test]
+    fn the_default_tab_stops_are_every_eight_columns() {
+        let terminal = Terminal::new(24, 80);
+        assert_eq!(stops(&terminal), (0..80).step_by(8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn hts_sets_a_stop_at_the_cursor() {
+        let mut terminal = term("\x1b[1;4H\x1bH");
+        assert!(stops(&terminal).contains(&3));
+        feed(&mut terminal, "\r\t");
+        assert_eq!(terminal.cursor(), (0, 3));
+        feed(&mut terminal, "\t");
+        assert_eq!(terminal.cursor(), (0, 8));
+    }
+
+    #[test]
+    fn tbc_0_clears_the_stop_at_the_cursor() {
+        let terminal = term("\x1b[1;9H\x1b[g\r\t");
+        assert!(!stops(&terminal).contains(&8));
+        assert_eq!(terminal.cursor(), (0, 16), "the tab skips the cleared stop");
+        let terminal = term("\x1b[1;9H\x1b[0g");
+        assert!(!stops(&terminal).contains(&8));
+    }
+
+    #[test]
+    fn tbc_does_nothing_at_a_column_without_a_stop() {
+        let terminal = term("\x1b[1;4H\x1b[g");
+        assert_eq!(stops(&terminal), (0..80).step_by(8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn tbc_3_clears_every_stop() {
+        let terminal = term("\x1b[3g");
+        assert!(stops(&terminal).is_empty());
+    }
+
+    #[test]
+    fn tbc_with_other_values_is_ignored() {
+        let terminal = term("\x1b[1;9H\x1b[1g\x1b[2g\x1b[4g\x1b[5g");
+        assert_eq!(stops(&terminal), (0..80).step_by(8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn without_stops_a_tab_goes_to_the_last_column() {
+        let terminal = term("\x1b[3g\t");
+        assert_eq!(terminal.cursor(), (0, 79));
+    }
+
+    #[test]
+    fn cht_moves_forward_by_stops_and_defaults_to_one() {
+        assert_eq!(term("\x1b[I").cursor(), (0, 8));
+        assert_eq!(term("\x1b[3I").cursor(), (0, 24));
+        assert_eq!(term("\x1b[0I").cursor(), (0, 8));
+        assert_eq!(term("\x1b[99I").cursor(), (0, 79));
+        assert_eq!(term("\x1b[1;4H\x1b[I").cursor(), (0, 8));
+    }
+
+    #[test]
+    fn cbt_moves_backward_by_stops_and_defaults_to_one() {
+        assert_eq!(term("\x1b[1;20H\x1b[Z").cursor(), (0, 16));
+        assert_eq!(term("\x1b[1;20H\x1b[2Z").cursor(), (0, 8));
+        assert_eq!(term("\x1b[1;9H\x1b[Z").cursor(), (0, 0));
+        assert_eq!(term("\x1b[1;20H\x1b[99Z").cursor(), (0, 0));
+        assert_eq!(term("\x1b[Z").cursor(), (0, 0));
+    }
+
+    #[test]
+    fn cht_and_cbt_do_not_change_the_text() {
+        let mut terminal = term("hola");
+        feed(&mut terminal, "\x1b[2I\x1b[Z");
+        assert_eq!(text(&terminal, 0), "hola");
+    }
+
+    #[test]
+    fn resizing_keeps_the_stops_and_gives_the_new_columns_the_defaults() {
+        let mut terminal = term("\x1b[1;4H\x1bH\x1b[1;9H\x1b[g");
+        terminal.resize(24, 100);
+        let found = stops(&terminal);
+        assert!(found.contains(&3), "a stop that was set stays");
+        assert!(!found.contains(&8), "a stop that was cleared stays cleared");
+        assert!(
+            found.contains(&80) && found.contains(&96),
+            "new columns get the default"
+        );
+        terminal.resize(24, 40);
+        assert_eq!(terminal.tab_stops.len(), 40);
+        terminal.resize(24, 80);
+        assert!(
+            stops(&terminal).contains(&72),
+            "grown again: the default is back"
+        );
+    }
+
+    #[test]
+    fn a_full_reset_restores_the_default_stops() {
+        let terminal = term("\x1b[3g\x1b[1;4H\x1bH\x1bc");
+        assert_eq!(stops(&terminal), (0..80).step_by(8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn both_screens_share_the_stops() {
+        let mut terminal = term("\x1b[1;4H\x1bH\x1b[?1049h");
+        assert!(stops(&terminal).contains(&3));
+        feed(&mut terminal, "\x1b[3g\x1b[?1049l");
+        assert!(stops(&terminal).is_empty());
+    }
+
+    #[test]
+    fn a_tab_at_the_last_column_stays_there_and_clears_the_pending_wrap() {
+        let terminal = term(&format!("{}x\t", " ".repeat(79)));
+        assert_eq!(terminal.cursor(), (0, 79));
+        assert!(!terminal.pending_wrap);
+    }
+
+    #[test]
+    fn the_screen_is_not_reversed_at_first() {
+        assert!(!Terminal::new(24, 80).reverse_screen());
+    }
+
+    #[test]
+    fn decscnm_turns_the_reversed_screen_on_and_off() {
+        let mut terminal = term("\x1b[?5h");
+        assert!(terminal.reverse_screen());
+        feed(&mut terminal, "\x1b[?5l");
+        assert!(!terminal.reverse_screen());
+    }
+
+    #[test]
+    fn changing_decscnm_damages_every_row_and_repeating_it_does_not() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[?5h");
+        assert_eq!(terminal.damaged_rows().count(), 24);
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[?5h");
+        assert_eq!(terminal.damaged_rows().count(), 0);
+        feed(&mut terminal, "\x1b[?5l");
+        assert_eq!(terminal.damaged_rows().count(), 24);
+    }
+
+    #[test]
+    fn decscnm_does_not_change_the_text_or_the_cursor() {
+        let terminal = term("hola\x1b[?5h");
+        assert_eq!(text(&terminal, 0), "hola");
+        assert_eq!(terminal.cursor(), (0, 4));
+    }
+
+    #[test]
+    fn a_full_reset_turns_the_reversed_screen_off() {
+        let terminal = term("\x1b[?5h\x1bc");
+        assert!(!terminal.reverse_screen());
+    }
+
+    #[test]
+    fn switching_screens_keeps_the_reversed_screen() {
+        let mut terminal = term("\x1b[?5h\x1b[?1049h");
+        assert!(terminal.reverse_screen());
+        feed(&mut terminal, "\x1b[?1049l");
+        assert!(terminal.reverse_screen());
+    }
+
+    #[test]
+    fn decscnm_does_not_change_what_osc_11_answers() {
+        let mut terminal = Terminal::new(24, 80);
+        terminal.set_default_colors([1, 2, 3], [4, 5, 6]);
+        feed(&mut terminal, "\x1b[?5h\x1b]11;?\x07");
+        assert_eq!(terminal.take_replies(), b"\x1b]11;rgb:0404/0505/0606\x07");
+    }
+
+    // --- character sets (R17) ---
+
+    #[test]
+    fn dec_graphics_in_g0_draws_the_special_characters() {
+        let terminal = term("\x1b(0lqk\x1b(B");
+        assert_eq!(text(&terminal, 0), "┌─┐");
+    }
+
+    #[test]
+    fn every_character_of_the_dec_graphics_table() {
+        let expected = [
+            ('_', ' '),
+            ('`', '◆'),
+            ('a', '▒'),
+            ('b', '␉'),
+            ('c', '␌'),
+            ('d', '␍'),
+            ('e', '␊'),
+            ('f', '°'),
+            ('g', '±'),
+            ('h', '␤'),
+            ('i', '␋'),
+            ('j', '┘'),
+            ('k', '┐'),
+            ('l', '┌'),
+            ('m', '└'),
+            ('n', '┼'),
+            ('o', '⎺'),
+            ('p', '⎻'),
+            ('q', '─'),
+            ('r', '⎼'),
+            ('s', '⎽'),
+            ('t', '├'),
+            ('u', '┤'),
+            ('v', '┴'),
+            ('w', '┬'),
+            ('x', '│'),
+            ('y', '≤'),
+            ('z', '≥'),
+            ('{', 'π'),
+            ('|', '≠'),
+            ('}', '£'),
+            ('~', '·'),
+        ];
+        for (input, shown) in expected {
+            let terminal = term(&format!("\x1b(0{input}"));
+            assert_eq!(terminal.grid().cell(0, 0).ch, shown, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn characters_outside_the_table_are_written_as_they_come() {
+        let terminal = term("\x1b(0AZ^09 \x7f");
+        assert_eq!(terminal.grid().cell(0, 0).ch, 'A');
+        assert_eq!(terminal.grid().cell(0, 1).ch, 'Z');
+        assert_eq!(terminal.grid().cell(0, 2).ch, '^');
+        assert_eq!(terminal.grid().cell(0, 3).ch, '0');
+        assert_eq!(terminal.grid().cell(0, 4).ch, '9');
+    }
+
+    #[test]
+    fn characters_that_are_not_ascii_are_written_as_they_come() {
+        let terminal = term("\x1b(0é日");
+        assert_eq!(text(&terminal, 0), "é日");
+    }
+
+    #[test]
+    fn esc_paren_b_goes_back_to_ascii() {
+        let terminal = term("\x1b(0q\x1b(Bq");
+        assert_eq!(text(&terminal, 0), "─q");
+    }
+
+    #[test]
+    fn so_and_si_switch_between_g0_and_g1() {
+        let terminal = term("\x1b)0q\x0eq\x0fq");
+        assert_eq!(text(&terminal, 0), "q─q");
+        let terminal = term("\x1b(0\x1b)B\x0eq\x0fq");
+        assert_eq!(text(&terminal, 0), "q─");
+    }
+
+    #[test]
+    fn designating_g1_does_not_change_g0() {
+        let terminal = term("\x1b)0q");
+        assert_eq!(text(&terminal, 0), "q");
+    }
+
+    #[test]
+    fn other_designations_are_ignored() {
+        let terminal = term("\x1b(0\x1b(Aq\x1b(1q\x1b(2q\x1b*0q\x1b+0q");
+        assert_eq!(text(&terminal, 0), "─────", "only `0` and `B` designate");
+    }
+
+    #[test]
+    fn save_and_restore_keep_the_character_sets() {
+        let terminal = term("\x1b(0\x1b7\x1b(B\x1b8q");
+        assert_eq!(text(&terminal, 0), "─");
+        let terminal = term("\x1b7\x1b(0\x1b8q");
+        assert_eq!(text(&terminal, 0), "q", "restoring puts ASCII back");
+        let terminal = term("\x1b)0\x0e\x1b7\x0f\x1b8q");
+        assert_eq!(text(&terminal, 0), "─", "the shift is saved too");
+    }
+
+    #[test]
+    fn a_full_reset_goes_back_to_ascii_in_g0() {
+        let terminal = term("\x1b(0\x1b)0\x0e\x1bcq");
+        assert_eq!(text(&terminal, 0), "q");
+        let terminal = term("\x1b)0\x1bc\x0eq");
+        assert_eq!(text(&terminal, 0), "q");
+    }
+
+    #[test]
+    fn switching_screens_keeps_the_character_sets() {
+        let mut terminal = term("\x1b(0\x1b[?1049h");
+        feed(&mut terminal, "q");
+        assert_eq!(text(&terminal, 0), "─");
+        feed(&mut terminal, "\x1b[?1049l\x1b[1;1Hq");
+        assert_eq!(text(&terminal, 0), "─");
+    }
+
+    #[test]
+    fn dec_graphics_text_keeps_the_pen_and_wraps_as_usual() {
+        let terminal = term(&format!("\x1b(0\x1b[31m{}", "q".repeat(81)));
+        assert_eq!(terminal.cursor(), (1, 1));
+        assert_eq!(terminal.grid().cell(1, 0).ch, '─');
+        assert_ne!(
+            terminal.grid().cell(0, 0).style,
+            0,
+            "the red pen is still used"
+        );
+    }
+
+    #[test]
+    fn designating_a_set_does_not_move_the_cursor_or_damage_rows() {
+        let mut terminal = term("hola");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b(0\x1b)0\x0e\x0f\x1b(B");
+        assert_eq!(terminal.cursor(), (0, 4));
+        assert_eq!(terminal.damaged_rows().count(), 0);
+    }
+
+    #[test]
+    fn lnm_is_off_at_first_and_switches_with_csi_20() {
+        assert!(!Terminal::new(24, 80).input_modes().newline);
+        let mut terminal = term("\x1b[20h");
+        assert!(terminal.input_modes().newline);
+        feed(&mut terminal, "\x1b[20l");
+        assert!(!terminal.input_modes().newline);
+    }
+
+    #[test]
+    fn without_lnm_a_line_feed_keeps_the_column() {
+        let terminal = term("abc\nd");
+        assert_eq!(terminal.grid().cell(1, 3).ch, 'd');
+    }
+
+    #[test]
+    fn with_lnm_lf_vt_and_ff_also_return_the_carriage() {
+        for control in ["\n", "\x0b", "\x0c"] {
+            let terminal = term(&format!("\x1b[20habc{control}d"));
+            assert_eq!(terminal.grid().cell(1, 0).ch, 'd', "{control:?}");
+        }
+    }
+
+    #[test]
+    fn lnm_does_not_change_ind() {
+        let terminal = term("\x1b[20habc\x1bDd");
+        assert_eq!(terminal.grid().cell(1, 3).ch, 'd');
+    }
+
+    #[test]
+    fn nel_returns_the_carriage_with_and_without_lnm() {
+        let terminal = term("abc\x1bEd");
+        assert_eq!(terminal.grid().cell(1, 0).ch, 'd');
+    }
+
+    #[test]
+    fn lnm_scrolls_at_the_bottom_like_a_line_feed() {
+        let terminal = term(&format!("\x1b[20h{}\nx", "\n".repeat(23)));
+        assert_eq!(terminal.grid().cell(23, 0).ch, 'x');
+    }
+
+    #[test]
+    fn other_ansi_modes_are_ignored() {
+        let terminal = term("\x1b[4h\x1b[2h\x1b[12l");
+        assert_eq!(terminal.input_modes(), InputModes::default());
+    }
+
+    #[test]
+    fn lnm_can_be_set_with_other_modes_in_one_sequence() {
+        let terminal = term("\x1b[4;20h");
+        assert!(terminal.input_modes().newline);
+    }
+
+    #[test]
+    fn a_full_reset_turns_lnm_off_and_switching_screens_keeps_it() {
+        let terminal = term("\x1b[20h\x1bc");
+        assert!(!terminal.input_modes().newline);
+        let mut terminal = term("\x1b[20h\x1b[?1049h");
+        assert!(terminal.input_modes().newline);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert!(terminal.input_modes().newline);
+    }
+
+    #[test]
+    fn lnm_does_not_damage_rows() {
+        let mut terminal = term("hola");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[20h");
+        assert_eq!(terminal.damaged_rows().count(), 0);
     }
 }
