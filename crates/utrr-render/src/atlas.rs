@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use utrr_font::{CellMetrics, FaceStyle, Font};
+use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Font};
 
 /// Side of the atlas texture, in pixels, unless the cells are too large for it.
 const DEFAULT_ATLAS_SIZE: u32 = 512;
@@ -49,8 +49,9 @@ impl AtlasLayout {
     }
 }
 
-/// A glyph in the atlas: a character in one face.
-pub(crate) type GlyphKey = (char, FaceStyle);
+/// What a slot holds: what a cell shows (usually one glyph, or a slice of a ligature) in
+/// one face.
+pub(crate) type GlyphKey = (CellGlyphs, FaceStyle);
 
 /// Assigns atlas slots to glyphs.
 #[derive(Debug)]
@@ -135,6 +136,12 @@ impl GlyphAtlas {
         }
     }
 
+    /// How many slots hold a glyph.
+    #[cfg(test)]
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
     pub fn view(&self) -> &wgpu::TextureView {
         &self.view
     }
@@ -149,25 +156,26 @@ impl GlyphAtlas {
         self.slots.clear();
     }
 
-    /// The slot holding `ch` in `face`, rasterizing and uploading it the first time.
+    /// The slot holding what `cell` shows in `face`, rasterizing and uploading it the
+    /// first time.
     ///
     /// Returns `None` when the atlas is full.
     pub fn slot_for(
         &mut self,
         queue: &wgpu::Queue,
         font: &mut Font,
-        ch: char,
+        cell: &CellGlyphs,
         face: FaceStyle,
     ) -> Option<u32> {
-        if ch == ' ' || ch == '\0' {
+        if cell.is_blank() {
             return Some(BLANK_SLOT);
         }
-        if let Some(slot) = self.slots.get((ch, face)) {
+        if let Some(slot) = self.slots.get((*cell, face)) {
             return Some(slot);
         }
-        let slot = self.slots.insert((ch, face))?;
+        let slot = self.slots.insert((*cell, face))?;
 
-        font.rasterize(ch, face, &mut self.scratch);
+        font.rasterize_cell(cell, face, &mut self.scratch);
         let (x, y) = self.layout.origin(slot);
         let (width, height) = self.layout.cell;
         queue.write_texture(
@@ -198,6 +206,10 @@ mod tests {
     use super::*;
 
     const R: FaceStyle = FaceStyle::REGULAR;
+
+    fn glyph(ch: char) -> CellGlyphs {
+        CellGlyphs::single(ch as u16)
+    }
 
     fn metrics(width: u32, height: u32) -> CellMetrics {
         CellMetrics {
@@ -235,10 +247,10 @@ mod tests {
             bold: true,
             italic: false,
         };
-        let regular = slots.insert(('a', R)).unwrap();
-        let heavy = slots.insert(('a', bold)).unwrap();
+        let regular = slots.insert((glyph('a'), R)).unwrap();
+        let heavy = slots.insert((glyph('a'), bold)).unwrap();
         assert_ne!(regular, heavy);
-        assert_eq!(slots.get(('a', bold)), Some(heavy));
+        assert_eq!(slots.get((glyph('a'), bold)), Some(heavy));
     }
 
     #[test]
@@ -254,21 +266,21 @@ mod tests {
     #[test]
     fn slots_are_unique_and_skip_the_blank_slot() {
         let mut slots = SlotMap::new(10);
-        let a = slots.insert(('a', R)).unwrap();
-        let b = slots.insert(('b', R)).unwrap();
+        let a = slots.insert((glyph('a'), R)).unwrap();
+        let b = slots.insert((glyph('b'), R)).unwrap();
         assert_eq!((a, b), (1, 2));
-        assert_eq!(slots.get(('a', R)), Some(1));
-        assert_eq!(slots.get(('c', R)), None);
+        assert_eq!(slots.get((glyph('a'), R)), Some(1));
+        assert_eq!(slots.get((glyph('c'), R)), None);
     }
 
     #[test]
     fn the_map_reports_when_it_is_full_and_recovers_after_clearing() {
         let mut slots = SlotMap::new(3);
-        assert!(slots.insert(('a', R)).is_some());
-        assert!(slots.insert(('b', R)).is_some());
-        assert_eq!(slots.insert(('c', R)), None);
+        assert!(slots.insert((glyph('a'), R)).is_some());
+        assert!(slots.insert((glyph('b'), R)).is_some());
+        assert_eq!(slots.insert((glyph('c'), R)), None);
         slots.clear();
         assert_eq!(slots.len(), 0);
-        assert_eq!(slots.insert(('c', R)), Some(1));
+        assert_eq!(slots.insert((glyph('c'), R)), Some(1));
     }
 }

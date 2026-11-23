@@ -1,4 +1,4 @@
-use utrr_font::{CellMetrics, Font};
+use utrr_font::{CellMetrics, Feature, Font};
 use utrr_term::Terminal;
 
 use crate::color::Rgb;
@@ -192,6 +192,18 @@ impl Renderer {
     /// Changes the font size, in points: the font and the glyph atlas are built again.
     pub fn set_font_size(&mut self, size_pt: f32) {
         self.grid.set_font_size(&self.device, &self.queue, size_pt);
+    }
+
+    /// Changes the OpenType features of the font (`liga`, `-calt`...). The glyph atlas
+    /// keeps its size and every row is drawn again.
+    pub fn set_font_features(&mut self, features: &[Feature]) {
+        self.grid.set_font_features(features);
+    }
+
+    /// Replaces the font, for example after `font-family` changed. The new font must be at
+    /// the current size and scale factor. The glyph atlas is built again.
+    pub fn set_font(&mut self, font: Font) {
+        self.grid.set_font(&self.device, &self.queue, font);
     }
 
     /// Changes the window padding, in points. The glyph atlas is not touched.
