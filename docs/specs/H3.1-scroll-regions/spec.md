@@ -2,7 +2,7 @@
 
 Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pantalla-completa.md#h31-regiones-de-scroll-y-modos)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 `Terminal` entiende la región de scroll (DECSTBM) y los modos DECAWM y DECOM, de modo que `less`, `vim` y las aplicaciones que dividen la pantalla (cabecera y pie fijos, cuerpo que se desplaza) se dibujan bien. Guardar y restaurar el cursor (`ESC 7`/`ESC 8`) guarda también el estilo, y el borrado selectivo (DECSCA, DECSED, DECSEL) respeta las celdas protegidas.
@@ -57,7 +57,7 @@ Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pan
 | Sin cambios con la región por defecto | R4, R5, R13 | Los tests de `utrr-term` anteriores a esta historia siguen pasando; los que cambian por R5 (la columna del cursor tras `IL`/`DL`) se actualizan a propósito | Pasa (los 87 tests anteriores pasan sin cambios: ninguno dependía de la columna del cursor tras `IL`/`DL`) |
 | Se ve en la ventana real | R2, R4–R9 | `scripts/regions.sh` en uTrr: cabecera y pie fijos con el cuerpo desplazándose, DECOM, DECAWM y el cursor guardado, con la salida esperada indicada en cada paso | Pasa (comprobado por el usuario en la ventana real) |
 | Memoria | R14 | El test de `dhat` de la tabla de estilos sigue pasando y el `footprint` en reposo no cambia respecto a `main` | Pasa (`release`, 30 s: 75 MB y +0,10 s de CPU, igual que antes de la historia; el test de `dhat` sigue pasando) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones tomadas
 Aprobadas por el usuario junto con la spec.

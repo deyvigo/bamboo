@@ -11,4 +11,4 @@
 - [x] `scripts/regions.sh` y comprobación manual en la ventana real (R2, R4–R9)
 - [x] Comprobar el `footprint` en reposo y el test de `dhat` (R14)
 - [x] Corregir la historia H3.1 y la spec de H2.2 respecto a la forma del cursor (decisión 1)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
