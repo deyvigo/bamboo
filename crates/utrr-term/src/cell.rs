@@ -8,11 +8,14 @@ pub struct Cell {
     pub ch: char,
     /// Index into the style table. `0` is the default style.
     pub style: u16,
-    /// Cell flags. None are defined yet.
+    /// Cell flags, see the constants of [`Cell`].
     pub flags: u16,
 }
 
 impl Cell {
+    /// The character is protected: selective erase (DECSED, DECSEL) leaves it alone.
+    pub const PROTECTED: u16 = 1;
+
     /// An empty cell: a space with the default style.
     pub const BLANK: Self = Self {
         ch: ' ',

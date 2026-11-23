@@ -36,6 +36,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H2.2 Cursor | [H2.2-cursor](H2.2-cursor/spec.md) | Verificada |
 | H2.3 `option` como Meta | [H2.3-option-as-meta](H2.3-option-as-meta/spec.md) | Verificada |
 | H2.4 Animación del parpadeo | [H2.4-cursor-animation](H2.4-cursor-animation/spec.md) | Verificada |
+| H3.1 Regiones de scroll y modos | [H3.1-scroll-regions](H3.1-scroll-regions/spec.md) | Verificada |
 
 ### Estados
 

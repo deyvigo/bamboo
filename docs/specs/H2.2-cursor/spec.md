@@ -15,7 +15,7 @@ El cursor toma la forma que pide la shell con DECSCUSR (bloque, subrayado o barr
 | Modo de parpadeo `CSI ? 12 h/l` (att610) | Más adelante |
 | Cambiar el color del cursor por `OSC 12` | Incremento 10 |
 | Informar del foco a las aplicaciones (`CSI ? 1004 h`) | Incremento 3 |
-| Guardar y restaurar la forma con `ESC 7` / `ESC 8` | Incremento 3 |
+| Guardar y restaurar la forma con `ESC 7` / `ESC 8` | No se hace: la forma es del terminal y no la guarda `ESC 7`, como en xterm (decisión 1 de [H3.1](../H3.1-scroll-regions/spec.md)) |
 | Cursor de ancho doble sobre caracteres anchos | Incremento 5 |
 | Configurar el plazo de inactividad (`cursor-blink-timeout`); el mecanismo ya existe en el reloj y aquí vale `None`: el cursor parpadea siempre mientras la ventana tiene foco | Incremento 4 o más adelante |
 | Parpadeo del texto (SGR 5 y 6) | Más adelante |

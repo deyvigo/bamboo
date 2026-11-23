@@ -11,6 +11,16 @@ struct Cursor {
     col: usize,
 }
 
+/// What `ESC 7` (DECSC) saves and `ESC 8` (DECRC) restores. The cursor shape is not part
+/// of it: it belongs to the terminal.
+#[derive(Clone, Copy, Debug, Default)]
+struct SavedCursor {
+    cursor: Cursor,
+    pen: Style,
+    pending_wrap: bool,
+    origin_mode: bool,
+}
+
 /// The state of a terminal screen, driven by the bytes a program writes.
 ///
 /// Feed it with a [`Processor`].
@@ -18,7 +28,16 @@ struct Cursor {
 pub struct Terminal {
     grid: Grid,
     cursor: Cursor,
-    saved_cursor: Cursor,
+    saved: SavedCursor,
+    /// First and last rows (inclusive) of the scrolling region, set by DECSTBM.
+    scroll_top: usize,
+    scroll_bottom: usize,
+    /// DECAWM: a character written in the last column wraps to the next line.
+    auto_wrap: bool,
+    /// DECOM: cursor addressing is relative to the scrolling region.
+    origin_mode: bool,
+    /// DECSCA: the characters written from now on are protected from selective erase.
+    protect_new: bool,
     /// The last column was written; the next printable character wraps first.
     pending_wrap: bool,
     cursor_visible: bool,
@@ -40,7 +59,12 @@ impl Terminal {
         Self {
             grid: Grid::new(rows, cols),
             cursor: Cursor::default(),
-            saved_cursor: Cursor::default(),
+            saved: SavedCursor::default(),
+            scroll_top: 0,
+            scroll_bottom: rows - 1,
+            auto_wrap: true,
+            origin_mode: false,
+            protect_new: false,
             pending_wrap: false,
             cursor_visible: true,
             cursor_style: CursorStyle::DEFAULT,
@@ -122,8 +146,10 @@ impl Terminal {
             self.cursor.col = old_cols;
             self.pending_wrap = false;
         }
-        self.saved_cursor.row = self.saved_cursor.row.saturating_sub(drop_top);
-        for cursor in [&mut self.cursor, &mut self.saved_cursor] {
+        self.scroll_top = 0;
+        self.scroll_bottom = rows - 1;
+        self.saved.cursor.row = self.saved.cursor.row.saturating_sub(drop_top);
+        for cursor in [&mut self.cursor, &mut self.saved.cursor] {
             cursor.row = cursor.row.min(rows - 1);
             cursor.col = cursor.col.min(cols - 1);
         }
@@ -176,26 +202,118 @@ impl Terminal {
         self.pending_wrap = false;
     }
 
+    /// Scrolls the rows `top..=scroll_bottom` up by `count`, damaging only them.
+    fn scroll_region_up(&mut self, top: usize, count: usize) {
+        let blank = self.blank();
+        let bottom = self.scroll_bottom;
+        self.grid.scroll_up(top, bottom + 1, count, blank);
+        self.damaged[top..=bottom].fill(true);
+    }
+
+    /// Scrolls the rows `top..=scroll_bottom` down by `count`, damaging only them.
+    fn scroll_region_down(&mut self, top: usize, count: usize) {
+        let blank = self.blank();
+        let bottom = self.scroll_bottom;
+        self.grid.scroll_down(top, bottom + 1, count, blank);
+        self.damaged[top..=bottom].fill(true);
+    }
+
+    /// Moves down a row, scrolling the region when the cursor is on its bottom row. Below
+    /// the region, on the last row of the screen, it stays put.
     fn line_feed(&mut self) {
-        if self.cursor.row + 1 == self.rows() {
-            let blank = self.blank();
-            self.grid.scroll_up(0, self.rows(), 1, blank);
-            self.damage_all();
+        if self.cursor.row == self.scroll_bottom {
+            self.scroll_region_up(self.scroll_top, 1);
             self.pending_wrap = false;
-        } else {
+        } else if self.cursor.row + 1 < self.rows() {
             self.move_cursor(self.cursor.row + 1, self.cursor.col);
+        } else {
+            self.pending_wrap = false;
         }
     }
 
     fn reverse_index(&mut self) {
-        if self.cursor.row == 0 {
-            let blank = self.blank();
-            self.grid.scroll_down(0, self.rows(), 1, blank);
-            self.damage_all();
+        if self.cursor.row == self.scroll_top {
+            self.scroll_region_down(self.scroll_top, 1);
             self.pending_wrap = false;
-        } else {
+        } else if self.cursor.row > 0 {
             self.move_cursor(self.cursor.row - 1, self.cursor.col);
+        } else {
+            self.pending_wrap = false;
         }
+    }
+
+    /// The row that addressing counts from: the top of the region with DECOM, else 0.
+    fn origin_row(&self) -> usize {
+        if self.origin_mode { self.scroll_top } else { 0 }
+    }
+
+    /// The row an absolute address (`CUP`, `HVP`, `VPA`) goes to. With DECOM it is
+    /// relative to the region and cannot leave it.
+    fn addressed_row(&self, row: usize) -> usize {
+        let row = self.origin_row() + row;
+        if self.origin_mode {
+            row.min(self.scroll_bottom)
+        } else {
+            row
+        }
+    }
+
+    /// Where moving `n` rows up from `row` ends: the cursor does not cross the top
+    /// margin when it starts on or below it.
+    fn up_target(&self, row: usize, n: usize) -> usize {
+        let floor = if row >= self.scroll_top {
+            self.scroll_top
+        } else {
+            0
+        };
+        row.saturating_sub(n).max(floor)
+    }
+
+    /// Where moving `n` rows down from `row` ends: the cursor does not cross the bottom
+    /// margin when it starts on or above it.
+    fn down_target(&self, row: usize, n: usize) -> usize {
+        let ceiling = if row <= self.scroll_bottom {
+            self.scroll_bottom
+        } else {
+            self.rows() - 1
+        };
+        (row + n).min(ceiling)
+    }
+
+    /// DECSTBM: `CSI top ; bottom r`, counted from 1. A region of fewer than two rows is
+    /// ignored; a valid one sends the cursor to the origin.
+    fn set_scroll_region(&mut self, params: &Params) {
+        let rows = self.rows();
+        let top = param(params, 0, 1);
+        let bottom = param(params, 1, rows).min(rows);
+        if top >= bottom {
+            return;
+        }
+        self.scroll_top = top - 1;
+        self.scroll_bottom = bottom - 1;
+        let row = self.origin_row();
+        self.move_cursor(row, 0);
+    }
+
+    /// DECSC: saves the cursor, the pen and the modes that go with them.
+    fn save_cursor(&mut self) {
+        self.saved = SavedCursor {
+            cursor: self.cursor,
+            pen: self.pen,
+            pending_wrap: self.pending_wrap,
+            origin_mode: self.origin_mode,
+        };
+    }
+
+    /// DECRC: restores what [`Self::save_cursor`] saved, or the defaults if nothing was.
+    fn restore_cursor(&mut self) {
+        let saved = self.saved;
+        self.origin_mode = saved.origin_mode;
+        self.pen = saved.pen;
+        self.pen_index = None;
+        self.move_cursor(saved.cursor.row, saved.cursor.col);
+        // The wrap is only pending on the last column, which a resize may have moved.
+        self.pending_wrap = saved.pending_wrap && self.cursor.col + 1 == self.cols();
     }
 
     fn tab(&mut self) {
@@ -208,33 +326,42 @@ impl Terminal {
         self.pen = Style::default();
         self.pen_index = Some(0);
         self.cursor = Cursor::default();
-        self.saved_cursor = Cursor::default();
+        self.saved = SavedCursor::default();
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows() - 1;
+        self.auto_wrap = true;
+        self.origin_mode = false;
+        self.protect_new = false;
         self.pending_wrap = false;
         self.cursor_visible = true;
         self.cursor_style = CursorStyle::DEFAULT;
         self.damage_all();
     }
 
-    fn erase_in_display(&mut self, mode: usize) {
+    /// `ED` (`selective` false) and `DECSED` (`selective` true), which spares the
+    /// protected cells.
+    fn erase_in_display(&mut self, mode: usize, selective: bool) {
         let (row, col) = self.cursor();
         let blank = self.blank();
         match mode {
             0 => {
-                self.grid.row_mut(row)[col..].fill(blank);
+                erase(&mut self.grid.row_mut(row)[col..], blank, selective);
                 for below in row + 1..self.rows() {
-                    self.grid.row_mut(below).fill(blank);
+                    erase(self.grid.row_mut(below), blank, selective);
                 }
                 self.damage_from(row);
             }
             1 => {
                 for above in 0..row {
-                    self.grid.row_mut(above).fill(blank);
+                    erase(self.grid.row_mut(above), blank, selective);
                 }
-                self.grid.row_mut(row)[..=col].fill(blank);
+                erase(&mut self.grid.row_mut(row)[..=col], blank, selective);
                 self.damaged[..=row].fill(true);
             }
             2 => {
-                self.grid.clear(blank);
+                for any in 0..self.rows() {
+                    erase(self.grid.row_mut(any), blank, selective);
+                }
                 self.damage_all();
             }
             // Mode 3 clears the scrollback, which does not exist yet.
@@ -242,13 +369,14 @@ impl Terminal {
         }
     }
 
-    fn erase_in_line(&mut self, mode: usize) {
+    /// `EL` (`selective` false) and `DECSEL` (`selective` true).
+    fn erase_in_line(&mut self, mode: usize, selective: bool) {
         let (row, col) = self.cursor();
         let blank = self.blank();
         match mode {
-            0 => self.grid.row_mut(row)[col..].fill(blank),
-            1 => self.grid.row_mut(row)[..=col].fill(blank),
-            2 => self.grid.row_mut(row).fill(blank),
+            0 => erase(&mut self.grid.row_mut(row)[col..], blank, selective),
+            1 => erase(&mut self.grid.row_mut(row)[..=col], blank, selective),
+            2 => erase(self.grid.row_mut(row), blank, selective),
             _ => return,
         }
         self.damage_row(row);
@@ -284,20 +412,24 @@ impl Terminal {
         self.damage_row(row);
     }
 
+    /// `IL`: inserts blank lines at the cursor, inside the region, and goes to column 0.
     fn insert_lines(&mut self, count: usize) {
         let row = self.cursor.row;
-        let blank = self.blank();
-        self.grid.scroll_down(row, self.rows(), count, blank);
-        self.damage_from(row);
-        self.pending_wrap = false;
+        if row < self.scroll_top || row > self.scroll_bottom {
+            return;
+        }
+        self.scroll_region_down(row, count);
+        self.move_cursor(row, 0);
     }
 
+    /// `DL`: deletes lines at the cursor, inside the region, and goes to column 0.
     fn delete_lines(&mut self, count: usize) {
         let row = self.cursor.row;
-        let blank = self.blank();
-        self.grid.scroll_up(row, self.rows(), count, blank);
-        self.damage_from(row);
-        self.pending_wrap = false;
+        if row < self.scroll_top || row > self.scroll_bottom {
+            return;
+        }
+        self.scroll_region_up(row, count);
+        self.move_cursor(row, 0);
     }
 
     /// Applies an SGR sequence (`CSI … m`) to the pen.
@@ -375,10 +507,24 @@ impl Terminal {
 
     fn set_private_mode(&mut self, params: &Params, enable: bool) {
         for mode in params.iter().filter_map(|param| param.first()) {
-            // Only cursor visibility is supported; other modes arrive in later increments.
-            if *mode == 25 {
-                self.cursor_visible = enable;
-                self.damage_row(self.cursor.row);
+            // The other modes arrive in later increments.
+            match *mode {
+                6 => {
+                    self.origin_mode = enable;
+                    let row = self.origin_row();
+                    self.move_cursor(row, 0);
+                }
+                7 => {
+                    self.auto_wrap = enable;
+                    if !enable {
+                        self.pending_wrap = false;
+                    }
+                }
+                25 => {
+                    self.cursor_visible = enable;
+                    self.damage_row(self.cursor.row);
+                }
+                _ => {}
             }
         }
     }
@@ -430,6 +576,20 @@ fn clamp(value: u16) -> u8 {
     value.min(255) as u8
 }
 
+/// Blanks `cells`. A selective erase keeps the protected ones.
+fn erase(cells: &mut [Cell], blank: Cell, selective: bool) {
+    if selective {
+        for cell in cells
+            .iter_mut()
+            .filter(|cell| cell.flags & Cell::PROTECTED == 0)
+        {
+            *cell = blank;
+        }
+    } else {
+        cells.fill(blank);
+    }
+}
+
 /// The first value of the `index`-th parameter, or `default` when it is missing or zero.
 fn param(params: &Params, index: usize, default: usize) -> usize {
     params
@@ -465,12 +625,14 @@ impl Perform for Terminal {
             Cell {
                 ch: c,
                 style,
-                ..Cell::BLANK
+                flags: if self.protect_new { Cell::PROTECTED } else { 0 },
             },
         );
         self.damage_row(row);
         if col + 1 == self.cols() {
-            self.pending_wrap = true;
+            // Without DECAWM the cursor stays on the last column and the next character
+            // overwrites this one.
+            self.pending_wrap = self.auto_wrap;
         } else {
             self.cursor.col += 1;
         }
@@ -494,6 +656,8 @@ impl Perform for Terminal {
             match action {
                 'h' => self.set_private_mode(params, true),
                 'l' => self.set_private_mode(params, false),
+                'J' => self.erase_in_display(mode(params), true),
+                'K' => self.erase_in_line(mode(params), true),
                 _ => {}
             }
             return;
@@ -509,6 +673,17 @@ impl Perform for Terminal {
             }
             return;
         }
+        if intermediates == b"\"" {
+            // DECSCA: 1 protects what is written next, 0 and 2 do not. Others are ignored.
+            if action == 'q' {
+                match mode(params) {
+                    1 => self.protect_new = true,
+                    0 | 2 => self.protect_new = false,
+                    _ => {}
+                }
+            }
+            return;
+        }
         if !intermediates.is_empty() {
             return;
         }
@@ -516,26 +691,30 @@ impl Perform for Terminal {
         let (row, col) = self.cursor();
         let n = param(params, 0, 1);
         match action {
-            'A' => self.move_cursor(row.saturating_sub(n), col),
-            'B' => self.move_cursor(row + n, col),
+            'A' => self.move_cursor(self.up_target(row, n), col),
+            'B' => self.move_cursor(self.down_target(row, n), col),
             'C' => self.move_cursor(row, col + n),
             'D' => self.move_cursor(row, col.saturating_sub(n)),
-            'E' => self.move_cursor(row + n, 0),
-            'F' => self.move_cursor(row.saturating_sub(n), 0),
+            'E' => self.move_cursor(self.down_target(row, n), 0),
+            'F' => self.move_cursor(self.up_target(row, n), 0),
             'G' => self.move_cursor(row, n - 1),
-            'H' | 'f' => self.move_cursor(n - 1, param(params, 1, 1) - 1),
-            'd' => self.move_cursor(n - 1, col),
-            'J' => self.erase_in_display(mode(params)),
-            'K' => self.erase_in_line(mode(params)),
+            'H' | 'f' => self.move_cursor(self.addressed_row(n - 1), param(params, 1, 1) - 1),
+            'd' => self.move_cursor(self.addressed_row(n - 1), col),
+            'J' => self.erase_in_display(mode(params), false),
+            'K' => self.erase_in_line(mode(params), false),
             '@' => self.insert_blanks(n),
             'P' => self.delete_chars(n),
             'X' => self.erase_chars(n),
             'L' => self.insert_lines(n),
             'M' => self.delete_lines(n),
-            's' => self.saved_cursor = self.cursor,
-            'u' => self.move_cursor(self.saved_cursor.row, self.saved_cursor.col),
+            'S' => self.scroll_region_up(self.scroll_top, n),
+            // `CSI T` with several parameters is xterm's mouse tracking, not a scroll.
+            'T' if params.len() <= 1 => self.scroll_region_down(self.scroll_top, n),
+            'r' => self.set_scroll_region(params),
+            's' => self.save_cursor(),
+            'u' => self.restore_cursor(),
             'm' => self.select_graphic_rendition(params),
-            // Scrolling regions, modes and reports are not supported yet.
+            // Reports and the remaining modes are not supported yet.
             _ => {}
         }
     }
@@ -545,8 +724,8 @@ impl Perform for Terminal {
             return;
         }
         match byte {
-            b'7' => self.saved_cursor = self.cursor,
-            b'8' => self.move_cursor(self.saved_cursor.row, self.saved_cursor.col),
+            b'7' => self.save_cursor(),
+            b'8' => self.restore_cursor(),
             b'D' => self.line_feed(),
             b'E' => {
                 self.move_cursor(self.cursor.row, 0);
@@ -1286,5 +1465,521 @@ mod tests {
     fn the_style_survives_text_and_cursor_movement() {
         let terminal = term("\x1b[3 qhello\x1b[2;5H\x1b[31mred");
         assert_eq!(cursor_style(&terminal), (CursorShape::Underline, true));
+    }
+
+    // --- scrolling regions, modes and selective erase (H3.1) ---
+
+    /// A 6×10 screen whose row `n` reads `r{n}`, with the cursor at (5, 2).
+    fn screen() -> Terminal {
+        let mut terminal = Terminal::new(6, 10);
+        for row in 0..6 {
+            feed(&mut terminal, &format!("\x1b[{};1Hr{row}", row + 1));
+        }
+        terminal
+    }
+
+    /// The text of every row.
+    fn rows_of(terminal: &Terminal) -> Vec<String> {
+        (0..terminal.rows())
+            .map(|row| text(terminal, row))
+            .collect()
+    }
+
+    fn damaged(terminal: &Terminal) -> Vec<usize> {
+        terminal.damaged_rows().collect()
+    }
+
+    #[test]
+    fn the_region_is_the_whole_screen_by_default() {
+        let terminal = Terminal::new(6, 10);
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 5));
+    }
+
+    #[test]
+    fn decstbm_sets_the_region_and_homes_the_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (1, 3));
+        assert_eq!(terminal.cursor(), (0, 0));
+    }
+
+    #[test]
+    fn decstbm_defaults_missing_and_zero_parameters() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3r");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (2, 5));
+        feed(&mut terminal, "\x1b[r");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 5));
+        feed(&mut terminal, "\x1b[2;4r\x1b[0;0r");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 5));
+    }
+
+    #[test]
+    fn decstbm_clips_the_bottom_to_the_screen() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;99r");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (1, 5));
+    }
+
+    #[test]
+    fn an_invalid_region_changes_nothing_and_leaves_the_cursor() {
+        for invalid in ["\x1b[4;4r", "\x1b[5;2r", "\x1b[9;12r", "\x1b[6;6r"] {
+            let mut terminal = screen();
+            feed(&mut terminal, "\x1b[2;4r\x1b[3;5H");
+            feed(&mut terminal, invalid);
+            assert_eq!(
+                (terminal.scroll_top, terminal.scroll_bottom),
+                (1, 3),
+                "{invalid:?}"
+            );
+            assert_eq!(terminal.cursor(), (2, 4), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn decstbm_with_intermediates_is_ignored() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[?2;4r\x1b[2;4 r");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 5));
+    }
+
+    #[test]
+    fn resizing_and_a_full_reset_restore_the_whole_screen() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r");
+        terminal.resize(8, 10);
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 7));
+        feed(&mut terminal, "\x1b[2;4r\x1bc");
+        assert_eq!((terminal.scroll_top, terminal.scroll_bottom), (0, 7));
+    }
+
+    #[test]
+    fn a_line_feed_on_the_bottom_margin_scrolls_only_the_region() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[4;1H\n");
+        assert_eq!(rows_of(&terminal), ["r0", "r2", "r3", "", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (3, 0), "the cursor stays on the margin");
+    }
+
+    #[test]
+    fn a_line_feed_elsewhere_moves_down_and_never_scrolls_below_the_region() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[1;1H\n");
+        assert_eq!(terminal.cursor(), (1, 0), "above the region it moves down");
+        feed(&mut terminal, "\x1b[5;1H\n");
+        assert_eq!(terminal.cursor(), (5, 0), "below the region it moves down");
+        feed(&mut terminal, "\n");
+        assert_eq!(terminal.cursor(), (5, 0), "on the last row it stays");
+        assert_eq!(rows_of(&terminal), ["r0", "r1", "r2", "r3", "r4", "r5"]);
+    }
+
+    #[test]
+    fn wrapping_on_the_bottom_margin_scrolls_the_region() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[4;1H0123456789x");
+        assert_eq!(
+            rows_of(&terminal),
+            ["r0", "r2", "0123456789", "x", "r4", "r5"]
+        );
+    }
+
+    #[test]
+    fn a_reverse_index_on_the_top_margin_scrolls_the_region_down() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[2;1H\x1bM");
+        assert_eq!(rows_of(&terminal), ["r0", "", "r1", "r2", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (1, 0));
+    }
+
+    #[test]
+    fn a_reverse_index_elsewhere_moves_up() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[1;1H\x1bM");
+        assert_eq!(terminal.cursor(), (0, 0), "on the first row it stays");
+        feed(&mut terminal, "\x1b[5;1H\x1bM");
+        assert_eq!(terminal.cursor(), (3, 0), "below the region it moves up");
+        assert_eq!(rows_of(&terminal), ["r0", "r1", "r2", "r3", "r4", "r5"]);
+    }
+
+    #[test]
+    fn insert_line_works_inside_the_region_and_goes_to_column_zero() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[3;5H\x1b[L");
+        assert_eq!(rows_of(&terminal), ["r0", "r1", "", "r2", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (2, 0));
+    }
+
+    #[test]
+    fn delete_line_works_inside_the_region_and_goes_to_column_zero() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[2;5H\x1b[M");
+        assert_eq!(rows_of(&terminal), ["r0", "r2", "r3", "", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (1, 0));
+    }
+
+    #[test]
+    fn insert_and_delete_line_outside_the_region_do_nothing() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[6;5H\x1b[L\x1b[M");
+        assert_eq!(rows_of(&terminal), ["r0", "r1", "r2", "r3", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (5, 4), "the cursor does not move either");
+    }
+
+    #[test]
+    fn insert_line_with_a_large_count_blanks_the_rest_of_the_region() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[3;1H\x1b[99L");
+        assert_eq!(rows_of(&terminal), ["r0", "r1", "", "", "r4", "r5"]);
+    }
+
+    #[test]
+    fn insert_line_at_the_end_of_a_default_region_still_scrolls_the_screen_part() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;1H\x1b[L");
+        assert_eq!(rows_of(&terminal), ["r0", "", "r1", "r2", "r3", "r4"]);
+    }
+
+    #[test]
+    fn scroll_up_and_down_move_the_region_without_moving_the_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[5;3H\x1b[S");
+        assert_eq!(rows_of(&terminal), ["r0", "r2", "r3", "", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (4, 2));
+        feed(&mut terminal, "\x1b[2T");
+        assert_eq!(rows_of(&terminal), ["r0", "", "", "r2", "r4", "r5"]);
+        assert_eq!(terminal.cursor(), (4, 2));
+    }
+
+    #[test]
+    fn scroll_by_more_than_the_region_blanks_it() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[99S");
+        assert_eq!(rows_of(&terminal), ["r0", "", "", "", "r4", "r5"]);
+    }
+
+    #[test]
+    fn csi_t_with_several_parameters_is_not_a_scroll() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[1;2;3;4;5T");
+        assert_eq!(rows_of(&terminal), ["r0", "r1", "r2", "r3", "r4", "r5"]);
+    }
+
+    #[test]
+    fn cursor_up_and_down_stop_at_the_margins_inside_the_region() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[3;1H\x1b[99A");
+        assert_eq!(terminal.cursor().0, 1);
+        feed(&mut terminal, "\x1b[99B");
+        assert_eq!(terminal.cursor().0, 3);
+    }
+
+    #[test]
+    fn cursor_up_and_down_cross_the_margin_they_are_not_inside() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[1;1H\x1b[99B");
+        assert_eq!(
+            terminal.cursor().0,
+            3,
+            "from above, it stops at the bottom margin"
+        );
+        feed(&mut terminal, "\x1b[6;1H\x1b[99B");
+        assert_eq!(terminal.cursor().0, 5, "from below, only the screen edge");
+        feed(&mut terminal, "\x1b[1;1H\x1b[99A");
+        assert_eq!(terminal.cursor().0, 0, "from above, only the screen edge");
+        feed(&mut terminal, "\x1b[6;1H\x1b[99A");
+        assert_eq!(
+            terminal.cursor().0,
+            1,
+            "from below, it stops at the top margin"
+        );
+    }
+
+    #[test]
+    fn next_and_previous_line_respect_the_margins_and_go_to_column_zero() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[3;5H\x1b[99E");
+        assert_eq!(terminal.cursor(), (3, 0));
+        feed(&mut terminal, "\x1b[3;5H\x1b[99F");
+        assert_eq!(terminal.cursor(), (1, 0));
+    }
+
+    #[test]
+    fn long_text_wraps_by_default() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "abcdefghijk");
+        assert_eq!(rows_of(&terminal), ["abcdefghij", "k", ""]);
+    }
+
+    #[test]
+    fn without_autowrap_the_last_column_is_overwritten() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[?7labcdefghijk");
+        assert_eq!(rows_of(&terminal), ["abcdefghik", "", ""]);
+        assert_eq!(terminal.cursor(), (0, 9));
+        feed(&mut terminal, "\x1b[?7hxy");
+        assert_eq!(
+            rows_of(&terminal),
+            ["abcdefghix", "y", ""],
+            "wrapping is back"
+        );
+    }
+
+    #[test]
+    fn turning_autowrap_off_cancels_a_pending_wrap() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "abcdefghij\x1b[?7lx");
+        assert_eq!(rows_of(&terminal), ["abcdefghix", "", ""]);
+    }
+
+    #[test]
+    fn a_full_reset_turns_autowrap_back_on() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[?7l\x1bcabcdefghijk");
+        assert_eq!(rows_of(&terminal), ["abcdefghij", "k", ""]);
+    }
+
+    #[test]
+    fn origin_mode_makes_addressing_relative_to_the_region() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[?6h");
+        assert_eq!(terminal.cursor(), (1, 0), "enabling it homes the cursor");
+        feed(&mut terminal, "\x1b[1;1H");
+        assert_eq!(terminal.cursor(), (1, 0));
+        feed(&mut terminal, "\x1b[3;5H");
+        assert_eq!(terminal.cursor(), (3, 4));
+        feed(&mut terminal, "\x1b[99;1H");
+        assert_eq!(terminal.cursor(), (3, 0), "it cannot leave the region");
+        feed(&mut terminal, "\x1b[2d");
+        assert_eq!(terminal.cursor(), (2, 0), "VPA too");
+        feed(&mut terminal, "\x1b[1;1f");
+        assert_eq!(terminal.cursor(), (1, 0), "and HVP");
+    }
+
+    #[test]
+    fn leaving_origin_mode_homes_the_cursor_to_the_screen() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[?6h\x1b[3;3H\x1b[?6l");
+        assert_eq!(terminal.cursor(), (0, 0));
+        feed(&mut terminal, "\x1b[3;3H");
+        assert_eq!(terminal.cursor(), (2, 2), "addressing is absolute again");
+    }
+
+    #[test]
+    fn setting_a_region_in_origin_mode_goes_to_its_top() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[?6h\x1b[3;5r");
+        assert_eq!(terminal.cursor(), (2, 0));
+    }
+
+    #[test]
+    fn a_full_reset_leaves_origin_mode() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[?6h\x1bc\x1b[3;3H");
+        assert_eq!(terminal.cursor(), (2, 2));
+    }
+
+    #[test]
+    fn save_and_restore_bring_back_the_position() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;4H\x1b7\x1b[6;9H\x1b8");
+        assert_eq!(terminal.cursor(), (2, 3));
+    }
+
+    #[test]
+    fn save_and_restore_bring_back_the_pen() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[31m\x1b7\x1b[0m\x1b8x");
+        let cell = terminal.grid().cell(0, 0);
+        assert_eq!(terminal.styles().get(cell.style).fg, Color::Indexed(1));
+    }
+
+    #[test]
+    fn save_and_restore_keep_a_pending_wrap() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "abcdefghij\x1b7\x1b[2;1H\x1b8x");
+        assert_eq!(rows_of(&terminal), ["abcdefghij", "x", ""]);
+    }
+
+    #[test]
+    fn save_and_restore_keep_origin_mode() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[?6h\x1b7\x1b[?6l\x1b8");
+        assert!(terminal.origin_mode);
+    }
+
+    #[test]
+    fn restoring_without_saving_goes_to_the_defaults() {
+        let mut terminal = Terminal::new(6, 10);
+        feed(&mut terminal, "\x1b[31m\x1b[4;4H\x1b8x");
+        assert_eq!(terminal.cursor(), (0, 1));
+        let cell = terminal.grid().cell(0, 0);
+        assert_eq!(terminal.styles().get(cell.style).fg, Color::Default);
+    }
+
+    #[test]
+    fn csi_s_and_u_share_the_saved_state_with_esc_7_and_8() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;3H\x1b[s\x1b[1;1H\x1b8");
+        assert_eq!(terminal.cursor(), (2, 2));
+        feed(&mut terminal, "\x1b[4;4H\x1b7\x1b[1;1H\x1b[u");
+        assert_eq!(terminal.cursor(), (3, 3));
+    }
+
+    #[test]
+    fn the_cursor_shape_is_not_saved() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[5 q\x1b7\x1b[2 q\x1b8");
+        assert_eq!(
+            terminal.cursor_style(),
+            CursorStyle {
+                shape: CursorShape::Block,
+                blinking: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_full_reset_forgets_the_saved_cursor() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[3;3H\x1b7\x1bc\x1b8");
+        assert_eq!(terminal.cursor(), (0, 0));
+    }
+
+    fn flags_of(terminal: &Terminal, row: usize, col: usize) -> u16 {
+        terminal.grid().cell(row, col).flags
+    }
+
+    #[test]
+    fn decsca_protects_what_is_written_next() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[1\"qAB\x1b[0\"qCD");
+        assert_eq!(flags_of(&terminal, 0, 0), Cell::PROTECTED);
+        assert_eq!(flags_of(&terminal, 0, 1), Cell::PROTECTED);
+        assert_eq!(flags_of(&terminal, 0, 2), 0);
+        assert_eq!(flags_of(&terminal, 0, 3), 0);
+    }
+
+    #[test]
+    fn decsca_two_and_a_missing_parameter_unprotect_and_other_values_are_ignored() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(
+            &mut terminal,
+            "\x1b[1\"q\x1b[2\"qA\x1b[1\"q\x1b[\"qB\x1b[1\"q\x1b[7\"qC",
+        );
+        assert_eq!(flags_of(&terminal, 0, 0), 0, "2 unprotects");
+        assert_eq!(flags_of(&terminal, 0, 1), 0, "a missing parameter is 0");
+        assert_eq!(
+            flags_of(&terminal, 0, 2),
+            Cell::PROTECTED,
+            "7 changes nothing"
+        );
+    }
+
+    #[test]
+    fn selective_erase_in_display_keeps_the_protected_cells() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[1\"qAB\x1b[0\"qCD\x1b[?2J");
+        assert_eq!(text(&terminal, 0), "AB");
+        assert_eq!(flags_of(&terminal, 0, 2), 0, "the blanks are not protected");
+    }
+
+    #[test]
+    fn selective_erase_in_display_modes_zero_and_one() {
+        let setup = "\x1b[1\"qA\x1b[0\"qB\x1b[2;1H\x1b[1\"qC\x1b[0\"qD";
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, setup);
+        feed(&mut terminal, "\x1b[1;2H\x1b[?0J");
+        assert_eq!(
+            rows_of(&terminal),
+            ["A", "C", ""],
+            "from the cursor to the end"
+        );
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, setup);
+        feed(&mut terminal, "\x1b[2;1H\x1b[?1J");
+        assert_eq!(
+            rows_of(&terminal),
+            ["A", "CD", ""],
+            "from the start to the cursor"
+        );
+    }
+
+    #[test]
+    fn selective_erase_in_line_keeps_the_protected_cells() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[1\"qA\x1b[0\"qBC\x1b[1;1H\x1b[?2K");
+        assert_eq!(text(&terminal, 0), "A", "the whole line");
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[1\"qA\x1b[0\"qBC\x1b[1;2H\x1b[?0K");
+        assert_eq!(text(&terminal, 0), "A", "to the end of the line");
+        let mut terminal = Terminal::new(3, 10);
+        feed(
+            &mut terminal,
+            "\x1b[0\"qA\x1b[1\"qB\x1b[0\"qC\x1b[1;3H\x1b[?1K",
+        );
+        assert_eq!(text(&terminal, 0), " B", "from the start of the line");
+    }
+
+    #[test]
+    fn plain_erase_ignores_the_protection() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[1\"qAB\x1b[1;1H\x1b[2J");
+        assert_eq!(text(&terminal, 0), "");
+        feed(&mut terminal, "\x1b[1\"qAB\x1b[1;1H\x1b[2K");
+        assert_eq!(text(&terminal, 0), "");
+        feed(&mut terminal, "\x1b[1\"qAB\x1b[1;1H\x1b[2X");
+        assert_eq!(text(&terminal, 0), "");
+    }
+
+    #[test]
+    fn scrolling_keeps_the_protection_of_the_cells() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[3;1H\x1b[1\"qA\x1b[0\"q\n\x1b[?2J");
+        assert_eq!(text(&terminal, 1), "A");
+        assert_eq!(
+            flags_of(&terminal, 2, 0),
+            0,
+            "the row that scrolled in is blank"
+        );
+    }
+
+    #[test]
+    fn a_full_reset_stops_protecting() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[1\"q\x1bcA");
+        assert_eq!(flags_of(&terminal, 0, 0), 0);
+    }
+
+    #[test]
+    fn scrolling_a_region_damages_only_its_rows() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[4;1H");
+        terminal.clear_damage();
+        feed(&mut terminal, "\n");
+        assert_eq!(damaged(&terminal), [1, 2, 3]);
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[S");
+        assert_eq!(damaged(&terminal), [1, 2, 3]);
+    }
+
+    #[test]
+    fn insert_and_delete_line_damage_from_the_cursor_to_the_margin() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[2;4r\x1b[3;1H");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[L");
+        assert_eq!(damaged(&terminal), [2, 3]);
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[M");
+        assert_eq!(damaged(&terminal), [2, 3]);
+    }
+
+    #[test]
+    fn scrolling_the_whole_screen_damages_every_row() {
+        let mut terminal = screen();
+        feed(&mut terminal, "\x1b[6;1H");
+        terminal.clear_damage();
+        feed(&mut terminal, "\n");
+        assert_eq!(damaged(&terminal), [0, 1, 2, 3, 4, 5]);
     }
 }
