@@ -8,7 +8,9 @@ font-family = Symbols Nerd Font    # fallback
 font-size = 14
 ```
 
-La primera `font-family` es la principal; las siguientes se consultan en orden cuando falta un glifo. Si ninguna tiene el carácter, se usa una fuente del sistema (emoji, CJK). Si una familia no existe se muestra un aviso con su nombre. `utrr +list-fonts` lista las disponibles.
+La primera `font-family` es la principal; las siguientes se consultan en orden cuando falta un glifo. Si ninguna tiene el carácter, se usa una fuente del sistema (emoji, CJK). Si una familia no existe se muestra un aviso con su nombre.
+
+> **Estado (H5.1):** solo se usa la primera `font-family`, buscada por nombre en `/System/Library/Fonts`, `/Library/Fonts` y `~/Library/Fonts` (y sus subcarpetas); si no existe se usa Menlo y se avisa en el log. El fallback entre familias llega en H5.3. Las fuentes variables se dibujan con su peso por defecto: la negrita real de una variable llega en H5.5. `utrr +list-fonts` lista las disponibles.
 
 ## Ligaduras
 
@@ -21,8 +23,8 @@ font-features = -liga, -calt     # desactivadas
 
 Funcionamiento:
 
-1. Las celdas consecutivas con el mismo estilo (fuente, peso, cursiva) forman un *run* que se shapea de una vez con las características configuradas.
-2. Los *clusters* resultantes se mapean a celdas: una ligadura de N caracteres ocupa N celdas y se dibuja una sola vez, alineada a la primera. El grid sigue siendo de celdas fijas.
+1. Las celdas consecutivas de una fila con la misma cara (peso, cursiva) forman un *run* que se shapea de una vez con las características configuradas. El color no parte el run.
+2. Cada glifo resultante se coloca en su celda. Un glifo que el shaper sustituyó (una ligadura, o una alternativa contextual como las flechas de Fira Code, que dibujan el glifo del último carácter hacia atrás) se rasteriza una vez y se reparte en todas las celdas que toca su tinta: cada celda guarda en el atlas su trozo, así que el grid sigue siendo de celdas fijas y el shader no cambia. Cada celda conserva sus propios colores.
 3. Bajo el cursor la ligadura se **rompe** (`font-ligatures-cursor = break`) para poder editar con claridad. Con `keep` se mantiene.
 4. Las selecciones parciales también rompen la ligadura afectada.
 

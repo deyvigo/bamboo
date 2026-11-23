@@ -4,11 +4,16 @@
 use std::path::Path;
 
 use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, Warning};
+use utrr_font::Feature;
 use utrr_render::{BlinkStyle, Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// The main font family; `None` is the system's monospace font.
+    pub font_family: Option<String>,
+    /// The OpenType features text is shaped with.
+    pub font_features: Vec<Feature>,
     pub font_size_pt: f32,
     /// Horizontal and vertical window padding, in points.
     pub padding_pt: (f32, f32),
@@ -73,8 +78,10 @@ pub struct Changes {
     /// The default colors, the cursor color or the palette.
     pub colors: bool,
     pub padding: bool,
-    /// The only change that builds the glyph atlas again.
+    /// The size or the family: the font and the glyph atlas are built again.
     pub font_size: bool,
+    pub font_family: bool,
+    pub font_features: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -105,6 +112,8 @@ impl Settings {
                 || self.palette != new.palette,
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
+            font_family: self.font_family != new.font_family,
+            font_features: self.font_features != new.font_features,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -118,6 +127,15 @@ impl Settings {
             *target = rgb(*color);
         }
         Self {
+            font_family: config.font_family.first().cloned(),
+            font_features: config
+                .font_features
+                .iter()
+                .map(|feature| Feature {
+                    tag: feature.tag,
+                    enabled: feature.enabled,
+                })
+                .collect(),
             font_size_pt: config.font_size,
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
@@ -231,6 +249,63 @@ mod tests {
         assert_eq!(plain.cursor_style, expand.cursor_style);
         let changes = plain.diff(&expand);
         assert!(changes.blink_style && !changes.cursor_style);
+    }
+
+    // --- ligatures (H5.1) ---
+
+    fn tags(settings: &Settings) -> Vec<String> {
+        settings
+            .font_features
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}{}",
+                    if f.enabled { "" } else { "-" },
+                    String::from_utf8_lossy(&f.tag)
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_font_family_and_features_come_from_the_file() {
+        let default = settings("");
+        assert_eq!(default.font_family, None);
+        assert_eq!(tags(&default), ["calt", "liga"]);
+        let custom = settings(
+            "font-family = Fira Code\nfont-family = Symbols\nfont-features = -liga, -calt\n",
+        );
+        // Only the first family is used until the fallback arrives (H5.3).
+        assert_eq!(custom.font_family.as_deref(), Some("Fira Code"));
+        assert_eq!(tags(&custom), ["-liga", "-calt"]);
+    }
+
+    #[test]
+    fn the_features_and_the_family_are_reported_apart() {
+        let base = settings("");
+        let features = base.diff(&settings("font-features = -liga\n"));
+        assert_eq!(
+            features,
+            Changes {
+                font_features: true,
+                ..Changes::default()
+            }
+        );
+        let family = base.diff(&settings("font-family = Fira Code\n"));
+        assert_eq!(
+            family,
+            Changes {
+                font_family: true,
+                ..Changes::default()
+            }
+        );
+        // Another fallback family changes nothing yet.
+        let first = settings("font-family = A\n");
+        assert!(
+            first
+                .diff(&settings("font-family = A\nfont-family = B\n"))
+                .is_empty()
+        );
     }
 
     // --- transparency (H4.5) ---
@@ -384,6 +459,8 @@ mod tests {
                 colors: true,
                 padding: true,
                 font_size: true,
+                font_family: false,
+                font_features: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,

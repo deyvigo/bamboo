@@ -113,7 +113,7 @@ impl Gui {
         let scale_factor = window.scale_factor();
 
         // Size the window to fit the grid exactly, now that the cell size is known.
-        let font = Font::load(settings.font_size_pt, scale_factor)?;
+        let font = load_font(settings, scale_factor)?;
         let size = initial_window_size(&font, scale_factor, settings.padding_pt);
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
@@ -269,10 +269,24 @@ impl Gui {
         if changes.is_empty() {
             return changes;
         }
-        if changes.font_size {
-            self.renderer.set_font_size(new.font_size_pt);
+        if changes.font_family {
+            // A new family may have another cell size: the font is loaded at the new size
+            // and brings the features along.
+            match load_font(&new, self.window.scale_factor()) {
+                Ok(font) => self.renderer.set_font(font),
+                Err(error) => tracing::warn!(%error, "keeping the font in use"),
+            }
             let cell = self.renderer.cell_metrics();
             lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
+        } else {
+            if changes.font_size {
+                self.renderer.set_font_size(new.font_size_pt);
+                let cell = self.renderer.cell_metrics();
+                lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
+            }
+            if changes.font_features {
+                self.renderer.set_font_features(&new.font_features);
+            }
         }
         if changes.colors {
             self.renderer.set_colors(
@@ -310,7 +324,7 @@ impl Gui {
             self.blink.set_transition(blink_transition(new.blink_style));
             self.restart_blink();
         }
-        if changes.font_size || changes.padding {
+        if changes.font_size || changes.font_family || changes.padding {
             self.update_min_window_size();
             self.update_grid(self.window.inner_size());
         }
@@ -565,6 +579,26 @@ impl Gui {
 const OPTION_AS_META: OptionAsMeta = OptionAsMeta::None;
 
 /// How long a change of the blink phase takes to show with `style`.
+/// Loads the font the settings ask for, with its features.
+///
+/// A family that is not installed is logged by name and the system's monospace font is
+/// used instead.
+fn load_font(settings: &Settings, scale_factor: f64) -> Result<Font, utrr_font::FontError> {
+    let named = settings.font_family.as_deref().and_then(|family| {
+        let font = Font::load_family(family, settings.font_size_pt, scale_factor);
+        if font.is_none() {
+            tracing::warn!(family, "font family not found, using the default font");
+        }
+        font
+    });
+    let mut font = match named {
+        Some(font) => font,
+        None => Font::load(settings.font_size_pt, scale_factor)?,
+    };
+    font.set_features(&settings.font_features);
+    Ok(font)
+}
+
 fn blink_transition(style: BlinkStyle) -> Duration {
     match style {
         BlinkStyle::Blink => Duration::ZERO,

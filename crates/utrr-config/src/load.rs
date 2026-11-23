@@ -702,6 +702,29 @@ mod tests {
     }
 
     #[test]
+    fn font_features_take_a_list_of_tags() {
+        let (config, warnings) = parse("font-features = -liga, +ss01, calt\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let texts: Vec<_> = config.font_features.iter().map(|f| f.text()).collect();
+        assert_eq!(texts, ["-liga", "ss01", "calt"]);
+        let (config, _) = parse("font-features = -liga\nfont-features =\n");
+        assert_eq!(config.font_features, Config::default().font_features);
+        let (config, warnings) = parse("font-features = liga, nop\n");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(config.font_features, Config::default().font_features);
+    }
+
+    #[test]
+    fn font_features_read_back_and_are_in_the_template() {
+        let (config, _) = parse("font-features = -liga, -calt\n");
+        let text = effective(&config);
+        assert!(text.contains("font-features = -liga, -calt\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        assert!(effective(&Config::default()).contains("font-features = calt, liga\n"));
+        assert!(crate::default_template().contains("\nfont-features = calt, liga\n"));
+    }
+
+    #[test]
     fn the_blink_style_reads_back_and_is_in_the_template() {
         let (config, _) = parse("cursor-blink-style = expand\n");
         let text = effective(&config);

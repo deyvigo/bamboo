@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 dhat = "0.3"
+harfrust = "0.16"
 memmap2 = "0.9"
 notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 pollster = "1"

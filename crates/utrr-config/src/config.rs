@@ -19,11 +19,54 @@ pub enum BlinkStyle {
     Expand,
 }
 
+/// An OpenType feature turned on or off, such as `liga` or `-calt`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Feature {
+    /// The four ASCII bytes of the feature tag.
+    pub tag: [u8; 4],
+    pub enabled: bool,
+}
+
+impl Feature {
+    /// Parses `liga`, `+liga` or `-liga`. The tag is four ASCII letters or digits.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (enabled, tag) = match text.as_bytes().first()? {
+            b'-' => (false, &text[1..]),
+            b'+' => (true, &text[1..]),
+            _ => (true, text),
+        };
+        let tag: [u8; 4] = tag.as_bytes().try_into().ok()?;
+        tag.iter()
+            .all(u8::is_ascii_alphanumeric)
+            .then_some(Self { tag, enabled })
+    }
+
+    /// The text that [`Feature::parse`] reads back.
+    pub fn text(self) -> String {
+        let tag = String::from_utf8_lossy(&self.tag);
+        if self.enabled {
+            tag.into_owned()
+        } else {
+            format!("-{tag}")
+        }
+    }
+}
+
+/// The features on by default: contextual alternates and standard ligatures.
+pub(crate) fn default_features() -> Vec<Feature> {
+    ["calt", "liga"]
+        .iter()
+        .filter_map(|tag| Feature::parse(tag))
+        .collect()
+}
+
 /// The settings of the `.conf` file that uTrr applies.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// The families asked for. Read and validated, not applied yet.
     pub font_family: Vec<String>,
+    /// The OpenType features to shape text with, in order; the last one for a tag wins.
+    pub font_features: Vec<Feature>,
     /// Font size in points.
     pub font_size: f32,
     pub background: Color,
@@ -83,6 +126,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             font_family: Vec::new(),
+            font_features: default_features(),
             font_size: 14.0,
             background: Color::from_hex(0x1a1b26),
             foreground: Color::from_hex(0xc0caf5),
@@ -123,6 +167,25 @@ mod tests {
         assert_eq!(config.background_opacity, 1.0);
         assert_eq!(config.background_blur, 0);
         assert!(config.font_family.is_empty());
+        assert_eq!(
+            config
+                .font_features
+                .iter()
+                .map(|f| f.text())
+                .collect::<Vec<_>>(),
+            ["calt", "liga"]
+        );
+    }
+
+    #[test]
+    fn features_parse_with_an_optional_sign() {
+        let on = Feature::parse("liga").unwrap();
+        assert_eq!((on.tag, on.enabled), (*b"liga", true));
+        assert_eq!(Feature::parse("+ss01").unwrap().text(), "ss01");
+        assert_eq!(Feature::parse("-calt").unwrap().text(), "-calt");
+        for bad in ["", "-", "lig", "ligas", "li ga", "--liga", "lïga"] {
+            assert_eq!(Feature::parse(bad), None, "{bad}");
+        }
     }
 
     #[test]

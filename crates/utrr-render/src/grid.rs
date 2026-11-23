@@ -1,4 +1,4 @@
-use utrr_font::{CellMetrics, FaceStyle, Font};
+use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Feature, Font};
 use utrr_term::{Attrs, CursorShape, Style, Terminal, Underline};
 
 use crate::Rgb;
@@ -180,10 +180,7 @@ impl CellLook {
                 style.underline,
                 style.attrs.contains(Attrs::STRIKETHROUGH),
             ),
-            face: FaceStyle {
-                bold: style.attrs.contains(Attrs::BOLD),
-                italic: style.attrs.contains(Attrs::ITALIC),
-            },
+            face: face_of(style),
             default_bg: style.bg == utrr_term::Color::Default && !inverse,
             hidden: style.attrs.contains(Attrs::HIDDEN),
         }
@@ -235,6 +232,14 @@ fn uniform_bytes(
     bytes
 }
 
+/// The face a style draws with.
+fn face_of(style: Style) -> FaceStyle {
+    FaceStyle {
+        bold: style.attrs.contains(Attrs::BOLD),
+        italic: style.attrs.contains(Attrs::ITALIC),
+    }
+}
+
 /// Draws a [`Terminal`] as one instanced quad per cell.
 pub(crate) struct GridRenderer {
     settings: GridSettings,
@@ -250,6 +255,11 @@ pub(crate) struct GridRenderer {
     /// Rows to rebuild in the current frame, reused to avoid allocating.
     dirty_rows: Vec<usize>,
     row_bytes: Vec<u8>,
+    /// What each cell of the row being built shows, after shaping it.
+    shaped_row: Vec<CellGlyphs>,
+    /// Scratch for [`GridRenderer::shape_row`]: the chars of one run and what they shape to.
+    run_chars: Vec<char>,
+    run_glyphs: Vec<CellGlyphs>,
     /// Rebuild every row on the next frame, for example after the atlas changed.
     force_all: bool,
     /// DECSCNM is on: the default text and background colors are drawn swapped.
@@ -399,6 +409,9 @@ impl GridRenderer {
 
         let renderer = Self {
             row_bytes: vec![0; settings.cols * INSTANCE_SIZE],
+            shaped_row: Vec::new(),
+            run_chars: Vec::new(),
+            run_glyphs: Vec::new(),
             dirty_rows: Vec::with_capacity(settings.rows),
             settings,
             font,
@@ -560,6 +573,23 @@ impl GridRenderer {
             return;
         }
         self.settings.font_size_pt = size_pt;
+        self.rebuild_font(device, queue);
+    }
+
+    /// Changes the OpenType features text is shaped with. Every row is shaped again; the
+    /// atlas keeps its size and starts empty.
+    pub fn set_font_features(&mut self, features: &[Feature]) {
+        self.font.set_features(features);
+        self.atlas.reset();
+        self.force_all = true;
+    }
+
+    /// Replaces the font, which may have another cell size, and builds the atlas again.
+    ///
+    /// `font` is already at the size and scale factor of the settings, and has the
+    /// features the caller wants.
+    pub fn set_font(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, font: Font) {
+        self.font = font;
         self.rebuild_font(device, queue);
     }
 
@@ -763,6 +793,8 @@ impl GridRenderer {
         animated: bool,
         degrade: bool,
     ) -> Result<CellInstance, AtlasFull> {
+        // The row was shaped just before: `shape_row` runs ahead of every cell of it.
+        let glyphs = self.shaped_row.get(col).copied().unwrap_or_default();
         let settings = &self.settings;
         let (default_fg, default_bg) = self.default_colors();
         let cell = terminal.grid().cell(row, col);
@@ -787,7 +819,7 @@ impl GridRenderer {
         } else {
             match self
                 .atlas
-                .slot_for(queue, &mut self.font, cell.ch, look.face)
+                .slot_for(queue, &mut self.font, &glyphs, look.face)
             {
                 Some(slot) => slot,
                 None if degrade => BLANK_SLOT,
@@ -815,6 +847,42 @@ impl GridRenderer {
         })
     }
 
+    /// Shapes `row` into `shaped_row`: what each of its cells shows.
+    ///
+    /// Consecutive cells in the same face form a run that is shaped at once, so the
+    /// font can join the characters of a ligature. Hidden text is shaped as spaces, and
+    /// a run of only spaces is not shaped at all.
+    fn shape_row(&mut self, terminal: &Terminal, row: usize) {
+        let cols = self.settings.cols;
+        self.shaped_row.clear();
+        self.shaped_row.resize(cols, CellGlyphs::default());
+        let mut start = 0;
+        while start < cols {
+            let face = face_of(
+                terminal
+                    .styles()
+                    .get(terminal.grid().cell(row, start).style),
+            );
+            self.run_chars.clear();
+            let mut end = start;
+            while end < cols {
+                let cell = terminal.grid().cell(row, end);
+                let style = terminal.styles().get(cell.style);
+                if face_of(style) != face {
+                    break;
+                }
+                let hidden = style.attrs.contains(Attrs::HIDDEN);
+                self.run_chars.push(if hidden { ' ' } else { cell.ch });
+                end += 1;
+            }
+            if self.run_chars.iter().any(|ch| !matches!(ch, ' ' | '\0')) {
+                self.font.shape(&self.run_chars, face, &mut self.run_glyphs);
+                self.shaped_row[start..end].copy_from_slice(&self.run_glyphs);
+            }
+            start = end;
+        }
+    }
+
     /// Builds the instances of one row, without the cursor, and uploads them.
     fn write_row(
         &mut self,
@@ -823,6 +891,7 @@ impl GridRenderer {
         row: usize,
         degrade: bool,
     ) -> Result<(), AtlasFull> {
+        self.shape_row(terminal, row);
         for col in 0..self.settings.cols {
             let instance = self.cell_instance(queue, terminal, (row, col), None, false, degrade)?;
             instance.write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
@@ -843,6 +912,7 @@ impl GridRenderer {
     /// index, which the shader turns into the size of the cursor.
     fn write_cursor(&mut self, queue: &wgpu::Queue, terminal: &Terminal, key: CursorKey) {
         let draw = Self::cursor_draw(key);
+        self.shape_row(terminal, key.row);
         // The rows were written just before, so the glyph is in the atlas; if the atlas
         // is somehow full, the cell is drawn blank rather than failing.
         let Ok(full) =
@@ -1074,6 +1144,10 @@ mod gpu_tests {
 
     impl Harness {
         fn new(rows: usize, cols: usize) -> Option<Self> {
+            Self::with_font(rows, cols, Font::load(14.0, SCALE).ok()?)
+        }
+
+        fn with_font(rows: usize, cols: usize, font: Font) -> Option<Self> {
             let instance = wgpu::Instance::default();
             let adapter = pollster::block_on(
                 instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
@@ -1082,7 +1156,6 @@ mod gpu_tests {
             let (device, queue) =
                 pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                     .ok()?;
-            let font = Font::load(14.0, SCALE).ok()?;
             let metrics = font.cell_metrics();
             let settings = GridSettings {
                 rows,
@@ -1262,6 +1335,171 @@ mod gpu_tests {
         };
     }
 
+    /// JetBrains Mono Regular (SIL OFL 1.1), kept with the font crate's tests.
+    const LIGATURE_FONT: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../utrr-font/tests/fonts/JetBrainsMono-Regular.ttf"
+    );
+
+    /// A harness with a font that has ligatures, or `None` (the test is skipped) when
+    /// there is no GPU.
+    fn ligature_harness(rows: usize, cols: usize) -> Option<Harness> {
+        let font = Font::load_file(std::path::Path::new(LIGATURE_FONT), 14.0, SCALE)
+            .expect("the test font loads");
+        let harness = Harness::with_font(rows, cols, font);
+        if harness.is_none() {
+            eprintln!("skipping: no GPU adapter");
+        }
+        harness
+    }
+
+    const LIGATURES_OFF: [Feature; 2] = [
+        Feature {
+            tag: *b"liga",
+            enabled: false,
+        },
+        Feature {
+            tag: *b"calt",
+            enabled: false,
+        },
+    ];
+
+    fn drawn(frame: &Frame, row: usize, cols: std::ops::Range<usize>) -> Vec<Vec<Pixel>> {
+        cols.map(|col| frame.cell(row, col)).collect()
+    }
+
+    #[test]
+    fn a_ligature_changes_how_its_cells_look() {
+        let Some(mut on) = ligature_harness(4, 20) else {
+            return;
+        };
+        let Some(mut off) = ligature_harness(4, 20) else {
+            return;
+        };
+        off.grid.set_font_features(&LIGATURES_OFF);
+        let with = on.frame_after("a -> b");
+        let without = off.frame_after("a -> b");
+        assert_ne!(drawn(&with, 0, 2..4), drawn(&without, 0, 2..4));
+        // The cells around it are the same.
+        assert_eq!(drawn(&with, 0, 0..2), drawn(&without, 0, 0..2));
+        assert_eq!(drawn(&with, 0, 4..8), drawn(&without, 0, 4..8));
+        // Both cells of the ligature have ink, in the foreground color.
+        for col in [2, 3] {
+            assert!(count(&with.cell(0, col), FOREGROUND) > 0, "column {col}");
+        }
+    }
+
+    #[test]
+    fn a_ligature_is_rasterized_once_and_reused() {
+        let Some(mut harness) = ligature_harness(4, 30) else {
+            return;
+        };
+        let _ = harness.frame_after("-> ");
+        let once = harness.grid.atlas.slot_count();
+        // The same ligature in other places, in the same row and in another one.
+        let _ = harness.frame_after("-> ->\r\n-> ");
+        assert_eq!(harness.grid.atlas.slot_count(), once);
+    }
+
+    #[test]
+    fn each_cell_of_a_ligature_keeps_its_own_colors() {
+        let Some(mut harness) = ligature_harness(4, 20) else {
+            return;
+        };
+        let frame = harness.frame_after("\x1b[31m-\x1b[42m>\x1b[0m");
+        let red = palette::resolve(
+            utrr_term::Color::Indexed(1),
+            FOREGROUND,
+            &Palette::standard(),
+        );
+        let green = palette::resolve(
+            utrr_term::Color::Indexed(2),
+            BACKGROUND,
+            &Palette::standard(),
+        );
+        assert!(count(&frame.cell(0, 0), red) > 0);
+        assert!(count(&frame.cell(0, 1), red) > 0);
+        assert!(count(&frame.cell(0, 1), green) > 0);
+        assert_eq!(count(&frame.cell(0, 0), green), 0);
+    }
+
+    #[test]
+    fn turning_the_features_off_and_on_matches_a_fresh_grid() {
+        let Some(mut harness) = ligature_harness(4, 24) else {
+            return;
+        };
+        let text = "x -> => != === <!-- y";
+        let Some(mut fresh_on) = ligature_harness(4, 24) else {
+            return;
+        };
+        let Some(mut fresh_off) = ligature_harness(4, 24) else {
+            return;
+        };
+        fresh_off.grid.set_font_features(&LIGATURES_OFF);
+        let on = fresh_on.frame_after(text).pixels;
+        let off = fresh_off.frame_after(text).pixels;
+        assert_ne!(on, off);
+
+        assert_eq!(harness.frame_after(text).pixels, on);
+        harness.grid.set_font_features(&LIGATURES_OFF);
+        assert_eq!(harness.frame().pixels, off);
+        harness.grid.set_font_features(&utrr_font::DEFAULT_FEATURES);
+        assert_eq!(harness.frame().pixels, on);
+    }
+
+    #[test]
+    fn changing_the_features_keeps_the_atlas_and_redraws_every_row() {
+        let Some(mut harness) = ligature_harness(4, 20) else {
+            return;
+        };
+        let _ = harness.frame_after("a -> b");
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness.grid.set_font_features(&LIGATURES_OFF);
+        harness.grid.reset_stats();
+        let _ = harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds);
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4);
+    }
+
+    #[test]
+    fn a_new_font_changes_the_cell_and_redraws_everything() {
+        let Some(mut harness) = ligature_harness(4, 20) else {
+            return;
+        };
+        let _ = harness.frame_after("hello");
+        let before = harness.grid.cell_metrics();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        let menlo = Font::load(14.0, SCALE).unwrap();
+        harness
+            .grid
+            .set_font(&harness.device, &harness.queue, menlo);
+        assert_ne!(harness.grid.cell_metrics(), before);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds + 1);
+        harness.grid.reset_stats();
+        harness.metrics = harness.grid.cell_metrics();
+        harness.size = grid_pixel_size(harness.metrics, 4, 20, harness.padding);
+        harness
+            .grid
+            .set_surface_size(&harness.queue, harness.size.0, harness.size.1);
+        let frame = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4);
+        assert!(!all_equal(&frame.cell(0, 0), BACKGROUND));
+    }
+
+    #[test]
+    fn a_ligature_under_the_cursor_still_draws() {
+        let Some(mut harness) = ligature_harness(4, 20) else {
+            return;
+        };
+        harness.feed("->\x1b[1;2H");
+        let frame = harness.frame();
+        // The block cursor is on the `>` cell: it is filled, and the ligature's ink is cut
+        // out of it in the cell's own colors.
+        assert!(count(&frame.cell(0, 1), CURSOR) > 0);
+        assert!(count(&frame.cell(0, 1), BACKGROUND) > 0);
+        assert!(count(&frame.cell(0, 0), FOREGROUND) > 0);
+    }
+
     fn all_equal(cell: &[Pixel], color: Rgb) -> bool {
         cell.iter().all(|&candidate| candidate == pixel(color))
     }
@@ -1426,8 +1664,19 @@ mod gpu_tests {
     #[test]
     fn an_atlas_overflow_resets_it_and_keeps_drawing_correct_glyphs() {
         let mut harness = harness!(24, 80);
-        // 1919 distinct characters against an atlas with 450 slots.
-        let text: String = ('\u{0100}'..).take(24 * 80 - 1).collect();
+        // Characters with a glyph of their own each (the atlas is keyed by glyph, and the
+        // ones the font lacks share `.notdef`), against an atlas with 450 slots.
+        let mut font = Font::load(14.0, SCALE).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let text: String = ('\u{0100}'..'\u{3000}')
+            .filter(|ch| {
+                let mut cells = Vec::new();
+                font.shape(&[*ch], FaceStyle::REGULAR, &mut cells);
+                !cells[0].is_blank() && seen.insert(cells[0])
+            })
+            .take(24 * 80 - 1)
+            .collect();
+        assert!(text.chars().count() > 600, "{}", text.chars().count());
         harness.feed(&text);
         let frame = harness.frame();
         snapshot("atlas-overflow", &frame);
