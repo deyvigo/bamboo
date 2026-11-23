@@ -43,7 +43,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H4.1 Archivo de configuración | [H4.1-config-file](H4.1-config-file/spec.md) | Verificada |
 | H4.2 Recarga en caliente | [H4.2-config-reload](H4.2-config-reload/spec.md) | Verificada |
 | H4.3 Errores claros | [H4.3-config-errors](H4.3-config-errors/spec.md) | Verificada |
-| H4.4 Temas e include | [H4.4-config-themes](H4.4-config-themes/spec.md) | En curso |
+| H4.4 Temas e include | [H4.4-config-themes](H4.4-config-themes/spec.md) | Verificada |
 
 ### Estados
 

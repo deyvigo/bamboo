@@ -2,7 +2,7 @@
 
 Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h44-temas-e-include)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un tema con `theme = nombre`. uTrr trae cuatro temas dentro del binario y acepta también un tema en un archivo propio. Los errores de un archivo incluido salen con su propio archivo y línea, y la recarga en caliente (H4.2) vigila también los archivos incluidos.
@@ -63,7 +63,7 @@ El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un t
 | Tema y recarga en la ventana real | R6–R12 | Manual: con uTrr abierto, cambiar `theme = dracula` y ver los colores; editar un archivo incluido y ver el cambio al guardarlo; poner un error en él y ver el título | Pasa (probado por el usuario en su ventana real: cambio de tema, `font-size` y error en un archivo incluido, y título con el archivo) |
 | Documentación | R15 | `configuracion.md`, plantilla y ejemplo | Pasa (`configuracion.md`, plantilla y `ejemplos/tema.conf`, que se lee sin avisos) |
 | Memoria | R16 | `footprint` en reposo con un tema y varios `include`, en `memoria.md` | Pasa (ver `memoria.md`: 32,4 a 32,5 MB, y +33 KB de binario) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones que necesito que apruebes
 1. **El tema es la base del archivo, no se aplica en la posición de su línea (R8).** Es lo que hace Ghostty y lo que espera quien escribe `theme = dracula` y después `background = #000000`: lo suyo gana. La alternativa, tratar `theme` como un `include` más, haría que un `background` escrito *antes* del tema se perdiera sin aviso.

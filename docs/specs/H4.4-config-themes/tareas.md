@@ -8,6 +8,6 @@
 - [x] `utrr-app`: `ConfigWatcher::retarget` y su uso al arrancar y al recargar, con tests con un directorio temporal (R12)
 - [x] `utrr-app`: `window_title` con el archivo del error, y `+validate-config` y `+show-config` con los includes, con tests (R13, R14)
 - [x] Actualizar `configuracion.md`, `docs/ejemplos/` y la plantilla (R15)
-- [ ] Comprobación manual en la ventana real (R6–R13)
+- [x] Comprobación manual en la ventana real (R6–R13)
 - [x] `footprint` en reposo con un tema y varios `include` (R16)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
