@@ -2,7 +2,7 @@
 
 Historia: [incremento-02-colores-cursor.md](../../historias/incremento-02-colores-cursor.md#h21-colores-y-estilos)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 SGR completo: colores de 16, 256 y truecolor para primer plano, fondo y subrayado; negrita, tenue, cursiva, subrayado (simple, doble, rizado, punteado y rayado, con color propio), tachado, inverso y oculto. Los estilos se internan en una tabla por sesión y las celdas guardan solo el índice. Hasta aquí todo se dibujaba monocromo.
@@ -56,4 +56,4 @@ SGR completo: colores de 16, 256 y truecolor para primer plano, fondo y subrayad
 | Pasan los scripts de prueba de colores | R5–R14 | `scripts/colors.sh` en la ventana real: 16, 256, degradado truecolor, estilos, subrayados con color y borrado con fondo; `ls --color` y el prompt de zsh. Instantánea de la misma pantalla en un test (`UTRR_SNAPSHOT_DIR`) | Pasa (instantánea en test y `scripts/colors.sh` en la ventana real, confirmado por el usuario: 16, 256, truecolor, estilos, subrayados, borrado con fondo; `ls --color` y el prompt de zsh) |
 | Estilos internados en una tabla; las celdas guardan el índice | R2–R4, R16 | Tests: `size_of::<Cell>() == 8`; estilos iguales comparten índice; 1 500 repeticiones de tres estilos dejan una tabla de 3; el pen sin usar no añade; tabla llena | Pasa (tests de `utrr-term` y `cell_is_8_bytes`) |
 | Control de memoria | R16 | `footprint` con la sesión en reposo, registrado en [memoria.md](../../memoria.md) | Pasa (30 MB de *footprint* en `release` con la ventana pequeña, registrado en `memoria.md`; test de `dhat`: 100 000 líneas más con los mismos estilos no cambian el heap, y falla si se quita la deduplicación) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente (fmt, clippy y tests en verde en local; falta CI) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (fmt, clippy y tests en local y CI en verde) |

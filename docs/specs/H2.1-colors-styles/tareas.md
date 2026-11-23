@@ -9,4 +9,4 @@
 - [x] `scripts/colors.sh`
 - [x] Verificación manual en la ventana real: `scripts/colors.sh`, `ls --color`, prompt de zsh (R5–R14)
 - [x] `dhat` de la tabla de estilos y `footprint`; registrar en `memoria.md` (R16)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] fmt, clippy, test y CI en verde (todos)
