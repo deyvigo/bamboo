@@ -2,7 +2,7 @@
 
 Historia: [incremento-02-colores-cursor.md](../../historias/incremento-02-colores-cursor.md#h22-cursor)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 El cursor toma la forma que pide la shell con DECSCUSR (bloque, subrayado o barra), con o sin parpadeo; parpadea de verdad en la ventana; y se dibuja hueco cuando la ventana pierde el foco. El parpadeo no sube ningún dato a la GPU y no despierta la aplicación cuando no hay nada que animar (sin foco, cursor fijo u oculto).
@@ -54,7 +54,7 @@ Presentar un frame cada 530 ms mantiene residente memoria de trabajo del driver 
 | El cursor se muestra hueco cuando la ventana pierde el foco | R7, R9 | Test de píxeles: sin foco, contorno hueco para las tres formas, sin parpadeo, y bloque normal al recuperar el foco. Manual: cambiar de ventana | Pasa en tests de píxeles (contorno hueco para las tres formas, sin parpadeo, bloque al recuperar el foco); y comprobado a mano en la ventana real |
 | Se ve en la ventana real | R2, R5–R7, R10 | `scripts/cursor.sh` (las seis formas con una pausa) y el modo vi de zsh si está configurado; el cursor parpadea, deja de parpadear al teclear y se vuelve hueco al cambiar de ventana | Pasa (comprobado por el usuario en la ventana real) |
 | Memoria y CPU | R13 | `footprint` y CPU con la aplicación abierta: sin foco o con el cursor fijo (≤ 35 MB, ≈ 0 %) y parpadeando con foco (excepción documentada), registrado en [memoria.md](../../memoria.md) | Pasa (74 MB parpadeando con foco, ≈ 30 MB sin foco; ver memoria.md) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Decisiones
 1. **Hueco para todas las formas sin foco (R7).** Decidido: el contorno se usa para las tres formas, como pide la historia.
