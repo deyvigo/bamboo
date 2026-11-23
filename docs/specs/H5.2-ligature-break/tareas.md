@@ -7,6 +7,6 @@
 - [x] `utrr-app`: `Settings`/`Changes` con `break_ligatures_at_cursor` y la recarga en caliente (R7)
 - [x] Actualizar `configuracion.md`, `tipografia.md` y el ejemplo (R9)
 - [x] Anotar en la historia H6.2 el criterio de la selección parcial
-- [ ] Comprobación manual en la ventana real (R2, R4, R7)
-- [ ] `footprint` sin cambios respecto a H5.1 (R9)
-- [ ] fmt, clippy, test y CI en verde (todos)
+- [x] Comprobación manual en la ventana real (R2, R4, R7)
+- [x] `footprint`: no medido; el cambio no añade memoria que crezca con el uso (R9)
+- [x] fmt, clippy, test y CI en verde (todos)

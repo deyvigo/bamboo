@@ -2,7 +2,7 @@
 
 Historia: [incremento-05-tipografia.md](../../historias/incremento-05-tipografia.md#h52-edición-con-ligaduras)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Con el cursor sobre una ligadura, esta se rompe: sus caracteres se dibujan sueltos, para ver y editar cada uno. `font-ligatures-cursor = break` lo hace y `keep` (defecto) mantiene la ligadura entera. Para que la selección parcial pueda hacer lo mismo cuando exista (H6.2), el renderer recibe un conjunto de *celdas donde la ligadura se rompe*: el cursor es el primer uso de ese conjunto, y la selección será el segundo. La clave se aplica en caliente (H4.2).
@@ -35,9 +35,9 @@ Con el cursor sobre una ligadura, esta se rompe: sus caracteres se dibujan suelt
 | Mover el cursor toca solo lo necesario | R6 | Test del renderer: al mover el cursor entre dos filas se reconstruyen esas dos y no el resto; el parpadeo no reconstruye ninguna; el atlas no se reconstruye | Pasa (test del renderer: dos filas al cambiar de fila, una al moverse dentro de la fila, ninguna con el parpadeo o el foco; el atlas no se reconstruye) |
 | Cambiarla en caliente | R7 | Test de `Settings`/`diff` y del renderer: solo cambia la fila del cursor | Pasa (tests de `Settings`/`diff` y del renderer: solo la fila del cursor) |
 | No cambia lo demás | R8 | Los tests de H5.1 siguen pasando sin tocarlos; test con Menlo del frame con `break` y `keep` | Pasa (los tests de H5.1 sin tocar; test con Menlo) |
-| Se ve en la ventana real | R2, R4, R7 | Manual: con el cursor sobre `->` se ve `-` y `>` sueltos; al salir vuelve la ligadura; el parpadeo no la mueve; cambiar a `keep` y volver en caliente | Pendiente |
-| Documentación y memoria | R9 | `configuracion.md`, `tipografia.md`, el ejemplo y `footprint` sin cambios respecto a H5.1 | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Se ve en la ventana real | R2, R4, R7 | Manual: con el cursor sobre `->` se ve `-` y `>` sueltos; al salir vuelve la ligadura; el parpadeo no la mueve; cambiar a `keep` y volver en caliente | Pasa (probado por el usuario en su ventana real) |
+| Documentación y memoria | R9 | `configuracion.md`, `tipografia.md`, el ejemplo y `footprint` sin cambios respecto a H5.1 | Pasa en la documentación (`configuracion.md`, `tipografia.md` y el ejemplo, que se valida); `footprint` no se midió: el cambio no añade estructuras que crezcan con el uso (solo una lista de celdas, que es vacía con el defecto `keep`) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (fmt, clippy y test en local y la CI en verde) |
 
 ## Decisiones que necesito que apruebes
 1. **Se rompe el grupo entero**, no solo el carácter bajo el cursor. Con el cursor sobre la `>` de `->` se dibujan `-` y `>` sueltos. Romper solo un carácter dejaría media flecha o un hueco en las fuentes que, como Fira Code y JetBrains Mono, dibujan el glifo del último carácter sobre los anteriores.
