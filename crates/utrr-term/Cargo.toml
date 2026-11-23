@@ -9,4 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+tracing.workspace = true
 vte.workspace = true
+
+[dev-dependencies]
+dhat.workspace = true

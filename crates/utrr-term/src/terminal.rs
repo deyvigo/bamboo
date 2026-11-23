@@ -1,6 +1,6 @@
 use vte::{Params, Perform};
 
-use crate::{Cell, Grid};
+use crate::{Attrs, Cell, Color, Grid, Style, StyleTable, Underline};
 
 /// Columns between tab stops.
 const TAB_WIDTH: usize = 8;
@@ -23,6 +23,11 @@ pub struct Terminal {
     pending_wrap: bool,
     cursor_visible: bool,
     damaged: Vec<bool>,
+    /// The style given to the next characters, set by SGR.
+    pen: Style,
+    /// The interned index of `pen`, filled in the first time it is needed.
+    pen_index: Option<u16>,
+    styles: StyleTable,
 }
 
 impl Terminal {
@@ -38,11 +43,19 @@ impl Terminal {
             pending_wrap: false,
             cursor_visible: true,
             damaged: vec![true; rows],
+            pen: Style::default(),
+            pen_index: Some(0),
+            styles: StyleTable::new(),
         }
     }
 
     pub fn grid(&self) -> &Grid {
         &self.grid
+    }
+
+    /// The styles the cells of the grid refer to.
+    pub fn styles(&self) -> &StyleTable {
+        &self.styles
     }
 
     pub fn rows(&self) -> usize {
@@ -110,6 +123,34 @@ impl Terminal {
         self.damaged = vec![true; rows];
     }
 
+    /// The style index of the current pen, interning it if needed.
+    fn pen_style(&mut self) -> u16 {
+        match self.pen_index {
+            Some(index) => index,
+            None => {
+                let index = self.styles.intern(self.pen);
+                self.pen_index = Some(index);
+                index
+            }
+        }
+    }
+
+    /// The cell that erasing leaves behind: a space with the pen's background color
+    /// (background color erase) and nothing else.
+    fn blank(&mut self) -> Cell {
+        if self.pen.bg == Color::Default {
+            return Cell::BLANK;
+        }
+        let style = self.styles.intern(Style {
+            bg: self.pen.bg,
+            ..Style::default()
+        });
+        Cell {
+            style,
+            ..Cell::BLANK
+        }
+    }
+
     fn damage_row(&mut self, row: usize) {
         self.damaged[row] = true;
     }
@@ -130,7 +171,8 @@ impl Terminal {
 
     fn line_feed(&mut self) {
         if self.cursor.row + 1 == self.rows() {
-            self.grid.scroll_up(0, self.rows(), 1);
+            let blank = self.blank();
+            self.grid.scroll_up(0, self.rows(), 1, blank);
             self.damage_all();
             self.pending_wrap = false;
         } else {
@@ -140,7 +182,8 @@ impl Terminal {
 
     fn reverse_index(&mut self) {
         if self.cursor.row == 0 {
-            self.grid.scroll_down(0, self.rows(), 1);
+            let blank = self.blank();
+            self.grid.scroll_down(0, self.rows(), 1, blank);
             self.damage_all();
             self.pending_wrap = false;
         } else {
@@ -154,7 +197,9 @@ impl Terminal {
     }
 
     fn reset(&mut self) {
-        self.grid.clear();
+        self.grid.clear(Cell::BLANK);
+        self.pen = Style::default();
+        self.pen_index = Some(0);
         self.cursor = Cursor::default();
         self.saved_cursor = Cursor::default();
         self.pending_wrap = false;
@@ -164,23 +209,24 @@ impl Terminal {
 
     fn erase_in_display(&mut self, mode: usize) {
         let (row, col) = self.cursor();
+        let blank = self.blank();
         match mode {
             0 => {
-                self.grid.row_mut(row)[col..].fill(Cell::BLANK);
+                self.grid.row_mut(row)[col..].fill(blank);
                 for below in row + 1..self.rows() {
-                    self.grid.row_mut(below).fill(Cell::BLANK);
+                    self.grid.row_mut(below).fill(blank);
                 }
                 self.damage_from(row);
             }
             1 => {
                 for above in 0..row {
-                    self.grid.row_mut(above).fill(Cell::BLANK);
+                    self.grid.row_mut(above).fill(blank);
                 }
-                self.grid.row_mut(row)[..=col].fill(Cell::BLANK);
+                self.grid.row_mut(row)[..=col].fill(blank);
                 self.damaged[..=row].fill(true);
             }
             2 => {
-                self.grid.clear();
+                self.grid.clear(blank);
                 self.damage_all();
             }
             // Mode 3 clears the scrollback, which does not exist yet.
@@ -190,10 +236,11 @@ impl Terminal {
 
     fn erase_in_line(&mut self, mode: usize) {
         let (row, col) = self.cursor();
+        let blank = self.blank();
         match mode {
-            0 => self.grid.row_mut(row)[col..].fill(Cell::BLANK),
-            1 => self.grid.row_mut(row)[..=col].fill(Cell::BLANK),
-            2 => self.grid.row_mut(row).fill(Cell::BLANK),
+            0 => self.grid.row_mut(row)[col..].fill(blank),
+            1 => self.grid.row_mut(row)[..=col].fill(blank),
+            2 => self.grid.row_mut(row).fill(blank),
             _ => return,
         }
         self.damage_row(row);
@@ -201,43 +248,121 @@ impl Terminal {
 
     fn insert_blanks(&mut self, count: usize) {
         let (row, col) = self.cursor();
+        let blank = self.blank();
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
         cells.copy_within(..cells.len() - count, count);
-        cells[..count].fill(Cell::BLANK);
+        cells[..count].fill(blank);
         self.damage_row(row);
     }
 
     fn delete_chars(&mut self, count: usize) {
         let (row, col) = self.cursor();
+        let blank = self.blank();
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
         cells.copy_within(count.., 0);
         let len = cells.len();
-        cells[len - count..].fill(Cell::BLANK);
+        cells[len - count..].fill(blank);
         self.damage_row(row);
     }
 
     fn erase_chars(&mut self, count: usize) {
         let (row, col) = self.cursor();
+        let blank = self.blank();
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
-        cells[..count].fill(Cell::BLANK);
+        cells[..count].fill(blank);
         self.damage_row(row);
     }
 
     fn insert_lines(&mut self, count: usize) {
         let row = self.cursor.row;
-        self.grid.scroll_down(row, self.rows(), count);
+        let blank = self.blank();
+        self.grid.scroll_down(row, self.rows(), count, blank);
         self.damage_from(row);
         self.pending_wrap = false;
     }
 
     fn delete_lines(&mut self, count: usize) {
         let row = self.cursor.row;
-        self.grid.scroll_up(row, self.rows(), count);
+        let blank = self.blank();
+        self.grid.scroll_up(row, self.rows(), count, blank);
         self.damage_from(row);
         self.pending_wrap = false;
+    }
+
+    /// Applies an SGR sequence (`CSI … m`) to the pen.
+    ///
+    /// Extended colors accept both the semicolon form (`38;2;r;g;b`, `38;5;n`) and the
+    /// colon form (`38:2::r:g:b`, `38:2:r:g:b`, `38:5:n`). Unknown codes are ignored.
+    fn select_graphic_rendition(&mut self, params: &Params) {
+        let before = self.pen;
+        let mut iter = params.iter();
+        if params.is_empty() {
+            self.pen = Style::default();
+        }
+        while let Some(values) = iter.next() {
+            let code = values.first().copied().unwrap_or(0);
+            let pen = &mut self.pen;
+            match code {
+                0 => *pen = Style::default(),
+                1 => pen.attrs.set(Attrs::BOLD, true),
+                2 => pen.attrs.set(Attrs::DIM, true),
+                3 => pen.attrs.set(Attrs::ITALIC, true),
+                4 => {
+                    pen.underline = match values.get(1) {
+                        None | Some(1) => Underline::Single,
+                        Some(0) => Underline::None,
+                        Some(2) => Underline::Double,
+                        Some(3) => Underline::Curly,
+                        Some(4) => Underline::Dotted,
+                        Some(5) => Underline::Dashed,
+                        Some(_) => pen.underline,
+                    }
+                }
+                5 | 6 => pen.attrs.set(Attrs::BLINK, true),
+                7 => pen.attrs.set(Attrs::INVERSE, true),
+                8 => pen.attrs.set(Attrs::HIDDEN, true),
+                9 => pen.attrs.set(Attrs::STRIKETHROUGH, true),
+                21 => pen.underline = Underline::Double,
+                22 => {
+                    pen.attrs.set(Attrs::BOLD, false);
+                    pen.attrs.set(Attrs::DIM, false);
+                }
+                23 => pen.attrs.set(Attrs::ITALIC, false),
+                24 => pen.underline = Underline::None,
+                25 => pen.attrs.set(Attrs::BLINK, false),
+                27 => pen.attrs.set(Attrs::INVERSE, false),
+                28 => pen.attrs.set(Attrs::HIDDEN, false),
+                29 => pen.attrs.set(Attrs::STRIKETHROUGH, false),
+                30..=37 => pen.fg = Color::Indexed((code - 30) as u8),
+                39 => pen.fg = Color::Default,
+                40..=47 => pen.bg = Color::Indexed((code - 40) as u8),
+                49 => pen.bg = Color::Default,
+                59 => pen.underline_color = Color::Default,
+                90..=97 => pen.fg = Color::Indexed((code - 90 + 8) as u8),
+                100..=107 => pen.bg = Color::Indexed((code - 100 + 8) as u8),
+                38 | 48 | 58 => {
+                    let color = if values.len() > 1 {
+                        extended_color(&values[1..])
+                    } else {
+                        extended_color_from_params(&mut iter)
+                    };
+                    if let Some(color) = color {
+                        match code {
+                            38 => self.pen.fg = color,
+                            48 => self.pen.bg = color,
+                            _ => self.pen.underline_color = color,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.pen != before {
+            self.pen_index = None;
+        }
     }
 
     fn set_private_mode(&mut self, params: &Params, enable: bool) {
@@ -269,6 +394,34 @@ impl Processor {
     }
 }
 
+/// Parses the part of an extended color after `38`, `48` or `58` in colon form:
+/// `5:n`, `2:r:g:b` or `2:colorspace:r:g:b`.
+fn extended_color(values: &[u16]) -> Option<Color> {
+    match values {
+        [5, n, ..] => Some(Color::Indexed(clamp(*n))),
+        [2, r, g, b] | [2, _, r, g, b, ..] => Some(Color::Rgb(clamp(*r), clamp(*g), clamp(*b))),
+        _ => None,
+    }
+}
+
+/// Parses an extended color written with semicolons, consuming its parameters:
+/// `5;n` or `2;r;g;b`.
+fn extended_color_from_params(iter: &mut vte::ParamsIter<'_>) -> Option<Color> {
+    let mut next = || iter.next().and_then(|values| values.first().copied());
+    match next()? {
+        5 => Some(Color::Indexed(clamp(next()?))),
+        2 => {
+            let (r, g, b) = (next()?, next()?, next()?);
+            Some(Color::Rgb(clamp(r), clamp(g), clamp(b)))
+        }
+        _ => None,
+    }
+}
+
+fn clamp(value: u16) -> u8 {
+    value.min(255) as u8
+}
+
 /// The first value of the `index`-th parameter, or `default` when it is missing or zero.
 fn param(params: &Params, index: usize, default: usize) -> usize {
     params
@@ -296,12 +449,14 @@ impl Perform for Terminal {
             self.move_cursor(self.cursor.row, 0);
             self.line_feed();
         }
+        let style = self.pen_style();
         let Cursor { row, col } = self.cursor;
         self.grid.set(
             row,
             col,
             Cell {
                 ch: c,
+                style,
                 ..Cell::BLANK
             },
         );
@@ -360,7 +515,8 @@ impl Perform for Terminal {
             'M' => self.delete_lines(n),
             's' => self.saved_cursor = self.cursor,
             'u' => self.move_cursor(self.saved_cursor.row, self.saved_cursor.col),
-            // SGR, scrolling regions, modes and reports are not supported yet.
+            'm' => self.select_graphic_rendition(params),
+            // Scrolling regions, modes and reports are not supported yet.
             _ => {}
         }
     }
@@ -784,5 +940,217 @@ mod tests {
         terminal.resize(2, 3);
         feed(&mut terminal, "\r\nxyz\r\nw");
         assert_eq!(terminal.grid().row_text(1), "w");
+    }
+
+    // --- SGR and styles ---
+
+    fn style_at(terminal: &Terminal, row: usize, col: usize) -> Style {
+        terminal.styles().get(terminal.grid().cell(row, col).style)
+    }
+
+    #[test]
+    fn plain_text_uses_the_default_style() {
+        let terminal = term("abc");
+        assert_eq!(terminal.grid().cell(0, 0).style, 0);
+        assert_eq!(terminal.styles().len(), 1);
+    }
+
+    #[test]
+    fn basic_and_bright_colors() {
+        let terminal = term("\x1b[31ma\x1b[1;92mb\x1b[44mc\x1b[105md");
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Indexed(1));
+        let b = style_at(&terminal, 0, 1);
+        assert_eq!(b.fg, Color::Indexed(10));
+        assert!(b.attrs.contains(Attrs::BOLD));
+        assert_eq!(style_at(&terminal, 0, 2).bg, Color::Indexed(4));
+        assert_eq!(style_at(&terminal, 0, 3).bg, Color::Indexed(13));
+    }
+
+    #[test]
+    fn indexed_256_colors_in_both_forms() {
+        let terminal = term("\x1b[38;5;208ma\x1b[48;5;17mb\x1b[38:5:99mc");
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Indexed(208));
+        assert_eq!(style_at(&terminal, 0, 1).bg, Color::Indexed(17));
+        assert_eq!(style_at(&terminal, 0, 2).fg, Color::Indexed(99));
+    }
+
+    #[test]
+    fn truecolor_in_every_form() {
+        let terminal =
+            term("\x1b[38;2;1;2;3ma\x1b[48;2;4;5;6mb\x1b[38:2:7:8:9mc\x1b[38:2::10:11:12md");
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Rgb(1, 2, 3));
+        assert_eq!(style_at(&terminal, 0, 1).bg, Color::Rgb(4, 5, 6));
+        assert_eq!(style_at(&terminal, 0, 2).fg, Color::Rgb(7, 8, 9));
+        assert_eq!(style_at(&terminal, 0, 3).fg, Color::Rgb(10, 11, 12));
+    }
+
+    #[test]
+    fn a_semicolon_color_does_not_swallow_the_following_codes() {
+        let terminal = term("\x1b[38;2;1;2;3;1;4mx");
+        let style = style_at(&terminal, 0, 0);
+        assert_eq!(style.fg, Color::Rgb(1, 2, 3));
+        assert!(style.attrs.contains(Attrs::BOLD));
+        assert_eq!(style.underline, Underline::Single);
+    }
+
+    #[test]
+    fn out_of_range_components_are_clamped_and_truncated_colors_ignored() {
+        let terminal = term("\x1b[38;2;300;0;0ma\x1b[0m\x1b[38;2;1mb");
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Rgb(255, 0, 0));
+        assert_eq!(style_at(&terminal, 0, 1), Style::default());
+    }
+
+    #[test]
+    fn underline_color_and_shapes() {
+        let terminal = term(
+            "\x1b[4ma\x1b[4:3mb\x1b[21mc\x1b[4:4md\x1b[4:5me\x1b[4:0mf\x1b[4;58;2;9;8;7mg\x1b[58:5:3mh\x1b[59mi",
+        );
+        let underlines: Vec<_> = (0..9)
+            .map(|col| style_at(&terminal, 0, col).underline)
+            .collect();
+        assert_eq!(
+            underlines,
+            [
+                Underline::Single,
+                Underline::Curly,
+                Underline::Double,
+                Underline::Dotted,
+                Underline::Dashed,
+                Underline::None,
+                Underline::Single,
+                Underline::Single,
+                Underline::Single,
+            ]
+        );
+        assert_eq!(
+            style_at(&terminal, 0, 6).underline_color,
+            Color::Rgb(9, 8, 7)
+        );
+        assert_eq!(style_at(&terminal, 0, 7).underline_color, Color::Indexed(3));
+        assert_eq!(style_at(&terminal, 0, 8).underline_color, Color::Default);
+    }
+
+    #[test]
+    fn each_attribute_turns_on_and_off() {
+        let on = term("\x1b[1;2;3;4;5;7;8;9mx");
+        let style = style_at(&on, 0, 0);
+        for attr in [
+            Attrs::BOLD,
+            Attrs::DIM,
+            Attrs::ITALIC,
+            Attrs::BLINK,
+            Attrs::INVERSE,
+            Attrs::HIDDEN,
+            Attrs::STRIKETHROUGH,
+        ] {
+            assert!(style.attrs.contains(attr), "{attr:?}");
+        }
+        assert_eq!(style.underline, Underline::Single);
+
+        let off = term("\x1b[1;2;3;4;5;7;8;9m\x1b[22;23;24;25;27;28;29mx");
+        assert_eq!(style_at(&off, 0, 0), Style::default());
+    }
+
+    #[test]
+    fn reset_default_colors_and_empty_sgr() {
+        let terminal = term("\x1b[31;42ma\x1b[39mb\x1b[49mc\x1b[1m\x1b[md\x1b[1m\x1b[0me");
+        assert_eq!(style_at(&terminal, 0, 1).fg, Color::Default);
+        assert_eq!(style_at(&terminal, 0, 1).bg, Color::Indexed(2));
+        assert_eq!(style_at(&terminal, 0, 2), Style::default());
+        assert_eq!(style_at(&terminal, 0, 3), Style::default());
+        assert_eq!(style_at(&terminal, 0, 4), Style::default());
+    }
+
+    #[test]
+    fn the_style_table_deduplicates_repeated_styles() {
+        let mut terminal = Terminal::new(24, 80);
+        let mut text = String::new();
+        for _ in 0..500 {
+            text.push_str("\x1b[31;1mred\x1b[0m plain \x1b[38;2;1;2;3mrgb\x1b[0m ");
+        }
+        feed(&mut terminal, &text);
+        // default + red bold + truecolor
+        assert_eq!(terminal.styles().len(), 3);
+    }
+
+    #[test]
+    fn unused_pen_changes_are_not_interned() {
+        let terminal = term("\x1b[31m\x1b[32m\x1b[33m\x1b[0mabc");
+        assert_eq!(terminal.styles().len(), 1);
+    }
+
+    #[test]
+    fn unknown_sgr_codes_and_chunked_sequences_are_harmless() {
+        let mut terminal = Terminal::new(24, 80);
+        let mut processor = Processor::new();
+        processor.advance(&mut terminal, b"\x1b[38;2;1");
+        processor.advance(&mut terminal, b"0;20;30m\x1b[999;53mx");
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Rgb(10, 20, 30));
+    }
+
+    #[test]
+    fn erasing_uses_the_pen_background() {
+        let terminal = term("abc\x1b[44m\x1b[2K");
+        let cell = terminal.grid().cell(0, 0);
+        assert_eq!(cell.ch, ' ');
+        assert_eq!(terminal.styles().get(cell.style).bg, Color::Indexed(4));
+        let style = terminal.styles().get(terminal.grid().cell(0, 79).style);
+        assert_eq!(style.bg, Color::Indexed(4));
+    }
+
+    #[test]
+    fn erasing_keeps_only_the_background_of_the_pen() {
+        let terminal = term("\x1b[31;1;4;44m\x1b[K");
+        let style = terminal.styles().get(terminal.grid().cell(0, 0).style);
+        assert_eq!(
+            style,
+            Style {
+                bg: Color::Indexed(4),
+                ..Style::default()
+            }
+        );
+    }
+
+    #[test]
+    fn erasing_with_the_default_background_leaves_plain_blanks() {
+        let terminal = term("\x1b[31mabc\x1b[2J");
+        assert_eq!(terminal.grid().cell(0, 0), Cell::BLANK);
+    }
+
+    #[test]
+    fn scrolling_fills_new_lines_with_the_pen_background() {
+        let mut terminal = Terminal::new(3, 4);
+        feed(&mut terminal, "a\r\nb\r\nc\x1b[42m\n");
+        let style = terminal.styles().get(terminal.grid().cell(2, 0).style);
+        assert_eq!(style.bg, Color::Indexed(2));
+        assert_eq!(terminal.grid().row_text(0), "b");
+    }
+
+    #[test]
+    fn delete_and_insert_chars_fill_with_the_pen_background() {
+        let terminal = term("abcdef\x1b[1G\x1b[41m\x1b[2P\x1b[2@");
+        let style = terminal.styles().get(terminal.grid().cell(0, 0).style);
+        assert_eq!(style.bg, Color::Indexed(1));
+        assert_eq!(terminal.grid().cell(0, 0).ch, ' ');
+        assert_eq!(terminal.grid().cell(0, 2).ch, 'c');
+    }
+
+    #[test]
+    fn a_full_reset_clears_the_pen() {
+        let terminal = term("\x1b[31m\x1bcx");
+        assert_eq!(style_at(&terminal, 0, 0), Style::default());
+    }
+
+    #[test]
+    fn a_zsh_colored_prompt_and_ls_output() {
+        let terminal = term(
+            "\x1b[1m\x1b[32m~/dev\x1b[39m\x1b[22m % ls\r\n\x1b[01;34mdocs\x1b[0m  \x1b[0;32mrun.sh\x1b[0m",
+        );
+        assert_eq!(terminal.grid().row_text(0), "~/dev % ls");
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Indexed(2));
+        assert!(style_at(&terminal, 0, 0).attrs.contains(Attrs::BOLD));
+        assert_eq!(style_at(&terminal, 0, 5), Style::default());
+        assert_eq!(style_at(&terminal, 1, 0).fg, Color::Indexed(4));
+        assert_eq!(style_at(&terminal, 1, 6).fg, Color::Indexed(2));
     }
 }

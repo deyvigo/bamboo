@@ -1,12 +1,14 @@
-use utrr_font::{CellMetrics, Font};
-use utrr_term::Terminal;
+use utrr_font::{CellMetrics, FaceStyle, Font};
+use utrr_term::{Attrs, Style, Terminal, Underline};
 
 use crate::Rgb;
 use crate::atlas::{BLANK_SLOT, GlyphAtlas};
 use crate::layout::scaled_padding;
+use crate::palette;
 
-/// Bytes of one cell instance: position, glyph slot, foreground and background.
-pub(crate) const INSTANCE_SIZE: usize = 16;
+/// Bytes of one cell instance: position, glyph slot, foreground, background and
+/// underline color with the decorations.
+pub(crate) const INSTANCE_SIZE: usize = 20;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
 const UNIFORM_SIZE: usize = 32;
 
@@ -37,7 +39,70 @@ pub(crate) struct CellInstance {
     pub glyph: u32,
     pub fg: u32,
     pub bg: u32,
+    /// The underline color in the low 24 bits (`0xDDBBGGRR`) and the decorations in the
+    /// top byte, see [`decoration_bits`].
+    pub decoration: u32,
 }
+
+/// The decorations byte of an instance: the underline shape in bits 0-2 (`0` none,
+/// `1` single, `2` double, `3` curly, `4` dotted, `5` dashed) and strikethrough in bit 3.
+pub(crate) fn decoration_bits(underline: Underline, strikethrough: bool) -> u32 {
+    let shape = match underline {
+        Underline::None => 0,
+        Underline::Single => 1,
+        Underline::Double => 2,
+        Underline::Curly => 3,
+        Underline::Dotted => 4,
+        Underline::Dashed => 5,
+    };
+    shape | u32::from(strikethrough) << 3
+}
+
+/// What a cell looks like once its style is resolved against the palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CellLook {
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub underline_color: Rgb,
+    pub decoration: u32,
+    pub face: FaceStyle,
+}
+
+impl CellLook {
+    /// Resolves `style`: inverse swaps the colors, dim fades the text towards the
+    /// background and hidden draws it in the background color.
+    pub fn new(style: Style, default_fg: Rgb, default_bg: Rgb) -> Self {
+        let mut fg = palette::resolve(style.fg, default_fg);
+        let mut bg = palette::resolve(style.bg, default_bg);
+        if style.attrs.contains(Attrs::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if style.attrs.contains(Attrs::DIM) {
+            fg = palette::mix(fg, bg, DIM_FADE);
+        }
+        if style.attrs.contains(Attrs::HIDDEN) {
+            fg = bg;
+        }
+        // The underline follows the text color unless SGR 58 chose another one.
+        let underline_color = palette::resolve(style.underline_color, fg);
+        Self {
+            fg,
+            bg,
+            underline_color,
+            decoration: decoration_bits(
+                style.underline,
+                style.attrs.contains(Attrs::STRIKETHROUGH),
+            ),
+            face: FaceStyle {
+                bold: style.attrs.contains(Attrs::BOLD),
+                italic: style.attrs.contains(Attrs::ITALIC),
+            },
+        }
+    }
+}
+
+/// Share of the background mixed into dim text, out of 256.
+const DIM_FADE: u32 = 96;
 
 impl CellInstance {
     /// Writes the instance, little endian, into the first [`INSTANCE_SIZE`] bytes of `out`.
@@ -47,15 +112,18 @@ impl CellInstance {
         out[4..8].copy_from_slice(&self.glyph.to_le_bytes());
         out[8..12].copy_from_slice(&self.fg.to_le_bytes());
         out[12..16].copy_from_slice(&self.bg.to_le_bytes());
+        out[16..20].copy_from_slice(&self.decoration.to_le_bytes());
     }
 }
 
-/// Serializes the uniform block: surface, cell and origin in pixels, and slots per atlas row.
+/// Serializes the uniform block: surface, cell and origin in pixels, slots per atlas row
+/// and the baseline row of the cell.
 fn uniform_bytes(
     surface: (u32, u32),
     cell: (u32, u32),
     origin: (u32, u32),
     slots_per_row: u32,
+    baseline: u32,
 ) -> [u8; UNIFORM_SIZE] {
     let floats = [
         surface.0 as f32,
@@ -70,6 +138,7 @@ fn uniform_bytes(
         bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
     bytes[24..28].copy_from_slice(&slots_per_row.to_le_bytes());
+    bytes[28..32].copy_from_slice(&baseline.to_le_bytes());
     bytes
 }
 
@@ -169,6 +238,7 @@ impl GridRenderer {
                         1 => Uint32,
                         2 => Uint32,
                         3 => Uint32,
+                        4 => Uint32,
                     ],
                 })],
             },
@@ -245,6 +315,7 @@ impl GridRenderer {
             (metrics.width, metrics.height),
             self.padding,
             self.atlas.layout().per_row,
+            metrics.baseline,
         );
         queue.write_buffer(&self.uniform_buffer, 0, &bytes);
     }
@@ -351,24 +422,35 @@ impl GridRenderer {
     ) -> Result<(), AtlasFull> {
         let settings = &self.settings;
         let cursor = terminal.cursor_visible().then(|| terminal.cursor());
+        let styles = terminal.styles();
         let cells = terminal.grid().row(row);
         for (col, cell) in cells.iter().enumerate() {
-            let glyph = match self.atlas.slot_for(queue, &mut self.font, cell.ch) {
+            let mut look = CellLook::new(
+                styles.get(cell.style),
+                settings.foreground,
+                settings.background,
+            );
+            if cursor == Some((row, col)) {
+                // The block swaps the colors of the cell with the cursor color.
+                look.fg = settings.background;
+                look.bg = settings.cursor;
+                look.underline_color = look.fg;
+            }
+            let glyph = match self
+                .atlas
+                .slot_for(queue, &mut self.font, cell.ch, look.face)
+            {
                 Some(slot) => slot,
                 None if degrade => BLANK_SLOT,
                 None => return Err(AtlasFull),
-            };
-            let (fg, bg) = if cursor == Some((row, col)) {
-                (settings.background, settings.cursor)
-            } else {
-                (settings.foreground, settings.background)
             };
             CellInstance {
                 col: col as u16,
                 row: row as u16,
                 glyph,
-                fg: pack_color(fg),
-                bg: pack_color(bg),
+                fg: pack_color(look.fg),
+                bg: pack_color(look.bg),
+                decoration: pack_color(look.underline_color) & 0x00ff_ffff | look.decoration << 24,
             }
             .write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
         }
@@ -407,17 +489,94 @@ mod tests {
             glyph: 7,
             fg: 0x1122_3344,
             bg: 0x5566_7788,
+            decoration: 0x0899_aabb,
         }
         .write(&mut bytes);
         assert_eq!(&bytes[0..4], &0x0003_0005u32.to_le_bytes());
         assert_eq!(&bytes[4..8], &7u32.to_le_bytes());
         assert_eq!(&bytes[8..12], &0x1122_3344u32.to_le_bytes());
         assert_eq!(&bytes[12..16], &0x5566_7788u32.to_le_bytes());
+        assert_eq!(&bytes[16..20], &0x0899_aabbu32.to_le_bytes());
+    }
+
+    const FG: Rgb = Rgb::from_hex(0xc0caf5);
+    const BG: Rgb = Rgb::from_hex(0x1a1b26);
+
+    fn look(style: Style) -> CellLook {
+        CellLook::new(style, FG, BG)
+    }
+
+    #[test]
+    fn the_default_style_uses_the_default_colors() {
+        let look = look(Style::default());
+        assert_eq!((look.fg, look.bg), (FG, BG));
+        assert_eq!(look.underline_color, FG);
+        assert_eq!(look.decoration, 0);
+        assert_eq!(look.face, FaceStyle::REGULAR);
+    }
+
+    #[test]
+    fn inverse_swaps_the_colors_and_the_underline_follows_the_text() {
+        let mut style = Style {
+            fg: utrr_term::Color::Indexed(1),
+            underline: Underline::Single,
+            ..Style::default()
+        };
+        style.attrs.set(Attrs::INVERSE, true);
+        let look = look(style);
+        assert_eq!(look.bg, palette::indexed(1));
+        assert_eq!(look.fg, BG);
+        assert_eq!(look.underline_color, BG);
+    }
+
+    #[test]
+    fn dim_fades_and_hidden_matches_the_background() {
+        let mut dim = Style::default();
+        dim.attrs.set(Attrs::DIM, true);
+        let faded = look(dim).fg;
+        assert_ne!(faded, FG);
+        assert!(faded.r < FG.r && faded.r > BG.r);
+
+        let mut hidden = Style::default();
+        hidden.attrs.set(Attrs::HIDDEN, true);
+        assert_eq!(look(hidden).fg, BG);
+    }
+
+    #[test]
+    fn bold_and_italic_choose_the_face() {
+        let mut style = Style::default();
+        style.attrs.set(Attrs::BOLD, true);
+        style.attrs.set(Attrs::ITALIC, true);
+        assert_eq!(
+            look(style).face,
+            FaceStyle {
+                bold: true,
+                italic: true
+            }
+        );
+    }
+
+    #[test]
+    fn decorations_pack_the_shape_and_the_strikethrough() {
+        assert_eq!(decoration_bits(Underline::None, false), 0);
+        assert_eq!(decoration_bits(Underline::Curly, false), 3);
+        assert_eq!(decoration_bits(Underline::Dashed, true), 5 | 8);
+        assert_eq!(decoration_bits(Underline::None, true), 8);
+    }
+
+    #[test]
+    fn an_explicit_underline_color_wins_over_the_text_color() {
+        let style = Style {
+            underline: Underline::Curly,
+            underline_color: utrr_term::Color::Rgb(1, 2, 3),
+            ..Style::default()
+        };
+        assert_eq!(look(style).underline_color, Rgb::from_hex(0x010203));
     }
 
     #[test]
     fn uniform_block_matches_the_shader_layout() {
-        let bytes = uniform_bytes((1392, 816), (17, 33), (16, 12), 30);
+        let bytes = uniform_bytes((1392, 816), (17, 33), (16, 12), 30, 26);
         let float =
             |index: usize| f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
         assert_eq!(
@@ -425,7 +584,7 @@ mod tests {
             [1392.0, 816.0, 17.0, 33.0, 16.0, 12.0]
         );
         assert_eq!(&bytes[24..28], &30u32.to_le_bytes());
-        assert_eq!(&bytes[28..32], &[0u8; 4]);
+        assert_eq!(&bytes[28..32], &26u32.to_le_bytes());
         assert_eq!(bytes.len(), 32);
     }
 }
@@ -438,6 +597,7 @@ mod gpu_tests {
 
     use super::*;
     use crate::layout::grid_pixel_size;
+    use crate::palette;
 
     const BACKGROUND: Rgb = Rgb::from_hex(0x1a1b26);
     const FOREGROUND: Rgb = Rgb::from_hex(0xc0caf5);
@@ -540,6 +700,11 @@ mod gpu_tests {
 
         fn feed(&mut self, text: &str) {
             self.processor.advance(&mut self.terminal, text.as_bytes());
+        }
+
+        fn frame_after(&mut self, text: &str) -> Frame {
+            self.feed(text);
+            self.frame()
         }
 
         /// Draws the terminal the way the app does and reads the pixels back.
@@ -849,5 +1014,241 @@ mod gpu_tests {
         }
         // The glyphs that no longer fit degrade to blank cells instead of failing.
         assert!(all_equal(&frame.cell(23, 78), BACKGROUND));
+    }
+
+    // --- colors and styles ---
+
+    fn count(cell: &[Pixel], color: Rgb) -> usize {
+        cell.iter().filter(|&&p| p == pixel(color)).count()
+    }
+
+    fn ink(cell: &[Pixel]) -> usize {
+        cell.iter().filter(|&&p| p != pixel(BACKGROUND)).count()
+    }
+
+    #[test]
+    fn foreground_colors_come_from_the_palette() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[31mH\x1b[38;5;208mH\x1b[38;2;10;200;30mH");
+        let frame = harness.frame();
+        for (col, color) in [
+            (0, palette::indexed(1)),
+            (1, palette::indexed(208)),
+            (2, Rgb::from_hex(0x0ac81e)),
+        ] {
+            let cell = frame.cell(0, col);
+            assert!(cell.contains(&pixel(color)), "column {col}");
+            assert!(!cell.contains(&pixel(FOREGROUND)), "column {col}");
+        }
+    }
+
+    #[test]
+    fn background_colors_fill_the_whole_cell() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[44m \x1b[48;5;196m \x1b[48;2;10;20;30m \x1b[0m ");
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(0, 0), palette::indexed(4)));
+        assert!(all_equal(&frame.cell(0, 1), palette::indexed(196)));
+        assert!(all_equal(&frame.cell(0, 2), Rgb::from_hex(0x0a141e)));
+        assert!(all_equal(&frame.cell(0, 3), BACKGROUND));
+    }
+
+    #[test]
+    fn inverse_swaps_the_cell_colors() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[7m \x1b[27mH");
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(0, 0), FOREGROUND));
+        assert!(
+            frame.cell(0, 1).contains(&pixel(FOREGROUND)),
+            "H after 27 is normal"
+        );
+        assert!(!all_equal(&frame.cell(0, 1), FOREGROUND));
+    }
+
+    #[test]
+    fn hidden_text_draws_nothing() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[8mHHH");
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(0, 0), BACKGROUND));
+    }
+
+    #[test]
+    fn dim_text_is_fainter_than_normal_text() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H\x1b[2mH");
+        let frame = harness.frame();
+        assert!(frame.cell(0, 0).contains(&pixel(FOREGROUND)));
+        assert!(!frame.cell(0, 1).contains(&pixel(FOREGROUND)));
+        assert!(ink(&frame.cell(0, 1)) > 0);
+    }
+
+    #[test]
+    fn bold_and_italic_use_their_own_faces() {
+        let mut harness = harness!(4, 12);
+        if !harness.grid.font.has_face(FaceStyle {
+            bold: true,
+            italic: false,
+        }) {
+            return;
+        }
+        harness.feed("l\x1b[1ml\x1b[0;3ml\x1b[0;1;3ml");
+        let frame = harness.frame();
+        let regular = frame.cell(0, 0);
+        assert!(ink(&frame.cell(0, 1)) > ink(&regular), "bold has more ink");
+        assert_ne!(frame.cell(0, 2), regular, "italic differs");
+        assert_ne!(
+            frame.cell(0, 3),
+            frame.cell(0, 1),
+            "bold italic differs from bold"
+        );
+        assert_ne!(
+            frame.cell(0, 3),
+            frame.cell(0, 2),
+            "bold italic differs from italic"
+        );
+    }
+
+    #[test]
+    fn a_single_underline_is_a_line_below_the_baseline() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[4m \x1b[0m ");
+        let frame = harness.frame();
+        let cell = frame.cell(0, 0);
+        let width = harness.metrics.width as usize;
+        let baseline = harness.metrics.baseline as usize;
+        let rows: Vec<usize> = cell
+            .chunks(width)
+            .enumerate()
+            .filter(|(_, row)| row.iter().any(|&p| p == pixel(FOREGROUND)))
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!rows.is_empty(), "the underline is drawn");
+        assert!(rows.iter().all(|&row| row >= baseline), "rows {rows:?}");
+        let first = rows[0];
+        assert!(
+            cell[first * width..(first + 1) * width]
+                .iter()
+                .all(|&p| p == pixel(FOREGROUND)),
+            "the line spans the whole cell, so adjacent cells join"
+        );
+        assert!(all_equal(&frame.cell(0, 1), BACKGROUND));
+    }
+
+    #[test]
+    fn the_underline_takes_its_own_color() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[4;58;2;255;0;0m \x1b[0;4;58:5:2m ");
+        let frame = harness.frame();
+        let red = Rgb::from_hex(0xff0000);
+        assert!(count(&frame.cell(0, 0), red) > 0);
+        assert_eq!(count(&frame.cell(0, 0), FOREGROUND), 0);
+        assert!(count(&frame.cell(0, 1), palette::indexed(2)) > 0);
+    }
+
+    #[test]
+    fn every_underline_shape_draws_something_different() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[4m \x1b[4:2m \x1b[4:3m \x1b[4:4m \x1b[4:5m ");
+        let frame = harness.frame();
+        snapshot("underlines", &frame);
+        let cells: Vec<_> = (0..5).map(|col| frame.cell(0, col)).collect();
+        for (index, cell) in cells.iter().enumerate() {
+            assert!(ink(cell) > 0, "shape {index} is drawn");
+            assert!(!all_equal(cell, FOREGROUND));
+        }
+        for a in 0..cells.len() {
+            for b in a + 1..cells.len() {
+                assert_ne!(cells[a], cells[b], "shapes {a} and {b} differ");
+            }
+        }
+        // A double underline has more ink than a single one; dotted and dashed, less.
+        assert!(ink(&cells[1]) > ink(&cells[0]));
+        assert!(ink(&cells[3]) < ink(&cells[0]));
+        assert!(ink(&cells[4]) < ink(&cells[0]));
+    }
+
+    #[test]
+    fn strikethrough_crosses_the_middle_of_the_text() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[9m \x1b[0m ");
+        let frame = harness.frame();
+        let cell = frame.cell(0, 0);
+        let width = harness.metrics.width as usize;
+        let height = harness.metrics.height as usize;
+        let baseline = harness.metrics.baseline as usize;
+        let rows: Vec<usize> = cell
+            .chunks(width)
+            .enumerate()
+            .filter(|(_, row)| row.iter().any(|&p| p == pixel(FOREGROUND)))
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!rows.is_empty());
+        assert!(
+            rows.iter().all(|&row| row > height / 4 && row < baseline),
+            "rows {rows:?}"
+        );
+        assert!(all_equal(&frame.cell(0, 1), BACKGROUND));
+    }
+
+    #[test]
+    fn erasing_paints_the_background_color_over_the_line() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[41m\x1b[K");
+        let frame = harness.frame();
+        for col in [0, 6, 11] {
+            let expected = if col == 0 {
+                CURSOR
+            } else {
+                palette::indexed(1)
+            };
+            assert!(all_equal(&frame.cell(0, col), expected), "column {col}");
+        }
+        assert!(all_equal(&frame.cell(1, 5), BACKGROUND));
+    }
+
+    #[test]
+    fn styled_partial_updates_match_a_full_redraw() {
+        let first = "\x1b[1;31mab\x1b[0m";
+        let second = "\x1b[4:3;58;2;1;2;3mcd\x1b[0m\r\n\x1b[44;9mef\x1b[1;2H\x1b[7mx";
+        let mut incremental = harness!(4, 12);
+        incremental.feed(first);
+        let _ = incremental.frame();
+        incremental.feed(second);
+        let updated = incremental.frame();
+
+        let mut fresh = harness!(4, 12);
+        fresh.feed(first);
+        fresh.feed(second);
+        assert_eq!(updated.pixels, fresh.frame().pixels);
+    }
+
+    #[test]
+    fn a_color_test_screen_renders() {
+        let mut harness = harness!(24, 80);
+        let mut text = String::new();
+        for color in 0..16 {
+            text.push_str(&format!("\x1b[48;5;{color}m  "));
+        }
+        text.push_str("\x1b[0m\r\n");
+        for color in 16..232 {
+            text.push_str(&format!("\x1b[48;5;{color}m "));
+        }
+        text.push_str("\x1b[0m\r\n");
+        for step in 0..76 {
+            let value = step * 255 / 75;
+            text.push_str(&format!(
+                "\x1b[48;2;{value};{};{}m ",
+                255 - value,
+                value / 2
+            ));
+        }
+        text.push_str(
+            "\x1b[0m\r\n\x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[4munderline\x1b[0m \
+             \x1b[4:3;58;2;255;80;80mcurly\x1b[0m \x1b[9mstrike\x1b[0m \x1b[7minverse\x1b[0m \
+             \x1b[2mdim\x1b[0m \x1b[1;3;4;31mall\x1b[0m",
+        );
+        snapshot("colors", &harness.frame_after(&text));
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use utrr_font::{CellMetrics, Font};
+use utrr_font::{CellMetrics, FaceStyle, Font};
 
 /// Side of the atlas texture, in pixels, unless the cells are too large for it.
 const DEFAULT_ATLAS_SIZE: u32 = 512;
@@ -49,10 +49,13 @@ impl AtlasLayout {
     }
 }
 
-/// Assigns atlas slots to characters.
+/// A glyph in the atlas: a character in one face.
+pub(crate) type GlyphKey = (char, FaceStyle);
+
+/// Assigns atlas slots to glyphs.
 #[derive(Debug)]
 pub(crate) struct SlotMap {
-    slots: HashMap<char, u32>,
+    slots: HashMap<GlyphKey, u32>,
     capacity: u32,
 }
 
@@ -64,18 +67,18 @@ impl SlotMap {
         }
     }
 
-    pub fn get(&self, ch: char) -> Option<u32> {
-        self.slots.get(&ch).copied()
+    pub fn get(&self, key: GlyphKey) -> Option<u32> {
+        self.slots.get(&key).copied()
     }
 
-    /// Assigns the next free slot to `ch`, or returns `None` when the atlas is full.
-    pub fn insert(&mut self, ch: char) -> Option<u32> {
+    /// Assigns the next free slot to `key`, or returns `None` when the atlas is full.
+    pub fn insert(&mut self, key: GlyphKey) -> Option<u32> {
         // Slot 0 is the blank cell, so assigned slots start at 1.
         let next = u32::try_from(self.slots.len()).ok()? + 1;
         if next >= self.capacity {
             return None;
         }
-        self.slots.insert(ch, next);
+        self.slots.insert(key, next);
         Some(next)
     }
 
@@ -146,19 +149,25 @@ impl GlyphAtlas {
         self.slots.clear();
     }
 
-    /// The slot holding `ch`, rasterizing and uploading it the first time.
+    /// The slot holding `ch` in `face`, rasterizing and uploading it the first time.
     ///
     /// Returns `None` when the atlas is full.
-    pub fn slot_for(&mut self, queue: &wgpu::Queue, font: &mut Font, ch: char) -> Option<u32> {
+    pub fn slot_for(
+        &mut self,
+        queue: &wgpu::Queue,
+        font: &mut Font,
+        ch: char,
+        face: FaceStyle,
+    ) -> Option<u32> {
         if ch == ' ' || ch == '\0' {
             return Some(BLANK_SLOT);
         }
-        if let Some(slot) = self.slots.get(ch) {
+        if let Some(slot) = self.slots.get((ch, face)) {
             return Some(slot);
         }
-        let slot = self.slots.insert(ch)?;
+        let slot = self.slots.insert((ch, face))?;
 
-        font.rasterize(ch, &mut self.scratch);
+        font.rasterize(ch, face, &mut self.scratch);
         let (x, y) = self.layout.origin(slot);
         let (width, height) = self.layout.cell;
         queue.write_texture(
@@ -187,6 +196,8 @@ impl GlyphAtlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const R: FaceStyle = FaceStyle::REGULAR;
 
     fn metrics(width: u32, height: u32) -> CellMetrics {
         CellMetrics {
@@ -218,6 +229,19 @@ mod tests {
     }
 
     #[test]
+    fn the_same_character_in_two_faces_gets_two_slots() {
+        let mut slots = SlotMap::new(10);
+        let bold = FaceStyle {
+            bold: true,
+            italic: false,
+        };
+        let regular = slots.insert(('a', R)).unwrap();
+        let heavy = slots.insert(('a', bold)).unwrap();
+        assert_ne!(regular, heavy);
+        assert_eq!(slots.get(('a', bold)), Some(heavy));
+    }
+
+    #[test]
     fn slot_origins_tile_the_atlas_without_overlap() {
         let layout = AtlasLayout::new(metrics(17, 33));
         assert_eq!(layout.origin(0), (0, 0));
@@ -230,21 +254,21 @@ mod tests {
     #[test]
     fn slots_are_unique_and_skip_the_blank_slot() {
         let mut slots = SlotMap::new(10);
-        let a = slots.insert('a').unwrap();
-        let b = slots.insert('b').unwrap();
+        let a = slots.insert(('a', R)).unwrap();
+        let b = slots.insert(('b', R)).unwrap();
         assert_eq!((a, b), (1, 2));
-        assert_eq!(slots.get('a'), Some(1));
-        assert_eq!(slots.get('c'), None);
+        assert_eq!(slots.get(('a', R)), Some(1));
+        assert_eq!(slots.get(('c', R)), None);
     }
 
     #[test]
     fn the_map_reports_when_it_is_full_and_recovers_after_clearing() {
         let mut slots = SlotMap::new(3);
-        assert!(slots.insert('a').is_some());
-        assert!(slots.insert('b').is_some());
-        assert_eq!(slots.insert('c'), None);
+        assert!(slots.insert(('a', R)).is_some());
+        assert!(slots.insert(('b', R)).is_some());
+        assert_eq!(slots.insert(('c', R)), None);
         slots.clear();
         assert_eq!(slots.len(), 0);
-        assert_eq!(slots.insert('c'), Some(1));
+        assert_eq!(slots.insert(('c', R)), Some(1));
     }
 }

@@ -1,12 +1,13 @@
 // Draws one quad per terminal cell. Each quad samples the glyph atlas for the cell's
-// coverage and mixes the background and foreground colors with it.
+// coverage and mixes the background and foreground colors with it, then draws the
+// underline and the strikethrough over the result.
 
 struct Uniforms {
     surface: vec2<f32>,
     cell: vec2<f32>,
     origin: vec2<f32>,
     slots_per_row: u32,
-    padding: u32,
+    baseline: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -17,6 +18,7 @@ struct Instance {
     @location(1) glyph: u32,    // atlas slot; 0 is blank
     @location(2) fg: u32,       // 0xAABBGGRR
     @location(3) bg: u32,
+    @location(4) decoration: u32, // underline color 0x00BBGGRR; decorations in the top byte
 };
 
 struct VertexOutput {
@@ -25,6 +27,7 @@ struct VertexOutput {
     @location(1) @interpolate(flat) glyph: u32,
     @location(2) @interpolate(flat) fg: u32,
     @location(3) @interpolate(flat) bg: u32,
+    @location(4) @interpolate(flat) decoration: u32,
 };
 
 @vertex
@@ -47,6 +50,7 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutpu
     out.glyph = instance.glyph;
     out.fg = instance.fg;
     out.bg = instance.bg;
+    out.decoration = instance.decoration;
     return out;
 }
 
@@ -58,11 +62,70 @@ fn unpack(color: u32) -> vec3<f32> {
     ) / 255.0;
 }
 
+// Coverage (0..1) of a horizontal line of `thickness` pixels whose top edge is at `top`,
+// for the pixel row `y`.
+fn line(y: f32, top: f32, thickness: f32) -> f32 {
+    return select(0.0, 1.0, y >= top && y < top + thickness);
+}
+
+// Coverage of the underline of `shape` at the pixel `p` (center of the pixel, in cell
+// coordinates). The line sits right below the baseline and is moved up when the cell
+// has no room for it.
+fn underline(shape: u32, p: vec2<f32>) -> f32 {
+    let height = u.cell.y;
+    let thickness = max(1.0, round(height / 16.0));
+    let baseline = f32(u.baseline);
+    // Rows the widest shape (double or curly) needs below its top edge.
+    let extent = select(thickness, thickness * 3.0, shape == 2u || shape == 3u);
+    let top = min(baseline + thickness, height - extent);
+    switch shape {
+        case 1u: {
+            return line(p.y, top, thickness);
+        }
+        case 2u: {
+            return max(line(p.y, top, thickness), line(p.y, top + thickness * 2.0, thickness));
+        }
+        case 3u: {
+            // A sine wave one cell wide whose crests are `thickness` apart from the
+            // middle of the band.
+            let period = u.cell.x;
+            let center = top + thickness * 1.5;
+            let wave = center + sin(p.x / period * 6.2831853) * thickness;
+            return clamp(thickness * 0.5 + 0.5 - abs(p.y - wave), 0.0, 1.0);
+        }
+        case 4u: {
+            let on = (p.x % (thickness * 2.0)) < thickness;
+            return select(0.0, line(p.y, top, thickness), on);
+        }
+        case 5u: {
+            let period = max(u.cell.x * 0.5, 2.0);
+            let on = (p.x % period) < period * 0.75;
+            return select(0.0, line(p.y, top, thickness), on);
+        }
+        default: {
+            return 0.0;
+        }
+    }
+}
+
 @fragment
 fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
     let cell = vec2<i32>(u.cell);
     let local = min(vec2<i32>(frag.local), cell - vec2<i32>(1, 1));
     let slot = vec2<i32>(i32(frag.glyph % u.slots_per_row), i32(frag.glyph / u.slots_per_row));
     let coverage = textureLoad(atlas, slot * cell + local, 0).r;
-    return vec4<f32>(mix(unpack(frag.bg), unpack(frag.fg), coverage), 1.0);
+    var color = mix(unpack(frag.bg), unpack(frag.fg), coverage);
+
+    let shape = (frag.decoration >> 24u) & 7u;
+    let strikethrough = ((frag.decoration >> 27u) & 1u) == 1u;
+    let p = vec2<f32>(local) + vec2<f32>(0.5, 0.5);
+    if shape != 0u {
+        color = mix(color, unpack(frag.decoration), underline(shape, p));
+    }
+    if strikethrough {
+        let thickness = max(1.0, round(u.cell.y / 16.0));
+        let top = f32(u.baseline) - round(u.cell.y * 0.3);
+        color = mix(color, unpack(frag.fg), line(p.y, top, thickness));
+    }
+    return vec4<f32>(color, 1.0);
 }
