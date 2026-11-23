@@ -200,6 +200,18 @@ impl Renderer {
         self.grid.set_font_features(features);
     }
 
+    /// Makes the cursor break the ligature it is over (`font-ligatures-cursor = break`), or
+    /// keep it whole. Only the rows of the cursor are drawn again.
+    pub fn set_break_at_cursor(&mut self, enabled: bool) {
+        self.grid.set_break_at_cursor(enabled);
+    }
+
+    /// Sets the cells `(row, col)` where a ligature breaks besides the cursor's, such as the
+    /// edge of a selection. Only the rows whose cells changed are drawn again.
+    pub fn set_ligature_breaks(&mut self, cells: Vec<(usize, usize)>) {
+        self.grid.set_ligature_breaks(cells);
+    }
+
     /// Replaces the font, for example after `font-family` changed. The new font must be at
     /// the current size and scale factor. The glyph atlas is built again.
     pub fn set_font(&mut self, font: Font) {

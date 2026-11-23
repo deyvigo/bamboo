@@ -168,7 +168,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::{BlinkStyle, Color, CursorShape, default_template, effective};
+    use crate::{BlinkStyle, Color, CursorShape, LigaturesCursor, default_template, effective};
 
     fn messages(warnings: &[Warning]) -> Vec<String> {
         warnings.iter().map(ToString::to_string).collect()
@@ -712,6 +712,38 @@ mod tests {
         let (config, warnings) = parse("font-features = liga, nop\n");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(config.font_features, Config::default().font_features);
+    }
+
+    #[test]
+    fn ligatures_at_the_cursor_take_break_or_keep() {
+        for (text, expected) in [
+            ("", LigaturesCursor::Keep),
+            ("font-ligatures-cursor = keep", LigaturesCursor::Keep),
+            ("font-ligatures-cursor = break", LigaturesCursor::Break),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.font_ligatures_cursor, expected, "{text}");
+        }
+        let (config, _) = parse("font-ligatures-cursor = break\nfont-ligatures-cursor =\n");
+        assert_eq!(config.font_ligatures_cursor, LigaturesCursor::Keep);
+        let (config, warnings) = parse("font-ligatures-cursor = break\n");
+        assert!(warnings.is_empty());
+        assert_eq!(
+            only_warning("font-ligatures-cursor = sometimes"),
+            "`font-ligatures-cursor` expects break or keep, found `sometimes`"
+        );
+        assert_eq!(config.font_ligatures_cursor, LigaturesCursor::Break);
+    }
+
+    #[test]
+    fn ligatures_at_the_cursor_read_back_and_are_in_the_template() {
+        let (config, _) = parse("font-ligatures-cursor = break\n");
+        let text = effective(&config);
+        assert!(text.contains("font-ligatures-cursor = break\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        assert!(effective(&Config::default()).contains("font-ligatures-cursor = keep\n"));
+        assert!(crate::default_template().contains("\nfont-ligatures-cursor = keep\n"));
     }
 
     #[test]

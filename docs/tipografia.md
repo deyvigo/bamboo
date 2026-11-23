@@ -25,8 +25,8 @@ Funcionamiento:
 
 1. Las celdas consecutivas de una fila con la misma cara (peso, cursiva) forman un *run* que se shapea de una vez con las características configuradas. El color no parte el run.
 2. Cada glifo resultante se coloca en su celda. Un glifo que el shaper sustituyó (una ligadura, o una alternativa contextual como las flechas de Fira Code, que dibujan el glifo del último carácter hacia atrás) se rasteriza una vez y se reparte en todas las celdas que toca su tinta: cada celda guarda en el atlas su trozo, así que el grid sigue siendo de celdas fijas y el shader no cambia. Cada celda conserva sus propios colores.
-3. Bajo el cursor la ligadura se **rompe** (`font-ligatures-cursor = break`) para poder editar con claridad. Con `keep` se mantiene.
-4. Las selecciones parciales también rompen la ligadura afectada.
+3. Con `font-ligatures-cursor = break`, la ligadura bajo el cursor se **rompe** para poder editar con claridad: todas las celdas del glifo sustituido se dibujan como caracteres sueltos (se vuelven a shapear aparte, sin las características que unen caracteres) y el resto de la fila no cambia. Con `keep` (defecto) se mantiene entera. Rompe mientras el cursor es visible, sin mirar el parpadeo ni el foco, para que la ligadura no aparezca y desaparezca.
+4. Las selecciones parciales también romperán la ligadura afectada. El renderer ya admite un conjunto de celdas donde se rompe (el cursor es la primera); la selección con el ratón y su conexión llegan con H6.2.
 
 Ejemplo de prueba: `echo '-> => != === >= <= |>'`.
 

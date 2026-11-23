@@ -16,6 +16,7 @@ Como usuario, quiero seleccionar con el ratón y copiar o pegar.
 - **CA**: arrastre, doble clic (palabra) y triple clic (línea).
 - **CA**: bracketed paste activo cuando la aplicación lo pide.
 - **CA**: aviso configurable al pegar varias líneas.
+- **CA**: un borde de la selección que cae dentro de una ligadura la rompe (viene de H5.2: el renderer ya ofrece `set_ligature_breaks`, solo falta pasarle las celdas de los bordes).
 
 ### H6.3 Historial de bajo consumo
 Como usuario, quiero que un historial grande no dispare la memoria.

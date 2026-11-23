@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, Warning};
+use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning};
 use utrr_font::Feature;
 use utrr_render::{BlinkStyle, Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
@@ -14,6 +14,8 @@ pub struct Settings {
     pub font_family: Option<String>,
     /// The OpenType features text is shaped with.
     pub font_features: Vec<Feature>,
+    /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
+    pub break_ligatures_at_cursor: bool,
     pub font_size_pt: f32,
     /// Horizontal and vertical window padding, in points.
     pub padding_pt: (f32, f32),
@@ -82,6 +84,7 @@ pub struct Changes {
     pub font_size: bool,
     pub font_family: bool,
     pub font_features: bool,
+    pub ligatures_cursor: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -114,6 +117,7 @@ impl Settings {
             font_size: self.font_size_pt != new.font_size_pt,
             font_family: self.font_family != new.font_family,
             font_features: self.font_features != new.font_features,
+            ligatures_cursor: self.break_ligatures_at_cursor != new.break_ligatures_at_cursor,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -136,6 +140,7 @@ impl Settings {
                     enabled: feature.enabled,
                 })
                 .collect(),
+            break_ligatures_at_cursor: config.font_ligatures_cursor == LigaturesCursor::Break,
             font_size_pt: config.font_size,
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
@@ -308,6 +313,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_ligatures_at_the_cursor_come_from_the_file() {
+        assert!(!settings("").break_ligatures_at_cursor);
+        assert!(!settings("font-ligatures-cursor = keep\n").break_ligatures_at_cursor);
+        let broken = settings("font-ligatures-cursor = break\n");
+        assert!(broken.break_ligatures_at_cursor);
+        let changes = settings("").diff(&broken);
+        assert_eq!(
+            changes,
+            Changes {
+                ligatures_cursor: true,
+                ..Changes::default()
+            }
+        );
+    }
+
     // --- transparency (H4.5) ---
 
     #[test]
@@ -461,6 +482,7 @@ mod tests {
                 font_size: true,
                 font_family: false,
                 font_features: false,
+                ligatures_cursor: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,

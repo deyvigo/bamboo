@@ -3,7 +3,7 @@
 
 use crate::config::default_features;
 use crate::config::default_palette;
-use crate::{BlinkStyle, Color, Config, CursorShape, Feature};
+use crate::{BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor};
 
 /// Whether a change to the key reaches a running uTrr.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +43,6 @@ pub(crate) struct Key {
 pub(crate) const PENDING: &[&str] = &[
     "font-weight",
     "font-weight-bold",
-    "font-ligatures-cursor",
     "line-height",
     "letter-spacing",
     "selection-background",
@@ -174,6 +173,32 @@ pub(crate) static KEYS: &[Key] = &[
                     .map(|feature| feature.text())
                     .collect::<Vec<_>>()
                     .join(", "),
+            ]
+        },
+    },
+    Key {
+        name: "font-ligatures-cursor",
+        description: "What a ligature does when the cursor is over it: `keep` leaves it whole and `break` draws its characters apart, to edit them.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "break or keep",
+        template: "font-ligatures-cursor = keep",
+        apply: |config, value| {
+            config.font_ligatures_cursor = match value {
+                "break" => LigaturesCursor::Break,
+                "keep" => LigaturesCursor::Keep,
+                _ => return Err(Invalid),
+            };
+            Ok(())
+        },
+        reset: |config| config.font_ligatures_cursor = LigaturesCursor::default(),
+        show: |config| {
+            vec![
+                match config.font_ligatures_cursor {
+                    LigaturesCursor::Keep => "keep",
+                    LigaturesCursor::Break => "break",
+                }
+                .to_string(),
             ]
         },
     },

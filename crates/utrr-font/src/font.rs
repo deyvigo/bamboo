@@ -150,6 +150,8 @@ pub struct Font {
     /// The shaping view of each face, built the first time it shapes.
     shaping: [Option<harfrust::font::Font>; 4],
     features: Vec<harfrust::Feature>,
+    /// The cells each substituted glyph of the last shaping covers, first to last.
+    groups: Vec<(usize, usize)>,
     buffer: Buffer,
     context: ScaleContext,
     size_px: f32,
@@ -205,6 +207,7 @@ impl Font {
             faces,
             shaping: [None, None, None, None],
             features: shaping_features(&DEFAULT_FEATURES),
+            groups: Vec::new(),
             buffer: Buffer::new(),
             context: ScaleContext::new(),
             size_px,
@@ -307,7 +310,80 @@ impl Font {
     /// fonts such as Fira Code draw an arrow with the glyph of its last char, reaching
     /// back over the first ones. Without features that apply, the result is the same as
     /// mapping each char alone.
-    pub fn shape(&mut self, chars: &[char], style: FaceStyle, out: &mut Vec<CellGlyphs>) {
+    ///
+    /// `breaks` are cells where a ligature must not be: the cells of every substituted
+    /// glyph that covers one of them are shaped again, apart and without the features
+    /// that join characters, so each char shows its own glyph.
+    pub fn shape(
+        &mut self,
+        chars: &[char],
+        style: FaceStyle,
+        breaks: &[usize],
+        out: &mut Vec<CellGlyphs>,
+    ) {
+        let features = std::mem::take(&mut self.features);
+        self.shape_with(chars, style, &features, out);
+        if !breaks.is_empty() {
+            self.break_groups(chars, style, breaks, &features, out);
+        }
+        self.features = features;
+    }
+
+    /// Shapes again the groups of cells that cover a cell of `breaks`, with the features
+    /// that join characters turned off; the rest of `chars` is shaped as it was.
+    fn break_groups(
+        &mut self,
+        chars: &[char],
+        style: FaceStyle,
+        breaks: &[usize],
+        features: &[harfrust::Feature],
+        out: &mut [CellGlyphs],
+    ) {
+        let mut ranges: Vec<(usize, usize)> = self
+            .groups
+            .iter()
+            .copied()
+            .filter(|(first, last)| breaks.iter().any(|cell| (*first..=*last).contains(cell)))
+            .collect();
+        if ranges.is_empty() {
+            return;
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (first, last) in ranges {
+            match merged.last_mut() {
+                Some((_, end)) if first <= *end + 1 => *end = (*end).max(last),
+                _ => merged.push((first, last)),
+            }
+        }
+        let plain = joining_features_off(features);
+        let mut segment = Vec::new();
+        let mut done = 0;
+        for (first, last) in merged {
+            for (start, end, with) in [(done, first, features), (first, last + 1, &plain[..])] {
+                if start < end {
+                    self.shape_with(&chars[start..end], style, with, &mut segment);
+                    out[start..end].copy_from_slice(&segment);
+                }
+            }
+            done = last + 1;
+        }
+        if done < chars.len() {
+            self.shape_with(&chars[done..], style, features, &mut segment);
+            out[done..].copy_from_slice(&segment);
+        }
+    }
+
+    /// Shapes `chars` with `features`, and notes in `groups` the cells of each substituted
+    /// glyph.
+    fn shape_with(
+        &mut self,
+        chars: &[char],
+        style: FaceStyle,
+        features: &[harfrust::Feature],
+        out: &mut Vec<CellGlyphs>,
+    ) {
+        self.groups.clear();
         out.clear();
         out.resize(chars.len(), CellGlyphs::default());
         if chars.is_empty() {
@@ -334,7 +410,7 @@ impl Font {
         self.buffer.set_direction(Direction::LeftToRight);
         self.buffer.guess_segment_properties();
         self.buffer.set_direction(Direction::LeftToRight);
-        let options = harfrust::ShapeOptions::new().features(&self.features);
+        let options = harfrust::ShapeOptions::new().features(features);
         if harfrust::shape(&shaper, &mut self.buffer, options).is_err() {
             return;
         }
@@ -372,6 +448,10 @@ impl Font {
             let right = left + (extents.width as f32 * ratio).round().max(1.0) as i64;
             let first = (left.div_euclid(width)).max(-(cell as i64));
             let last = ((right - 1).div_euclid(width)).min((chars.len() - 1 - cell) as i64);
+            // The group: the chars the glyph stands for and the cells its ink reaches.
+            let reached = |step: i64| (cell as i64 + step) as usize;
+            self.groups
+                .push((reached(first.min(0)), reached(last).max(next - 1)));
             for step in first..=last {
                 let target = cell as i64 + step;
                 // `dx` is where the glyph's own cell is, seen from the target cell.
@@ -381,6 +461,19 @@ impl Font {
             }
         }
     }
+}
+
+/// `features` with the ones that join characters off: what the user turned on goes to 0,
+/// and the standard ones (`liga`, `calt`, `clig`, `rlig`) too.
+fn joining_features_off(features: &[harfrust::Feature]) -> Vec<harfrust::Feature> {
+    let mut off: Vec<harfrust::Feature> = features
+        .iter()
+        .map(|feature| harfrust::Feature::new(feature.tag, 0, ..))
+        .collect();
+    for tag in [b"liga", b"calt", b"clig", b"rlig"] {
+        off.push(harfrust::Feature::new(Tag::new(tag), 0, ..));
+    }
+    off
 }
 
 fn shaping_features(features: &[Feature]) -> Vec<harfrust::Feature> {
@@ -712,9 +805,13 @@ mod tests {
     }
 
     fn shaped(font: &mut Font, text: &str) -> Vec<CellGlyphs> {
+        shaped_breaking(font, text, &[])
+    }
+
+    fn shaped_breaking(font: &mut Font, text: &str, breaks: &[usize]) -> Vec<CellGlyphs> {
         let chars: Vec<char> = text.chars().collect();
         let mut out = Vec::new();
-        font.shape(&chars, FaceStyle::REGULAR, &mut out);
+        font.shape(&chars, FaceStyle::REGULAR, breaks, &mut out);
         out
     }
 
@@ -838,5 +935,70 @@ mod tests {
         let cells = shaped(&mut font, "a\u{1F600}b");
         assert_eq!(cells.len(), 3);
         assert!(!cells[0].is_blank() && !cells[2].is_blank());
+    }
+
+    #[test]
+    fn a_break_on_any_cell_of_a_ligature_draws_all_its_cells_apart() {
+        let mut font = ligature_font();
+        let text = "a -> b";
+        let whole = shaped(&mut font, text);
+        font.set_features(&off(&[b"liga", b"calt"]));
+        let apart = shaped(&mut font, text);
+        font.set_features(&DEFAULT_FEATURES);
+        for cell in [2, 3] {
+            let broken = shaped_breaking(&mut font, text, &[cell]);
+            assert_eq!(&broken[2..4], &apart[2..4], "break at {cell}");
+            // Outside the group nothing changes.
+            assert_eq!(&broken[..2], &whole[..2], "break at {cell}");
+            assert_eq!(&broken[4..], &whole[4..], "break at {cell}");
+        }
+        assert_ne!(&whole[2..4], &apart[2..4]);
+    }
+
+    #[test]
+    fn a_break_only_reaches_the_ligature_it_is_on() {
+        let mut font = ligature_font();
+        let text = "-> <!-- ===";
+        let whole = shaped(&mut font, text);
+        let broken = shaped_breaking(&mut font, text, &[4]);
+        // `<!--` is the cells 3 to 6: they change, the others do not.
+        for (cell, (a, b)) in whole.iter().zip(&broken).enumerate() {
+            assert_eq!(a == b, !(3..=6).contains(&cell), "cell {cell}");
+        }
+        assert!(broken[3..=6].iter().all(|cell| !cell.is_spanning()));
+    }
+
+    #[test]
+    fn a_break_on_a_plain_cell_or_outside_the_text_changes_nothing() {
+        let mut font = ligature_font();
+        let text = "ab -> cd";
+        let whole = shaped(&mut font, text);
+        assert_eq!(shaped_breaking(&mut font, text, &[0, 1, 2, 5, 7]), whole);
+        assert_eq!(shaped_breaking(&mut font, text, &[99]), whole);
+        assert_eq!(shaped_breaking(&mut font, text, &[]), whole);
+    }
+
+    #[test]
+    fn two_breaks_in_two_ligatures_break_both() {
+        let mut font = ligature_font();
+        let text = "-> =>";
+        let broken = shaped_breaking(&mut font, text, &[0, 3]);
+        assert!(broken.iter().all(|cell| !cell.is_spanning()));
+    }
+
+    #[test]
+    fn a_break_without_ligatures_changes_nothing() {
+        let mut font = font(1.0);
+        let text = "a -> == x";
+        let plain = shaped(&mut font, text);
+        assert_eq!(shaped_breaking(&mut font, text, &[2, 3, 6]), plain);
+    }
+
+    #[test]
+    fn breaking_does_not_change_the_features_for_later_shaping() {
+        let mut font = ligature_font();
+        let whole = shaped(&mut font, "->");
+        let _ = shaped_breaking(&mut font, "->", &[0]);
+        assert_eq!(shaped(&mut font, "->"), whole);
     }
 }

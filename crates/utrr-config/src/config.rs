@@ -19,6 +19,16 @@ pub enum BlinkStyle {
     Expand,
 }
 
+/// What happens to a ligature when the cursor is over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LigaturesCursor {
+    /// The ligature stays whole.
+    #[default]
+    Keep,
+    /// Its characters are drawn apart, to edit them.
+    Break,
+}
+
 /// An OpenType feature turned on or off, such as `liga` or `-calt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Feature {
@@ -67,6 +77,7 @@ pub struct Config {
     pub font_family: Vec<String>,
     /// The OpenType features to shape text with, in order; the last one for a tag wins.
     pub font_features: Vec<Feature>,
+    pub font_ligatures_cursor: LigaturesCursor,
     /// Font size in points.
     pub font_size: f32,
     pub background: Color,
@@ -127,6 +138,7 @@ impl Default for Config {
         Self {
             font_family: Vec::new(),
             font_features: default_features(),
+            font_ligatures_cursor: LigaturesCursor::Keep,
             font_size: 14.0,
             background: Color::from_hex(0x1a1b26),
             foreground: Color::from_hex(0xc0caf5),
@@ -167,6 +179,7 @@ mod tests {
         assert_eq!(config.background_opacity, 1.0);
         assert_eq!(config.background_blur, 0);
         assert!(config.font_family.is_empty());
+        assert_eq!(config.font_ligatures_cursor, LigaturesCursor::Keep);
         assert_eq!(
             config
                 .font_features
