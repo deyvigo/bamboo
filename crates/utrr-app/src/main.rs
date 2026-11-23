@@ -1,4 +1,5 @@
 mod app;
+mod blink;
 
 use winit::event_loop::{ControlFlow, EventLoop};
 

@@ -1,5 +1,5 @@
 use utrr_font::{CellMetrics, FaceStyle, Font};
-use utrr_term::{Attrs, Style, Terminal, Underline};
+use utrr_term::{Attrs, CursorShape, Style, Terminal, Underline};
 
 use crate::Rgb;
 use crate::atlas::{BLANK_SLOT, GlyphAtlas};
@@ -10,7 +10,7 @@ use crate::palette;
 /// underline color with the decorations.
 pub(crate) const INSTANCE_SIZE: usize = 20;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
-const UNIFORM_SIZE: usize = 32;
+const UNIFORM_SIZE: usize = 40;
 
 /// How the grid is drawn.
 #[derive(Clone, Debug)]
@@ -56,6 +56,40 @@ pub(crate) fn decoration_bits(underline: Underline, strikethrough: bool) -> u32 
         Underline::Dashed => 5,
     };
     shape | u32::from(strikethrough) << 3
+}
+
+/// How the cell under the cursor shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CursorDraw {
+    /// Colors swapped; done on the CPU, so the shader has nothing to draw.
+    Block,
+    /// A strip along the bottom of the cell.
+    Underline,
+    /// A strip along the left edge of the cell.
+    Bar,
+    /// The outline of the cell, for a window without focus.
+    Hollow,
+}
+
+impl CursorDraw {
+    /// The cursor bits of the decorations byte: bits 4-6, `0` for no cursor.
+    pub fn bits(draw: Option<Self>) -> u32 {
+        match draw {
+            None | Some(Self::Block) => 0,
+            Some(Self::Underline) => 2 << 4,
+            Some(Self::Bar) => 3 << 4,
+            Some(Self::Hollow) => 4 << 4,
+        }
+    }
+}
+
+/// What the window tells the renderer about the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CursorState {
+    /// The window has the keyboard focus.
+    pub focused: bool,
+    /// The blink phase is "on".
+    pub blink_on: bool,
 }
 
 /// What a cell looks like once its style is resolved against the palette.
@@ -116,14 +150,15 @@ impl CellInstance {
     }
 }
 
-/// Serializes the uniform block: surface, cell and origin in pixels, slots per atlas row
-/// and the baseline row of the cell.
+/// Serializes the uniform block: surface, cell and origin in pixels, slots per atlas row,
+/// the baseline row of the cell and the packed cursor color.
 fn uniform_bytes(
     surface: (u32, u32),
     cell: (u32, u32),
     origin: (u32, u32),
     slots_per_row: u32,
     baseline: u32,
+    cursor_color: u32,
 ) -> [u8; UNIFORM_SIZE] {
     let floats = [
         surface.0 as f32,
@@ -139,6 +174,7 @@ fn uniform_bytes(
     }
     bytes[24..28].copy_from_slice(&slots_per_row.to_le_bytes());
     bytes[28..32].copy_from_slice(&baseline.to_le_bytes());
+    bytes[32..36].copy_from_slice(&cursor_color.to_le_bytes());
     bytes
 }
 
@@ -159,6 +195,19 @@ pub(crate) struct GridRenderer {
     row_bytes: Vec<u8>,
     /// Rebuild every row on the next frame, for example after the atlas changed.
     force_all: bool,
+    cursor_state: CursorState,
+    /// The cursor state changed since the last frame, so its cell must be redrawn.
+    cursor_dirty: bool,
+    #[cfg(test)]
+    stats: PrepareStats,
+}
+
+/// What the last frames uploaded; tests use it to check that blinking is cheap.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrepareStats {
+    pub rows_rebuilt: usize,
+    pub cells_patched: usize,
 }
 
 impl GridRenderer {
@@ -273,6 +322,13 @@ impl GridRenderer {
             surface_size,
             padding,
             force_all: true,
+            cursor_state: CursorState {
+                focused: true,
+                blink_on: true,
+            },
+            cursor_dirty: false,
+            #[cfg(test)]
+            stats: PrepareStats::default(),
         };
         renderer.write_uniforms(queue);
         renderer
@@ -316,6 +372,7 @@ impl GridRenderer {
             self.padding,
             self.atlas.layout().per_row,
             metrics.baseline,
+            pack_color(self.settings.cursor),
         );
         queue.write_buffer(&self.uniform_buffer, 0, &bytes);
     }
@@ -368,7 +425,36 @@ impl GridRenderer {
         self.write_uniforms(queue);
     }
 
+    /// Tells the renderer whether the window has the keyboard focus. Without it the
+    /// cursor is drawn as a hollow outline and does not blink.
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.cursor_state.focused != focused {
+            self.cursor_state.focused = focused;
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// Sets the blink phase. It only matters while the cursor blinks and has focus.
+    pub fn set_blink_on(&mut self, blink_on: bool) {
+        if self.cursor_state.blink_on != blink_on {
+            self.cursor_state.blink_on = blink_on;
+            self.cursor_dirty = true;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn stats(&self) -> PrepareStats {
+        self.stats
+    }
+
+    #[cfg(test)]
+    pub fn reset_stats(&mut self) {
+        self.stats = PrepareStats::default();
+    }
+
     /// Uploads the instances of the damaged rows and clears the terminal's damage.
+    ///
+    /// A change of the cursor state alone (focus or blink phase) uploads a single cell.
     pub fn prepare(&mut self, queue: &wgpu::Queue, terminal: &mut Terminal) {
         debug_assert_eq!(
             (terminal.rows(), terminal.cols()),
@@ -376,6 +462,15 @@ impl GridRenderer {
             "the terminal size must match the grid settings"
         );
         self.collect_dirty_rows(terminal);
+
+        // A row that is rebuilt anyway already shows the new cursor state.
+        let cursor_row = terminal.cursor().0;
+        let patch_cursor =
+            std::mem::take(&mut self.cursor_dirty) && !self.dirty_rows.contains(&cursor_row);
+        if patch_cursor && self.write_cursor_cell(queue, terminal).is_err() {
+            // The atlas has no room for the glyph: the row path knows how to recover.
+            self.dirty_rows.push(cursor_row);
+        }
         if self.dirty_rows.is_empty() {
             return;
         }
@@ -409,10 +504,73 @@ impl GridRenderer {
         }
     }
 
-    /// Builds the instances of one row and uploads them.
+    /// How the cell at `(row, col)` shows the cursor, or `None` when the cursor is not
+    /// drawn there: hidden, elsewhere, or in the "off" phase of a blink.
+    fn cursor_draw_at(&self, terminal: &Terminal, row: usize, col: usize) -> Option<CursorDraw> {
+        if !terminal.cursor_visible() || terminal.cursor() != (row, col) {
+            return None;
+        }
+        let CursorState { focused, blink_on } = self.cursor_state;
+        if !focused {
+            return Some(CursorDraw::Hollow);
+        }
+        let style = terminal.cursor_style();
+        if style.blinking && !blink_on {
+            return None;
+        }
+        Some(match style.shape {
+            CursorShape::Block => CursorDraw::Block,
+            CursorShape::Underline => CursorDraw::Underline,
+            CursorShape::Bar => CursorDraw::Bar,
+        })
+    }
+
+    /// Resolves one cell into the instance the GPU reads.
     ///
     /// With `degrade`, a glyph that does not fit in a full atlas is drawn blank instead
     /// of failing.
+    fn cell_instance(
+        &mut self,
+        queue: &wgpu::Queue,
+        terminal: &Terminal,
+        row: usize,
+        col: usize,
+        degrade: bool,
+    ) -> Result<CellInstance, AtlasFull> {
+        let cursor = self.cursor_draw_at(terminal, row, col);
+        let settings = &self.settings;
+        let cell = terminal.grid().cell(row, col);
+        let mut look = CellLook::new(
+            terminal.styles().get(cell.style),
+            settings.foreground,
+            settings.background,
+        );
+        if cursor == Some(CursorDraw::Block) {
+            // The block swaps the colors of the cell with the cursor color.
+            look.fg = settings.background;
+            look.bg = settings.cursor;
+            look.underline_color = look.fg;
+        }
+        let glyph = match self
+            .atlas
+            .slot_for(queue, &mut self.font, cell.ch, look.face)
+        {
+            Some(slot) => slot,
+            None if degrade => BLANK_SLOT,
+            None => return Err(AtlasFull),
+        };
+        Ok(CellInstance {
+            col: col as u16,
+            row: row as u16,
+            glyph,
+            fg: pack_color(look.fg),
+            bg: pack_color(look.bg),
+            decoration: pack_color(look.underline_color) & 0x00ff_ffff
+                | (look.decoration | CursorDraw::bits(cursor)) << 24,
+        })
+    }
+
+    /// Builds the instances of one row and uploads them.
     fn write_row(
         &mut self,
         queue: &wgpu::Queue,
@@ -420,42 +578,35 @@ impl GridRenderer {
         row: usize,
         degrade: bool,
     ) -> Result<(), AtlasFull> {
-        let settings = &self.settings;
-        let cursor = terminal.cursor_visible().then(|| terminal.cursor());
-        let styles = terminal.styles();
-        let cells = terminal.grid().row(row);
-        for (col, cell) in cells.iter().enumerate() {
-            let mut look = CellLook::new(
-                styles.get(cell.style),
-                settings.foreground,
-                settings.background,
-            );
-            if cursor == Some((row, col)) {
-                // The block swaps the colors of the cell with the cursor color.
-                look.fg = settings.background;
-                look.bg = settings.cursor;
-                look.underline_color = look.fg;
-            }
-            let glyph = match self
-                .atlas
-                .slot_for(queue, &mut self.font, cell.ch, look.face)
-            {
-                Some(slot) => slot,
-                None if degrade => BLANK_SLOT,
-                None => return Err(AtlasFull),
-            };
-            CellInstance {
-                col: col as u16,
-                row: row as u16,
-                glyph,
-                fg: pack_color(look.fg),
-                bg: pack_color(look.bg),
-                decoration: pack_color(look.underline_color) & 0x00ff_ffff | look.decoration << 24,
-            }
-            .write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
+        for col in 0..self.settings.cols {
+            let instance = self.cell_instance(queue, terminal, row, col, degrade)?;
+            instance.write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
         }
-        let offset = (row * settings.cols * INSTANCE_SIZE) as u64;
+        let offset = (row * self.settings.cols * INSTANCE_SIZE) as u64;
         queue.write_buffer(&self.instance_buffer, offset, &self.row_bytes);
+        #[cfg(test)]
+        {
+            self.stats.rows_rebuilt += 1;
+        }
+        Ok(())
+    }
+
+    /// Uploads only the instance of the cell under the cursor.
+    fn write_cursor_cell(
+        &mut self,
+        queue: &wgpu::Queue,
+        terminal: &Terminal,
+    ) -> Result<(), AtlasFull> {
+        let (row, col) = terminal.cursor();
+        let instance = self.cell_instance(queue, terminal, row, col, false)?;
+        let mut bytes = [0u8; INSTANCE_SIZE];
+        instance.write(&mut bytes);
+        let offset = ((row * self.settings.cols + col) * INSTANCE_SIZE) as u64;
+        queue.write_buffer(&self.instance_buffer, offset, &bytes);
+        #[cfg(test)]
+        {
+            self.stats.cells_patched += 1;
+        }
         Ok(())
     }
 
@@ -576,7 +727,7 @@ mod tests {
 
     #[test]
     fn uniform_block_matches_the_shader_layout() {
-        let bytes = uniform_bytes((1392, 816), (17, 33), (16, 12), 30, 26);
+        let bytes = uniform_bytes((1392, 816), (17, 33), (16, 12), 30, 26, 0xff12_3456);
         let float =
             |index: usize| f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
         assert_eq!(
@@ -585,7 +736,9 @@ mod tests {
         );
         assert_eq!(&bytes[24..28], &30u32.to_le_bytes());
         assert_eq!(&bytes[28..32], &26u32.to_le_bytes());
-        assert_eq!(bytes.len(), 32);
+        assert_eq!(&bytes[32..36], &0xff12_3456u32.to_le_bytes());
+        assert_eq!(&bytes[36..40], &[0u8; 4]);
+        assert_eq!(bytes.len(), 40);
     }
 }
 
@@ -1250,5 +1403,306 @@ mod gpu_tests {
              \x1b[2mdim\x1b[0m \x1b[1;3;4;31mall\x1b[0m",
         );
         snapshot("colors", &harness.frame_after(&text));
+    }
+
+    // --- cursor shapes, focus and blinking ---
+
+    /// The thickness of the strips and the outline: the same as an underline's.
+    fn thickness(harness: &Harness) -> usize {
+        ((harness.metrics.height as f32 / 16.0).round() as usize).max(1)
+    }
+
+    /// The cells whose pixels differ between two frames of a `rows × cols` grid.
+    fn changed_cells(a: &Frame, b: &Frame, rows: usize, cols: usize) -> Vec<(usize, usize)> {
+        let mut changed = Vec::new();
+        for row in 0..rows {
+            for col in 0..cols {
+                if a.cell(row, col) != b.cell(row, col) {
+                    changed.push((row, col));
+                }
+            }
+        }
+        changed
+    }
+
+    /// The pixel at `(x, y)` inside a cell bitmap.
+    fn at(cell: &[Pixel], harness: &Harness, x: usize, y: usize) -> Pixel {
+        cell[y * harness.metrics.width as usize + x]
+    }
+
+    fn cursor_pixels(cell: &[Pixel]) -> usize {
+        count(cell, CURSOR)
+    }
+
+    #[test]
+    fn a_bar_cursor_is_a_strip_on_the_left_edge_and_keeps_the_glyph() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[D\x1b[6 q");
+        let frame = harness.frame();
+        snapshot("cursor-bar", &frame);
+        let cell = frame.cell(0, 1);
+        let (width, height) = (
+            harness.metrics.width as usize,
+            harness.metrics.height as usize,
+        );
+        let t = thickness(&harness);
+
+        for y in 0..height {
+            for x in 0..t {
+                assert_eq!(
+                    at(&cell, &harness, x, y),
+                    pixel(CURSOR),
+                    "strip at ({x}, {y})"
+                );
+            }
+        }
+        let rest: Vec<Pixel> = (0..height)
+            .flat_map(|y| (t..width).map(move |x| (x, y)))
+            .map(|(x, y)| at(&cell, &harness, x, y))
+            .collect();
+        assert_eq!(cursor_pixels(&rest), 0, "nothing else is cursor colored");
+        assert!(
+            cell.contains(&pixel(FOREGROUND)),
+            "the glyph keeps its colors"
+        );
+
+        // Only the cursor's cell differs from the same screen without a cursor.
+        let mut hidden = harness!(4, 12);
+        hidden.feed("Hi\x1b[D\x1b[6 q\x1b[?25l");
+        assert_eq!(changed_cells(&frame, &hidden.frame(), 4, 12), [(0, 1)]);
+    }
+
+    #[test]
+    fn an_underline_cursor_is_a_strip_on_the_bottom_edge() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[D\x1b[4 q");
+        let frame = harness.frame();
+        snapshot("cursor-underline", &frame);
+        let cell = frame.cell(0, 1);
+        let (width, height) = (
+            harness.metrics.width as usize,
+            harness.metrics.height as usize,
+        );
+        let t = thickness(&harness);
+
+        for y in height - t..height {
+            for x in 0..width {
+                assert_eq!(
+                    at(&cell, &harness, x, y),
+                    pixel(CURSOR),
+                    "strip at ({x}, {y})"
+                );
+            }
+        }
+        assert_eq!(cursor_pixels(&cell[..(height - t) * width]), 0);
+        assert!(
+            cell.contains(&pixel(FOREGROUND)),
+            "the glyph keeps its colors"
+        );
+    }
+
+    #[test]
+    fn the_strips_are_as_thick_as_a_text_underline() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[4m \x1b[0m\x1b[6 q");
+        let frame = harness.frame();
+        let underline_rows = frame
+            .cell(0, 0)
+            .chunks(harness.metrics.width as usize)
+            .filter(|row| row.contains(&pixel(FOREGROUND)))
+            .count();
+        let bar_columns = (0..harness.metrics.width as usize)
+            .filter(|&x| {
+                (0..harness.metrics.height as usize)
+                    .any(|y| at(&frame.cell(0, 1), &harness, x, y) == pixel(CURSOR))
+            })
+            .count();
+        assert_eq!(underline_rows, thickness(&harness));
+        assert_eq!(bar_columns, thickness(&harness));
+    }
+
+    #[test]
+    fn an_unfocused_window_shows_a_hollow_outline_for_every_shape() {
+        for (code, name) in [(2, "block"), (4, "underline"), (6, "bar")] {
+            let mut harness = harness!(4, 12);
+            harness.feed(&format!("Hi\x1b[D\x1b[{code} q"));
+            harness.grid.set_focused(false);
+            let frame = harness.frame();
+            snapshot(&format!("cursor-hollow-{name}"), &frame);
+            let cell = frame.cell(0, 1);
+            let (width, height) = (
+                harness.metrics.width as usize,
+                harness.metrics.height as usize,
+            );
+            let t = thickness(&harness);
+
+            for y in 0..height {
+                for x in 0..width {
+                    let border = x < t || y < t || x >= width - t || y >= height - t;
+                    let on_cursor = at(&cell, &harness, x, y) == pixel(CURSOR);
+                    assert_eq!(on_cursor, border, "{name}: pixel ({x}, {y})");
+                }
+            }
+            assert!(
+                cell.contains(&pixel(FOREGROUND)),
+                "{name}: the glyph keeps its colors"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unfocused_cursor_does_not_blink_and_regaining_focus_restores_the_shape() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        harness.grid.set_focused(false);
+        harness.grid.set_blink_on(false);
+        let frame = harness.frame();
+        assert!(
+            cursor_pixels(&frame.cell(0, 2)) > 0,
+            "hollow even in the off phase"
+        );
+        assert!(!all_equal(&frame.cell(0, 2), CURSOR));
+
+        harness.grid.set_focused(true);
+        harness.grid.set_blink_on(true);
+        assert!(
+            all_equal(&harness.frame().cell(0, 2), CURSOR),
+            "solid block again"
+        );
+    }
+
+    #[test]
+    fn blinking_off_hides_the_cursor_and_on_shows_it_by_uploading_one_cell() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let on = harness.frame();
+        assert!(all_equal(&on.cell(0, 2), CURSOR));
+
+        harness.grid.reset_stats();
+        harness.grid.set_blink_on(false);
+        let off = harness.frame();
+        assert_eq!(
+            harness.grid.stats(),
+            PrepareStats {
+                rows_rebuilt: 0,
+                cells_patched: 1
+            }
+        );
+        assert!(all_equal(&off.cell(0, 2), BACKGROUND));
+        assert_eq!(changed_cells(&on, &off, 4, 12), [(0, 2)]);
+
+        harness.grid.reset_stats();
+        harness.grid.set_blink_on(true);
+        let back = harness.frame();
+        assert_eq!(
+            harness.grid.stats(),
+            PrepareStats {
+                rows_rebuilt: 0,
+                cells_patched: 1
+            }
+        );
+        assert_eq!(back.pixels, on.pixels);
+    }
+
+    #[test]
+    fn a_blink_toggle_over_a_glyph_redraws_the_glyph_normally() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[D");
+        let _ = harness.frame();
+        harness.grid.set_blink_on(false);
+        let off = harness.frame();
+        let cell = off.cell(0, 1);
+        assert!(
+            cell.contains(&pixel(FOREGROUND)),
+            "the i is drawn in its own colors"
+        );
+        assert_eq!(cursor_pixels(&cell), 0);
+    }
+
+    #[test]
+    fn a_steady_cursor_ignores_the_blink_phase() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[2 q");
+        harness.grid.set_blink_on(false);
+        assert!(all_equal(&harness.frame().cell(0, 2), CURSOR));
+    }
+
+    #[test]
+    fn a_blink_toggle_does_not_upload_twice_when_the_row_is_damaged() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = harness.frame();
+        harness.grid.reset_stats();
+        harness.grid.set_blink_on(false);
+        harness.feed("x");
+        let frame = harness.frame();
+        assert_eq!(
+            harness.grid.stats(),
+            PrepareStats {
+                rows_rebuilt: 1,
+                cells_patched: 0
+            }
+        );
+        assert_eq!(count(&frame.cell(0, 3), CURSOR), 0, "the phase is off");
+    }
+
+    #[test]
+    fn nothing_is_uploaded_when_nothing_changed() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = harness.frame();
+        harness.grid.reset_stats();
+        harness.grid.set_blink_on(true);
+        harness.grid.set_focused(true);
+        let _ = harness.frame();
+        assert_eq!(harness.grid.stats(), PrepareStats::default());
+    }
+
+    #[test]
+    fn a_hidden_cursor_draws_no_shape_in_any_state() {
+        for code in [2, 4, 6] {
+            for focused in [true, false] {
+                let mut harness = harness!(4, 12);
+                harness.feed(&format!("Hi\x1b[?25l\x1b[{code} q"));
+                harness.grid.set_focused(focused);
+                let frame = harness.frame();
+                for row in 0..4 {
+                    for col in 0..12 {
+                        assert_eq!(cursor_pixels(&frame.cell(row, col)), 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_shape_with_decscusr_redraws_the_cursor() {
+        let mut incremental = harness!(4, 12);
+        incremental.feed("Hi");
+        let _ = incremental.frame();
+        incremental.feed("\x1b[D\x1b[6 q");
+        let updated = incremental.frame();
+
+        let mut fresh = harness!(4, 12);
+        fresh.feed("Hi\x1b[D\x1b[6 q");
+        assert_eq!(updated.pixels, fresh.frame().pixels);
+        assert!(!all_equal(&updated.cell(0, 1), CURSOR), "no longer a block");
+    }
+
+    #[test]
+    fn focus_and_blink_updates_match_a_full_redraw() {
+        let mut incremental = harness!(4, 12);
+        incremental.feed("Hi\x1b[D\x1b[5 q");
+        let _ = incremental.frame();
+        incremental.grid.set_blink_on(false);
+        let _ = incremental.frame();
+        incremental.grid.set_blink_on(true);
+        incremental.grid.set_focused(false);
+        let updated = incremental.frame();
+
+        let mut fresh = harness!(4, 12);
+        fresh.feed("Hi\x1b[D\x1b[5 q");
+        fresh.grid.set_focused(false);
+        assert_eq!(updated.pixels, fresh.frame().pixels);
     }
 }

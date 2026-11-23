@@ -1,6 +1,7 @@
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use utrr_font::Font;
 use utrr_input::{Key, Modifiers};
@@ -13,10 +14,12 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
     event::{ElementState, Ime, KeyEvent, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     keyboard::{Key as WinitKey, ModifiersState, NamedKey},
     window::{Window, WindowId},
 };
+
+use crate::blink::{BLINK_INTERVAL, Blink};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
 const INITIAL_ROWS: usize = 24;
@@ -63,6 +66,9 @@ struct Gui {
     /// The `(rows, cols)` the terminal, the renderer and the PTY currently have.
     grid: (usize, usize),
     modifiers: ModifiersState,
+    /// The window has the keyboard focus.
+    focused: bool,
+    blink: Blink,
 }
 
 impl Gui {
@@ -123,6 +129,8 @@ impl Gui {
             pty,
             grid: (rows, cols),
             modifiers: ModifiersState::empty(),
+            focused: true,
+            blink: Blink::new(BLINK_INTERVAL, Instant::now()),
         };
         gui.update_min_window_size();
         Ok(gui)
@@ -193,6 +201,44 @@ impl Gui {
         }
         self.grid = (rows, cols);
         tracing::info!(rows, cols, "terminal resized");
+    }
+
+    /// Whether the cursor needs a timer: it is visible, blinks, and the window has focus.
+    fn blink_active(&self) -> bool {
+        if !self.focused {
+            return false;
+        }
+        let terminal = lock(&self.terminal);
+        terminal.cursor_visible() && terminal.cursor_style().blinking
+    }
+
+    /// Shows the cursor and restarts the blink interval, so it does not blink while the
+    /// user types or the program writes.
+    fn restart_blink(&mut self) {
+        let was_on = self.blink.is_on();
+        self.blink.reset(Instant::now());
+        if !was_on {
+            self.renderer.set_blink_on(true);
+            self.window.request_redraw();
+        }
+    }
+
+    /// Flips the blink phase when its interval has elapsed and returns the deadline the
+    /// event loop must wake up for, or `None` when nothing blinks.
+    fn advance_blink(&mut self) -> Option<Instant> {
+        let active = self.blink_active();
+        if active && self.blink.tick(Instant::now()) {
+            self.renderer.set_blink_on(self.blink.is_on());
+            self.window.request_redraw();
+        }
+        self.blink.deadline(active)
+    }
+
+    fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        self.renderer.set_focused(focused);
+        self.restart_blink();
+        self.window.request_redraw();
     }
 
     fn write_to_shell(&self, bytes: &[u8]) {
@@ -337,8 +383,9 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
             }
             UserEvent::Output => {
-                if let Some(gui) = &self.gui {
+                if let Some(gui) = self.gui.as_mut() {
                     gui.output_pending.store(false, Ordering::Release);
+                    gui.restart_blink();
                     gui.window.request_redraw();
                 }
             }
@@ -358,12 +405,25 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Occluded(false) => gui.window.request_redraw(),
             WindowEvent::ModifiersChanged(modifiers) => gui.modifiers = modifiers.state(),
+            WindowEvent::Focused(focused) => gui.set_focused(focused),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                gui.restart_blink();
                 gui.handle_key(&event);
             }
             WindowEvent::Ime(Ime::Commit(text)) => gui.write_to_shell(text.as_bytes()),
             WindowEvent::RedrawRequested => gui.redraw(),
             _ => {}
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(gui) = self.gui.as_mut() else {
+            return;
+        };
+        // Wake up only for the next blink; with nothing to animate, sleep until an event.
+        event_loop.set_control_flow(match gui.advance_blink() {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        });
     }
 }

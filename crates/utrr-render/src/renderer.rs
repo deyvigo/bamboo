@@ -132,6 +132,18 @@ impl Renderer {
         self.grid.resize_grid(&self.device, rows, cols);
     }
 
+    /// Tells the renderer whether the window has the keyboard focus. Without it the
+    /// cursor is a hollow outline that does not blink.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.grid.set_focused(focused);
+    }
+
+    /// Sets the blink phase of the cursor. Changing it uploads a single cell on the
+    /// next [`Self::update`].
+    pub fn set_blink_on(&mut self, blink_on: bool) {
+        self.grid.set_blink_on(blink_on);
+    }
+
     /// The size of one grid cell in physical pixels.
     pub fn cell_metrics(&self) -> CellMetrics {
         self.grid.cell_metrics()
