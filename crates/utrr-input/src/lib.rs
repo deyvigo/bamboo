@@ -2,6 +2,10 @@
 
 use std::borrow::Cow;
 
+mod mouse;
+
+pub use mouse::{MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel, encode_mouse};
+
 /// A key press, independent of the windowing library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key<'a> {
@@ -15,6 +19,73 @@ pub enum Key<'a> {
     ArrowDown,
     ArrowLeft,
     ArrowRight,
+    Home,
+    End,
+    Insert,
+    Delete,
+    PageUp,
+    PageDown,
+    /// `F1` to `F12`. Other numbers produce nothing.
+    Function(u8),
+    /// A key of the numeric keypad.
+    Keypad(KeypadKey),
+}
+
+/// A key of the numeric keypad, which a program can ask to receive as application keys
+/// (DECKPAM).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeypadKey {
+    /// A digit, `0` to `9`.
+    Digit(u8),
+    Enter,
+    Multiply,
+    Add,
+    Comma,
+    Subtract,
+    Decimal,
+    Divide,
+}
+
+impl KeypadKey {
+    /// The byte after `ESC O` in application mode, as in xterm.
+    fn application_byte(self) -> Option<u8> {
+        Some(match self {
+            Self::Digit(digit @ 0..=9) => b'p' + digit,
+            Self::Digit(_) => return None,
+            Self::Enter => b'M',
+            Self::Multiply => b'j',
+            Self::Add => b'k',
+            Self::Comma => b'l',
+            Self::Subtract => b'm',
+            Self::Decimal => b'n',
+            Self::Divide => b'o',
+        })
+    }
+
+    /// What the key types in normal mode.
+    fn text(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Digit(digit) => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+                .get(usize::from(digit))
+                .copied()?,
+            Self::Enter => return None,
+            Self::Multiply => "*",
+            Self::Add => "+",
+            Self::Comma => ",",
+            Self::Subtract => "-",
+            Self::Decimal => ".",
+            Self::Divide => "/",
+        })
+    }
+}
+
+/// The modes a program sets that change which bytes the keys send.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyModes {
+    /// DECCKM: the arrows, `Home` and `End` send `ESC O` sequences.
+    pub cursor_keys: bool,
+    /// DECKPAM: the numeric keypad sends `ESC O` sequences.
+    pub keypad: bool,
 }
 
 /// Modifier keys held during a key press.
@@ -74,7 +145,7 @@ impl Modifiers {
 /// with the platform key, which is reserved for shortcuts. The exceptions are the
 /// text-editing keys: `Backspace` (see [`backspace`]) and the left and right arrows
 /// (see [`arrow`]).
-pub fn encode<'a>(key: Key<'a>, mods: Modifiers) -> Option<Cow<'a, [u8]>> {
+pub fn encode<'a>(key: Key<'a>, mods: Modifiers, modes: KeyModes) -> Option<Cow<'a, [u8]>> {
     let editing_key = matches!(key, Key::Backspace | Key::ArrowLeft | Key::ArrowRight);
     if mods.logo && !editing_key {
         return None;
@@ -86,11 +157,79 @@ pub fn encode<'a>(key: Key<'a>, mods: Modifiers) -> Option<Cow<'a, [u8]>> {
         Key::Tab if mods.shift => Some(Cow::Borrowed(b"\x1b[Z")),
         Key::Tab => Some(Cow::Borrowed(b"\t")),
         Key::Escape => Some(Cow::Borrowed(b"\x1b")),
-        Key::ArrowUp => Some(arrow(b'A', mods)),
-        Key::ArrowDown => Some(arrow(b'B', mods)),
-        Key::ArrowRight => Some(arrow(b'C', mods)),
-        Key::ArrowLeft => Some(arrow(b'D', mods)),
+        Key::ArrowUp => Some(arrow(b'A', mods, modes)),
+        Key::ArrowDown => Some(arrow(b'B', mods, modes)),
+        Key::ArrowRight => Some(arrow(b'C', mods, modes)),
+        Key::ArrowLeft => Some(arrow(b'D', mods, modes)),
+        Key::Home => Some(cursor_key(b'H', mods, modes)),
+        Key::End => Some(cursor_key(b'F', mods, modes)),
+        Key::Insert => Some(tilde_key(2, mods)),
+        Key::Delete => Some(tilde_key(3, mods)),
+        Key::PageUp => Some(tilde_key(5, mods)),
+        Key::PageDown => Some(tilde_key(6, mods)),
+        Key::Function(number) => function_key(number, mods),
+        Key::Keypad(keypad) => encode_keypad(keypad, mods, modes),
     }
+}
+
+/// A keypad key: an application sequence when the program asked for it, and the same
+/// bytes as the key it stands for otherwise.
+fn encode_keypad(key: KeypadKey, mods: Modifiers, modes: KeyModes) -> Option<Cow<'static, [u8]>> {
+    if modes.keypad {
+        if mods.logo {
+            return None;
+        }
+        return Some(Cow::Owned(vec![0x1b, b'O', key.application_byte()?]));
+    }
+    match key.text() {
+        Some(text) => encode_text(text, mods).map(|bytes| Cow::Owned(bytes.into_owned())),
+        None if mods.logo => None,
+        None => Some(Cow::Borrowed(b"\r")),
+    }
+}
+
+/// `Home` and `End`: `ESC [ H`, or `ESC O H` with DECCKM, and the xterm modifier form.
+fn cursor_key(letter: u8, mods: Modifiers, modes: KeyModes) -> Cow<'static, [u8]> {
+    if mods.any_xterm() {
+        modified(1, letter, mods)
+    } else if modes.cursor_keys {
+        Cow::Owned(vec![0x1b, b'O', letter])
+    } else {
+        Cow::Owned(vec![0x1b, b'[', letter])
+    }
+}
+
+/// `ESC [ n ~`, with the modifier parameter when there is one.
+fn tilde_key(number: u8, mods: Modifiers) -> Cow<'static, [u8]> {
+    let mut bytes = format!("\x1b[{number}").into_bytes();
+    if mods.any_xterm() {
+        bytes.extend_from_slice(format!(";{}", mods.xterm_param()).as_bytes());
+    }
+    bytes.push(b'~');
+    Cow::Owned(bytes)
+}
+
+fn function_key(number: u8, mods: Modifiers) -> Option<Cow<'static, [u8]>> {
+    match number {
+        1..=4 => {
+            let letter = b'P' + (number - 1);
+            Some(if mods.any_xterm() {
+                modified(1, letter, mods)
+            } else {
+                Cow::Owned(vec![0x1b, b'O', letter])
+            })
+        }
+        5..=12 => {
+            let code = [15, 17, 18, 19, 20, 21, 23, 24][usize::from(number - 5)];
+            Some(tilde_key(code, mods))
+        }
+        _ => None,
+    }
+}
+
+/// `ESC [ n ; m letter`.
+fn modified(number: u8, letter: u8, mods: Modifiers) -> Cow<'static, [u8]> {
+    Cow::Owned(format!("\x1b[{number};{}{}", mods.xterm_param(), letter as char).into_bytes())
 }
 
 /// The bytes for `Backspace`, following the usual macOS terminal conventions:
@@ -110,8 +249,9 @@ fn backspace(mods: Modifiers) -> &'static [u8] {
 
 /// The bytes for an arrow key, following the usual macOS terminal conventions:
 /// `cmd` moves to the start (`Ctrl+A`) or end (`Ctrl+E`) of the line, and `alt` alone
-/// moves by word (`ESC b` / `ESC f`). Other modifiers use the xterm sequence.
-fn arrow(letter: u8, mods: Modifiers) -> Cow<'static, [u8]> {
+/// moves by word (`ESC b` / `ESC f`). Other modifiers use the xterm sequence. With
+/// DECCKM, an arrow with no modifiers is `ESC O` and the letter.
+fn arrow(letter: u8, mods: Modifiers, modes: KeyModes) -> Cow<'static, [u8]> {
     match (letter, mods.logo, mods.alt && !mods.ctrl && !mods.shift) {
         (b'D', true, _) => return Cow::Borrowed(b"\x01"),
         (b'C', true, _) => return Cow::Borrowed(b"\x05"),
@@ -128,6 +268,8 @@ fn arrow(letter: u8, mods: Modifiers) -> Cow<'static, [u8]> {
             b'0' + mods.xterm_param(),
             letter,
         ])
+    } else if modes.cursor_keys {
+        Cow::Owned(vec![0x1b, b'O', letter])
     } else {
         Cow::Owned(vec![0x1b, b'[', letter])
     }
@@ -185,8 +327,21 @@ mod tests {
     const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
 
     fn bytes(key: Key<'_>, mods: Modifiers) -> Option<Vec<u8>> {
-        encode(key, mods).map(Cow::into_owned)
+        encode(key, mods, KeyModes::default()).map(Cow::into_owned)
     }
+
+    fn bytes_in(key: Key<'_>, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> {
+        encode(key, mods, modes).map(Cow::into_owned)
+    }
+
+    const APP_CURSOR: KeyModes = KeyModes {
+        cursor_keys: true,
+        keypad: false,
+    };
+    const APP_KEYPAD: KeyModes = KeyModes {
+        cursor_keys: false,
+        keypad: true,
+    };
 
     #[test]
     fn printable_text_is_utf8() {
@@ -424,5 +579,184 @@ mod tests {
         assert_eq!(bytes(Key::Escape, META), Some(vec![0x1b]));
         assert_eq!(bytes(Key::ArrowLeft, META), Some(b"\x1bb".to_vec()));
         assert_eq!(bytes(Key::Backspace, META), Some(vec![0x1b, 0x7f]));
+    }
+
+    #[test]
+    fn application_cursor_keys_use_ss3() {
+        for (key, letter) in [
+            (Key::ArrowUp, b'A'),
+            (Key::ArrowDown, b'B'),
+            (Key::ArrowRight, b'C'),
+            (Key::ArrowLeft, b'D'),
+        ] {
+            assert_eq!(
+                bytes_in(key, NONE, APP_CURSOR),
+                Some(vec![0x1b, b'O', letter])
+            );
+            assert_eq!(bytes(key, NONE), Some(vec![0x1b, b'[', letter]));
+        }
+    }
+
+    #[test]
+    fn modifiers_override_application_cursor_keys() {
+        assert_eq!(
+            bytes_in(Key::ArrowUp, CTRL, APP_CURSOR),
+            Some(b"\x1b[1;5A".to_vec())
+        );
+        let alt = Modifiers { alt: true, ..NONE };
+        assert_eq!(
+            bytes_in(Key::ArrowLeft, alt, APP_CURSOR),
+            Some(b"\x1bb".to_vec())
+        );
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(
+            bytes_in(Key::ArrowLeft, logo, APP_CURSOR),
+            Some(b"\x01".to_vec())
+        );
+        assert_eq!(bytes_in(Key::ArrowUp, logo, APP_CURSOR), None);
+    }
+
+    #[test]
+    fn the_keypad_sends_application_keys_with_deckpam() {
+        let expected = [
+            (KeypadKey::Digit(0), b'p'),
+            (KeypadKey::Digit(1), b'q'),
+            (KeypadKey::Digit(9), b'y'),
+            (KeypadKey::Enter, b'M'),
+            (KeypadKey::Multiply, b'j'),
+            (KeypadKey::Add, b'k'),
+            (KeypadKey::Comma, b'l'),
+            (KeypadKey::Subtract, b'm'),
+            (KeypadKey::Decimal, b'n'),
+            (KeypadKey::Divide, b'o'),
+        ];
+        for (key, byte) in expected {
+            assert_eq!(
+                bytes_in(Key::Keypad(key), NONE, APP_KEYPAD),
+                Some(vec![0x1b, b'O', byte]),
+                "{key:?}"
+            );
+        }
+        assert_eq!(
+            bytes_in(Key::Keypad(KeypadKey::Digit(10)), NONE, APP_KEYPAD),
+            None
+        );
+    }
+
+    #[test]
+    fn the_keypad_types_its_text_without_deckpam() {
+        assert_eq!(
+            bytes(Key::Keypad(KeypadKey::Digit(7)), NONE),
+            Some(b"7".to_vec())
+        );
+        assert_eq!(
+            bytes(Key::Keypad(KeypadKey::Add), NONE),
+            Some(b"+".to_vec())
+        );
+        assert_eq!(
+            bytes(Key::Keypad(KeypadKey::Decimal), NONE),
+            Some(b".".to_vec())
+        );
+        assert_eq!(
+            bytes(Key::Keypad(KeypadKey::Enter), NONE),
+            Some(b"\r".to_vec())
+        );
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(bytes(Key::Keypad(KeypadKey::Enter), logo), None);
+        assert_eq!(bytes(Key::Keypad(KeypadKey::Digit(1)), logo), None);
+    }
+
+    #[test]
+    fn editing_keys() {
+        assert_eq!(bytes(Key::Home, NONE), Some(b"\x1b[H".to_vec()));
+        assert_eq!(bytes(Key::End, NONE), Some(b"\x1b[F".to_vec()));
+        assert_eq!(bytes(Key::Insert, NONE), Some(b"\x1b[2~".to_vec()));
+        assert_eq!(bytes(Key::Delete, NONE), Some(b"\x1b[3~".to_vec()));
+        assert_eq!(bytes(Key::PageUp, NONE), Some(b"\x1b[5~".to_vec()));
+        assert_eq!(bytes(Key::PageDown, NONE), Some(b"\x1b[6~".to_vec()));
+    }
+
+    #[test]
+    fn home_and_end_follow_decckm() {
+        assert_eq!(
+            bytes_in(Key::Home, NONE, APP_CURSOR),
+            Some(b"\x1bOH".to_vec())
+        );
+        assert_eq!(
+            bytes_in(Key::End, NONE, APP_CURSOR),
+            Some(b"\x1bOF".to_vec())
+        );
+        assert_eq!(
+            bytes_in(Key::Delete, NONE, APP_CURSOR),
+            Some(b"\x1b[3~".to_vec())
+        );
+    }
+
+    #[test]
+    fn editing_keys_carry_the_modifier_parameter() {
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        let alt = Modifiers { alt: true, ..NONE };
+        assert_eq!(bytes(Key::Home, shift), Some(b"\x1b[1;2H".to_vec()));
+        assert_eq!(
+            bytes_in(Key::End, CTRL, APP_CURSOR),
+            Some(b"\x1b[1;5F".to_vec())
+        );
+        assert_eq!(bytes(Key::Delete, alt), Some(b"\x1b[3;3~".to_vec()));
+        assert_eq!(bytes(Key::PageUp, CTRL), Some(b"\x1b[5;5~".to_vec()));
+    }
+
+    #[test]
+    fn function_keys() {
+        let expected: [&[u8]; 12] = [
+            b"\x1bOP",
+            b"\x1bOQ",
+            b"\x1bOR",
+            b"\x1bOS",
+            b"\x1b[15~",
+            b"\x1b[17~",
+            b"\x1b[18~",
+            b"\x1b[19~",
+            b"\x1b[20~",
+            b"\x1b[21~",
+            b"\x1b[23~",
+            b"\x1b[24~",
+        ];
+        for (index, bytes_expected) in expected.iter().enumerate() {
+            let number = index as u8 + 1;
+            assert_eq!(
+                bytes(Key::Function(number), NONE),
+                Some(bytes_expected.to_vec()),
+                "F{number}"
+            );
+        }
+        assert_eq!(bytes(Key::Function(0), NONE), None);
+        assert_eq!(bytes(Key::Function(13), NONE), None);
+    }
+
+    #[test]
+    fn function_keys_carry_the_modifier_parameter() {
+        let shift = Modifiers {
+            shift: true,
+            ..NONE
+        };
+        assert_eq!(bytes(Key::Function(1), shift), Some(b"\x1b[1;2P".to_vec()));
+        assert_eq!(bytes(Key::Function(10), CTRL), Some(b"\x1b[21;5~".to_vec()));
+    }
+
+    #[test]
+    fn the_new_keys_are_reserved_with_the_platform_key() {
+        let logo = Modifiers { logo: true, ..NONE };
+        for key in [
+            Key::Home,
+            Key::End,
+            Key::Delete,
+            Key::PageUp,
+            Key::Function(5),
+        ] {
+            assert_eq!(bytes(key, logo), None, "{key:?}");
+        }
     }
 }

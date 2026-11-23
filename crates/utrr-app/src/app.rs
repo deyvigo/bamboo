@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use utrr_font::Font;
-use utrr_input::{Key, Modifiers, OptionAsMeta};
+use utrr_input::{Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta};
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
     BlinkStyle, GridSettings, Renderer, Rgb, grid_dimensions, grid_pixel_size, min_window_size,
@@ -13,15 +13,16 @@ use utrr_render::{
 use utrr_term::{Processor, Terminal};
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalSize},
-    event::{ElementState, Ime, KeyEvent, WindowEvent},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
-    keyboard::{Key as WinitKey, ModifiersKeyState, ModifiersState, NamedKey},
+    keyboard::{Key as WinitKey, KeyLocation, ModifiersKeyState, ModifiersState, NamedKey},
     platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
     window::{Window, WindowId},
 };
 
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
+use crate::pointer::{self, Pointer};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
 const INITIAL_ROWS: usize = 24;
@@ -76,6 +77,9 @@ struct Gui {
     blink: Blink,
     /// The cursor level last given to the renderer.
     cursor_level: f32,
+    /// The mouse pointer's position in physical pixels, and what it has done.
+    position: (f64, f64),
+    pointer: Pointer,
 }
 
 impl Gui {
@@ -157,6 +161,8 @@ impl Gui {
                 Instant::now(),
             ),
             cursor_level: 1.0,
+            position: (0.0, 0.0),
+            pointer: Pointer::default(),
         };
         gui.update_min_window_size();
         Ok(gui)
@@ -296,6 +302,10 @@ impl Gui {
 
     fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+        let modes = lock(&self.terminal).input_modes();
+        if let Some(report) = pointer::focus_bytes(focused, modes) {
+            self.write_to_shell(report);
+        }
         self.renderer.set_focused(focused);
         self.restart_blink();
         self.window.request_redraw();
@@ -317,18 +327,94 @@ impl Gui {
         }
     }
 
-    fn handle_key(&self, event: &KeyEvent) {
-        let mods = Modifiers {
+    fn key_modifiers(&self) -> Modifiers {
+        Modifiers {
             shift: self.modifiers.shift_key(),
             alt: self.modifiers.alt_key(),
             ctrl: self.modifiers.control_key(),
             logo: self.modifiers.super_key(),
             meta: OPTION_AS_META.acts_as_meta(self.left_option, self.right_option),
-        };
+        }
+    }
+
+    fn handle_key(&self, event: &KeyEvent) {
+        let mods = self.key_modifiers();
         let Some(key) = translate_key(event, mods) else {
             return;
         };
-        if let Some(bytes) = utrr_input::encode(key, mods) {
+        let modes = pointer::key_modes(lock(&self.terminal).input_modes());
+        if let Some(bytes) = utrr_input::encode(key, mods, modes) {
+            self.write_to_shell(&bytes);
+        }
+    }
+
+    /// The cell under the pointer, if it is over the text.
+    fn cell_under_pointer(&self) -> Option<(usize, usize)> {
+        let cell = self.renderer.cell_metrics();
+        pointer::cell_at(
+            self.position,
+            (cell.width, cell.height),
+            self.renderer.padding(),
+            self.grid,
+        )
+    }
+
+    /// Reports a mouse event to the program, if it listens to the mouse.
+    fn send_mouse(&self, event: utrr_input::MouseEvent) {
+        let modes = lock(&self.terminal).input_modes();
+        let mods = self.key_modifiers();
+        if let Some(bytes) = pointer::mouse_bytes(event, mods, modes) {
+            self.write_to_shell(&bytes);
+        }
+    }
+
+    fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
+        self.position = (position.x, position.y);
+        if let Some(cell) = self.cell_under_pointer()
+            && let Some(event) = self.pointer.moved(cell)
+        {
+            self.send_mouse(event);
+        }
+    }
+
+    fn mouse_input(&mut self, state: ElementState, button: winit::event::MouseButton) {
+        let button = match button {
+            winit::event::MouseButton::Left => MouseButton::Left,
+            winit::event::MouseButton::Middle => MouseButton::Middle,
+            winit::event::MouseButton::Right => MouseButton::Right,
+            _ => return,
+        };
+        let event = match state {
+            ElementState::Pressed => self.pointer.pressed(button, self.cell_under_pointer()),
+            ElementState::Released => self.pointer.released(button),
+        };
+        if let Some(event) = event {
+            self.send_mouse(event);
+        }
+    }
+
+    fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        let lines = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y,
+            MouseScrollDelta::PixelDelta(position) => {
+                let height = self.renderer.cell_metrics().height.max(1);
+                (position.y / f64::from(height)) as f32
+            }
+        };
+        let lines = self.pointer.wheel(lines);
+        if lines == 0 {
+            return;
+        }
+        let cell = self
+            .cell_under_pointer()
+            .or(self.pointer.cell())
+            .unwrap_or((0, 0));
+        let (modes, alternate) = {
+            let terminal = lock(&self.terminal);
+            (terminal.input_modes(), terminal.alternate_screen())
+        };
+        let bytes = pointer::wheel_bytes(lines, cell, self.key_modifiers(), modes, alternate);
+        if !bytes.is_empty() {
             self.write_to_shell(&bytes);
         }
     }
@@ -416,9 +502,54 @@ fn spawn_shell(
     Ok(pty)
 }
 
+/// `F1` to `F12` as a number.
+fn function_key_number(key: NamedKey) -> Option<u8> {
+    Some(match key {
+        NamedKey::F1 => 1,
+        NamedKey::F2 => 2,
+        NamedKey::F3 => 3,
+        NamedKey::F4 => 4,
+        NamedKey::F5 => 5,
+        NamedKey::F6 => 6,
+        NamedKey::F7 => 7,
+        NamedKey::F8 => 8,
+        NamedKey::F9 => 9,
+        NamedKey::F10 => 10,
+        NamedKey::F11 => 11,
+        NamedKey::F12 => 12,
+        _ => return None,
+    })
+}
+
+/// The numeric keypad key that types `text`.
+fn keypad_key(text: &str) -> Option<KeypadKey> {
+    Some(match text {
+        "*" => KeypadKey::Multiply,
+        "+" => KeypadKey::Add,
+        "," => KeypadKey::Comma,
+        "-" => KeypadKey::Subtract,
+        "." => KeypadKey::Decimal,
+        "/" => KeypadKey::Divide,
+        digit => {
+            let mut chars = digit.chars();
+            let value = chars.next()?.to_digit(10)?;
+            if chars.next().is_some() {
+                return None;
+            }
+            KeypadKey::Digit(value as u8)
+        }
+    })
+}
+
 /// Converts a winit key event into the windowing-independent key type.
 fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
     Some(match &event.logical_key {
+        WinitKey::Named(NamedKey::Enter) if event.location == KeyLocation::Numpad => {
+            Key::Keypad(KeypadKey::Enter)
+        }
+        WinitKey::Character(text) if event.location == KeyLocation::Numpad => {
+            Key::Keypad(keypad_key(text.as_str())?)
+        }
         WinitKey::Named(NamedKey::Enter) => Key::Enter,
         WinitKey::Named(NamedKey::Backspace) => Key::Backspace,
         WinitKey::Named(NamedKey::Tab) => Key::Tab,
@@ -427,6 +558,15 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
         WinitKey::Named(NamedKey::ArrowDown) => Key::ArrowDown,
         WinitKey::Named(NamedKey::ArrowLeft) => Key::ArrowLeft,
         WinitKey::Named(NamedKey::ArrowRight) => Key::ArrowRight,
+        WinitKey::Named(NamedKey::Home) => Key::Home,
+        WinitKey::Named(NamedKey::End) => Key::End,
+        WinitKey::Named(NamedKey::Insert) => Key::Insert,
+        WinitKey::Named(NamedKey::Delete) => Key::Delete,
+        WinitKey::Named(NamedKey::PageUp) => Key::PageUp,
+        WinitKey::Named(NamedKey::PageDown) => Key::PageDown,
+        WinitKey::Named(named) if function_key_number(*named).is_some() => {
+            Key::Function(function_key_number(*named)?)
+        }
         WinitKey::Named(NamedKey::Space) => Key::Text(" "),
         // With `ctrl` held, macOS may already report a control character as the text,
         // so the logical key is the reliable source.
@@ -515,6 +655,9 @@ impl ApplicationHandler<UserEvent> for App {
                 gui.restart_blink();
                 gui.handle_key(&event);
             }
+            WindowEvent::CursorMoved { position, .. } => gui.cursor_moved(position),
+            WindowEvent::MouseInput { state, button, .. } => gui.mouse_input(state, button),
+            WindowEvent::MouseWheel { delta, .. } => gui.mouse_wheel(delta),
             WindowEvent::Ime(Ime::Commit(text)) => gui.write_to_shell(text.as_bytes()),
             WindowEvent::RedrawRequested => gui.redraw(),
             _ => {}
