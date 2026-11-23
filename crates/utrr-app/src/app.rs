@@ -1,13 +1,14 @@
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use utrr_font::Font;
 use utrr_input::{Key, Modifiers, OptionAsMeta};
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
-    GridSettings, Renderer, Rgb, grid_dimensions, grid_pixel_size, min_window_size, scaled_padding,
+    BlinkStyle, GridSettings, Renderer, Rgb, grid_dimensions, grid_pixel_size, min_window_size,
+    scaled_padding,
 };
 use utrr_term::{Processor, Terminal};
 use winit::{
@@ -20,7 +21,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink};
+use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
 const INITIAL_ROWS: usize = 24;
@@ -73,6 +74,8 @@ struct Gui {
     /// The window has the keyboard focus.
     focused: bool,
     blink: Blink,
+    /// The cursor level last given to the renderer.
+    cursor_level: f32,
 }
 
 impl Gui {
@@ -102,7 +105,7 @@ impl Gui {
             "window created"
         );
 
-        let renderer = Renderer::new(
+        let mut renderer = Renderer::new(
             Arc::clone(&window),
             size.width,
             size.height,
@@ -118,6 +121,8 @@ impl Gui {
                 cursor: CURSOR,
             },
         )?;
+
+        renderer.set_blink_style(CURSOR_BLINK_STYLE);
 
         let terminal: SharedTerminal = Arc::new(Mutex::new(Terminal::new(rows, cols)));
         let output_pending = Arc::new(AtomicBool::new(false));
@@ -137,7 +142,13 @@ impl Gui {
             left_option: false,
             right_option: false,
             focused: true,
-            blink: Blink::new(BLINK_INTERVAL, BLINK_TIMEOUT, Instant::now()),
+            blink: Blink::new(
+                BLINK_INTERVAL,
+                BLINK_TIMEOUT,
+                blink_transition(CURSOR_BLINK_STYLE),
+                Instant::now(),
+            ),
+            cursor_level: 1.0,
         };
         gui.update_min_window_size();
         Ok(gui)
@@ -219,19 +230,25 @@ impl Gui {
         terminal.cursor_visible() && terminal.cursor_style().blinking
     }
 
-    /// Shows the cursor and restarts the blink interval, so it does not blink while the
-    /// user types or the program writes.
-    fn restart_blink(&mut self) {
-        let was_on = self.blink.is_on();
-        self.blink.reset(Instant::now());
-        if !was_on {
-            self.renderer.set_blink_on(true);
+    /// Gives the renderer the cursor level, and asks for a frame when it changed.
+    fn set_cursor_level(&mut self, level: f32) {
+        if level != self.cursor_level {
+            self.cursor_level = level;
+            self.renderer.set_cursor_level(level);
             self.window.request_redraw();
         }
     }
 
-    /// Flips the blink phase when its interval has elapsed and returns the deadline the
-    /// event loop must wake up for, or `None` when nothing blinks.
+    /// Shows the cursor at full size and restarts the blink interval, so it does not
+    /// blink while the user types or the program writes.
+    fn restart_blink(&mut self) {
+        self.blink.reset(Instant::now());
+        self.set_cursor_level(1.0);
+    }
+
+    /// Flips the blink phase when its interval has elapsed, shows the cursor at the level
+    /// of the transition, and returns the deadline the event loop must wake up for, or
+    /// `None` when nothing blinks.
     ///
     /// With a timeout configured, once the cursor has gone without activity for that
     /// long it is left on and the loop goes back to sleep: no more frames, so the GPU
@@ -240,14 +257,12 @@ impl Gui {
         let now = Instant::now();
         let active = self.blink_active();
         if active && !self.blink.expired(now) {
-            if self.blink.tick(now) {
-                self.renderer.set_blink_on(self.blink.is_on());
-                self.window.request_redraw();
-            }
-        } else if self.blink.settle() {
-            self.renderer.set_blink_on(true);
-            self.window.request_redraw();
+            self.blink.tick(now);
+        } else {
+            self.blink.settle();
         }
+        let level = self.blink.level(now);
+        self.set_cursor_level(level);
         self.blink.deadline(active, now)
     }
 
@@ -285,6 +300,18 @@ impl Gui {
 /// the characters of the keyboard. The configuration file will set it
 /// (`macos-option-as-alt`).
 const OPTION_AS_META: OptionAsMeta = OptionAsMeta::None;
+
+/// How the cursor blinks: on and off, or shrinking and growing from its center. The
+/// configuration file will set it (`cursor-blink-style`).
+const CURSOR_BLINK_STYLE: BlinkStyle = BlinkStyle::Blink;
+
+/// How long a change of the blink phase takes to show with `style`.
+fn blink_transition(style: BlinkStyle) -> Duration {
+    match style {
+        BlinkStyle::Blink => Duration::ZERO,
+        BlinkStyle::Expand => EXPAND_TRANSITION,
+    }
+}
 
 /// Tells winit which `option` keys must not compose characters.
 fn winit_option_as_alt(setting: OptionAsMeta) -> OptionAsAlt {
@@ -486,5 +513,16 @@ mod option_tests {
             OptionAsAlt::OnlyRight
         );
         assert_eq!(winit_option_as_alt(OptionAsMeta::Both), OptionAsAlt::Both);
+    }
+
+    #[test]
+    fn the_cursor_blinks_on_and_off_by_default() {
+        assert_eq!(CURSOR_BLINK_STYLE, BlinkStyle::Blink);
+        assert_eq!(blink_transition(BlinkStyle::Blink), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_expand_style_has_a_transition() {
+        assert_eq!(blink_transition(BlinkStyle::Expand), EXPAND_TRANSITION);
     }
 }

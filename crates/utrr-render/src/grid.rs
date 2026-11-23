@@ -58,6 +58,26 @@ pub(crate) fn decoration_bits(underline: Underline, strikethrough: bool) -> u32 
     shape | u32::from(strikethrough) << 3
 }
 
+/// How the cursor blinks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlinkStyle {
+    /// On and off.
+    #[default]
+    Blink,
+    /// It shrinks to nothing from its center and grows back.
+    Expand,
+}
+
+/// Steps of the expand animation. The cursor buffer holds one instance per step, so a
+/// frame picks one with the instance range and nothing is uploaded. Must match
+/// `CURSOR_STEPS` in the shader.
+pub(crate) const CURSOR_STEPS: u32 = 16;
+
+/// The animation step for a cursor `level` (0 hidden, 1 full size).
+pub(crate) fn cursor_step(level: f32) -> u32 {
+    (level.clamp(0.0, 1.0) * CURSOR_STEPS as f32).round() as u32
+}
+
 /// How the cell under the cursor shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CursorDraw {
@@ -81,15 +101,27 @@ impl CursorDraw {
             Some(Self::Hollow) => 4 << 4,
         }
     }
+
+    /// The cursor bits of an animated instance, which also set the "animated" bit 7:
+    /// the shader draws every shape, the block included, inside the animated band.
+    pub fn animated_bits(self) -> u32 {
+        let shape = match self {
+            Self::Block => 1,
+            Self::Underline => 2,
+            Self::Bar => 3,
+            Self::Hollow => 4,
+        };
+        shape << 4 | 1 << 7
+    }
 }
 
 /// What the window tells the renderer about the cursor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CursorState {
     /// The window has the keyboard focus.
     pub focused: bool,
-    /// The blink phase is "on".
-    pub blink_on: bool,
+    /// How much of the cursor shows while it blinks: 0 hidden, 1 full size.
+    pub level: f32,
 }
 
 /// What a cell looks like once its style is resolved against the palette.
@@ -151,7 +183,7 @@ impl CellInstance {
 }
 
 /// Serializes the uniform block: surface, cell and origin in pixels, slots per atlas row,
-/// the baseline row of the cell and the packed cursor color.
+/// the baseline row of the cell, and the packed cursor and background colors.
 fn uniform_bytes(
     surface: (u32, u32),
     cell: (u32, u32),
@@ -159,6 +191,7 @@ fn uniform_bytes(
     slots_per_row: u32,
     baseline: u32,
     cursor_color: u32,
+    background: u32,
 ) -> [u8; UNIFORM_SIZE] {
     let floats = [
         surface.0 as f32,
@@ -175,6 +208,7 @@ fn uniform_bytes(
     bytes[24..28].copy_from_slice(&slots_per_row.to_le_bytes());
     bytes[28..32].copy_from_slice(&baseline.to_le_bytes());
     bytes[32..36].copy_from_slice(&cursor_color.to_le_bytes());
+    bytes[36..40].copy_from_slice(&background.to_le_bytes());
     bytes
 }
 
@@ -196,7 +230,8 @@ pub(crate) struct GridRenderer {
     /// Rebuild every row on the next frame, for example after the atlas changed.
     force_all: bool,
     cursor_state: CursorState,
-    /// One instance: the cell under the cursor, drawn over the grid.
+    /// The cell under the cursor, drawn over the grid: the full-size instance and, with
+    /// the expand style, one per animation step.
     cursor_buffer: wgpu::Buffer,
     /// What `cursor_buffer` was built for, to rewrite it only when that changes.
     cursor_key: Option<CursorKey>,
@@ -204,6 +239,7 @@ pub(crate) struct GridRenderer {
     cursor_visible: bool,
     /// The terminal asked for a blinking cursor as of the last `prepare`.
     cursor_blinks: bool,
+    blink_style: BlinkStyle,
     #[cfg(test)]
     stats: PrepareStats,
 }
@@ -215,6 +251,8 @@ struct CursorKey {
     col: usize,
     shape: CursorShape,
     focused: bool,
+    /// The buffer holds the animation steps too.
+    animated: bool,
 }
 
 /// What the last frames uploaded; tests use it to check that blinking is cheap.
@@ -253,7 +291,7 @@ impl GridRenderer {
 
         let cursor_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cursor instance"),
-            size: INSTANCE_SIZE as u64,
+            size: (CURSOR_STEPS as usize * INSTANCE_SIZE) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -347,12 +385,13 @@ impl GridRenderer {
             force_all: true,
             cursor_state: CursorState {
                 focused: true,
-                blink_on: true,
+                level: 1.0,
             },
             cursor_buffer,
             cursor_key: None,
             cursor_visible: true,
             cursor_blinks: true,
+            blink_style: BlinkStyle::Blink,
             #[cfg(test)]
             stats: PrepareStats::default(),
         };
@@ -399,6 +438,7 @@ impl GridRenderer {
             self.atlas.layout().per_row,
             metrics.baseline,
             pack_color(self.settings.cursor),
+            pack_color(self.settings.background),
         );
         queue.write_buffer(&self.uniform_buffer, 0, &bytes);
     }
@@ -461,7 +501,22 @@ impl GridRenderer {
     /// Sets the blink phase. It only decides whether the cursor is drawn: nothing is
     /// uploaded to the GPU, so blinking costs no memory beyond presenting the frame.
     pub fn set_blink_on(&mut self, blink_on: bool) {
-        self.cursor_state.blink_on = blink_on;
+        self.set_cursor_level(if blink_on { 1.0 } else { 0.0 });
+    }
+
+    /// Sets how much of the cursor shows while it blinks, from 0 (hidden) to 1 (full
+    /// size). Like [`Self::set_blink_on`], it uploads nothing.
+    pub fn set_cursor_level(&mut self, level: f32) {
+        self.cursor_state.level = level;
+    }
+
+    /// Chooses how the cursor blinks. The cursor buffer is rebuilt on the next
+    /// [`Self::prepare`].
+    pub fn set_blink_style(&mut self, style: BlinkStyle) {
+        if self.blink_style != style {
+            self.blink_style = style;
+            self.cursor_key = None;
+        }
     }
 
     #[cfg(test)]
@@ -517,6 +572,7 @@ impl GridRenderer {
             col: cursor_col,
             shape: terminal.cursor_style().shape,
             focused: self.cursor_state.focused,
+            animated: self.blink_style == BlinkStyle::Expand && self.cursor_state.focused,
         };
         if cursor_row_rebuilt || self.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
@@ -545,11 +601,25 @@ impl GridRenderer {
         }
     }
 
-    /// Whether the cursor is drawn in this frame, given the last `prepare` and the
-    /// current focus and blink phase.
-    fn cursor_shown(&self) -> bool {
-        let CursorState { focused, blink_on } = self.cursor_state;
-        self.cursor_visible && (!focused || !self.cursor_blinks || blink_on)
+    /// The instance of the cursor buffer to draw in this frame, given the last `prepare`
+    /// and the current focus and blink level. `None` when the cursor is not drawn.
+    fn cursor_instance(&self) -> Option<u32> {
+        if !self.cursor_visible {
+            return None;
+        }
+        let CursorState { focused, level } = self.cursor_state;
+        // Without focus the cursor is a steady outline, and a steady cursor is full size.
+        let step = if focused && self.cursor_blinks {
+            cursor_step(level)
+        } else {
+            CURSOR_STEPS
+        };
+        let animated = self.cursor_key.is_some_and(|key| key.animated);
+        match step {
+            0 => None,
+            step if step >= CURSOR_STEPS || !animated => Some(0),
+            step => Some(step),
+        }
     }
 
     /// Resolves one cell into the instance the GPU reads, with `cursor` drawn on it.
@@ -562,6 +632,7 @@ impl GridRenderer {
         terminal: &Terminal,
         (row, col): (usize, usize),
         cursor: Option<CursorDraw>,
+        animated: bool,
         degrade: bool,
     ) -> Result<CellInstance, AtlasFull> {
         let settings = &self.settings;
@@ -571,8 +642,9 @@ impl GridRenderer {
             settings.foreground,
             settings.background,
         );
-        if cursor == Some(CursorDraw::Block) {
-            // The block swaps the colors of the cell with the cursor color.
+        if cursor == Some(CursorDraw::Block) && !animated {
+            // The block swaps the colors of the cell with the cursor color. An animated
+            // block does it in the shader, only inside the animated band.
             look.fg = settings.background;
             look.bg = settings.cursor;
             look.underline_color = look.fg;
@@ -592,7 +664,12 @@ impl GridRenderer {
             fg: pack_color(look.fg),
             bg: pack_color(look.bg),
             decoration: pack_color(look.underline_color) & 0x00ff_ffff
-                | (look.decoration | CursorDraw::bits(cursor)) << 24,
+                | (look.decoration
+                    | match cursor {
+                        Some(draw) if animated => draw.animated_bits(),
+                        cursor => CursorDraw::bits(cursor),
+                    })
+                    << 24,
         })
     }
 
@@ -605,7 +682,7 @@ impl GridRenderer {
         degrade: bool,
     ) -> Result<(), AtlasFull> {
         for col in 0..self.settings.cols {
-            let instance = self.cell_instance(queue, terminal, (row, col), None, degrade)?;
+            let instance = self.cell_instance(queue, terminal, (row, col), None, false, degrade)?;
             instance.write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
         }
         let offset = (row * self.settings.cols * INSTANCE_SIZE) as u64;
@@ -618,20 +695,33 @@ impl GridRenderer {
     }
 
     /// Builds the cell under the cursor, with the cursor drawn on it, into its buffer.
+    ///
+    /// Instance 0 is the cursor at full size. With the expand style the other
+    /// `CURSOR_STEPS - 1` instances are the same animated cell: they only differ in their
+    /// index, which the shader turns into the size of the cursor.
     fn write_cursor(&mut self, queue: &wgpu::Queue, terminal: &Terminal, key: CursorKey) {
+        let draw = Self::cursor_draw(key);
         // The rows were written just before, so the glyph is in the atlas; if the atlas
         // is somehow full, the cell is drawn blank rather than failing.
-        let Ok(instance) = self.cell_instance(
-            queue,
-            terminal,
-            (key.row, key.col),
-            Some(Self::cursor_draw(key)),
-            true,
-        ) else {
+        let Ok(full) =
+            self.cell_instance(queue, terminal, (key.row, key.col), Some(draw), false, true)
+        else {
             return;
         };
-        let mut bytes = [0u8; INSTANCE_SIZE];
-        instance.write(&mut bytes);
+        let mut bytes = vec![0u8; INSTANCE_SIZE];
+        full.write(&mut bytes);
+        if key.animated {
+            let Ok(step) =
+                self.cell_instance(queue, terminal, (key.row, key.col), Some(draw), true, true)
+            else {
+                return;
+            };
+            let mut step_bytes = [0u8; INSTANCE_SIZE];
+            step.write(&mut step_bytes);
+            for _ in 1..CURSOR_STEPS {
+                bytes.extend_from_slice(&step_bytes);
+            }
+        }
         queue.write_buffer(&self.cursor_buffer, 0, &bytes);
         self.cursor_key = Some(key);
         #[cfg(test)]
@@ -645,9 +735,9 @@ impl GridRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         pass.draw(0..6, 0..(self.settings.rows * self.settings.cols) as u32);
-        if self.cursor_shown() {
+        if let Some(instance) = self.cursor_instance() {
             pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
-            pass.draw(0..6, 0..1);
+            pass.draw(0..6, instance..instance + 1);
         }
     }
 }
@@ -761,7 +851,15 @@ mod tests {
 
     #[test]
     fn uniform_block_matches_the_shader_layout() {
-        let bytes = uniform_bytes((1392, 816), (17, 33), (16, 12), 30, 26, 0xff12_3456);
+        let bytes = uniform_bytes(
+            (1392, 816),
+            (17, 33),
+            (16, 12),
+            30,
+            26,
+            0xff12_3456,
+            0xff65_4321,
+        );
         let float =
             |index: usize| f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
         assert_eq!(
@@ -771,7 +869,7 @@ mod tests {
         assert_eq!(&bytes[24..28], &30u32.to_le_bytes());
         assert_eq!(&bytes[28..32], &26u32.to_le_bytes());
         assert_eq!(&bytes[32..36], &0xff12_3456u32.to_le_bytes());
-        assert_eq!(&bytes[36..40], &[0u8; 4]);
+        assert_eq!(&bytes[36..40], &0xff65_4321u32.to_le_bytes());
         assert_eq!(bytes.len(), 40);
     }
 }
@@ -1806,5 +1904,200 @@ mod gpu_tests {
         fresh.feed("Hi\x1b[D\x1b[5 q");
         fresh.grid.set_focused(false);
         assert_eq!(updated.pixels, fresh.frame().pixels);
+    }
+
+    // --- expand animation of the cursor ---
+
+    /// A frame with the expand style and the cursor at `level`.
+    fn expand_frame(harness: &mut Harness, level: f32) -> Frame {
+        harness.grid.set_blink_style(BlinkStyle::Expand);
+        harness.grid.set_cursor_level(level);
+        harness.frame()
+    }
+
+    fn cell_pixel(frame: &Frame, cell: (usize, usize), x: u32, y: u32) -> Pixel {
+        frame.cell(cell.0, cell.1)[(y * frame.metrics.width + x) as usize]
+    }
+
+    #[test]
+    fn expand_at_full_size_looks_like_blink_for_every_shape() {
+        // DECSCUSR: blinking block, underline and bar, over a glyph.
+        for shape in ["\x1b[1 q", "\x1b[3 q", "\x1b[5 q"] {
+            let mut harness = harness!(4, 12);
+            harness.feed(&format!("Hi\x1b[1;1H{shape}"));
+            let blink = harness.frame();
+            let expand = expand_frame(&mut harness, 1.0);
+            assert_eq!(blink.pixels, expand.pixels, "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn expand_without_focus_is_the_same_hollow_outline() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[1;1H");
+        harness.grid.set_focused(false);
+        let blink = harness.frame();
+        let expand = expand_frame(&mut harness, 0.3);
+        assert_eq!(blink.pixels, expand.pixels);
+    }
+
+    #[test]
+    fn a_half_size_block_is_a_band_centered_vertically() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[3;5H");
+        let frame = expand_frame(&mut harness, 0.5);
+        let cell = (2, 4);
+        let (width, height) = (frame.metrics.width, frame.metrics.height);
+        assert_eq!(cell_pixel(&frame, cell, 3, 0), pixel(BACKGROUND), "top");
+        assert_eq!(
+            cell_pixel(&frame, cell, 3, height - 1),
+            pixel(BACKGROUND),
+            "bottom"
+        );
+        assert_eq!(
+            cell_pixel(&frame, cell, 0, height / 2),
+            pixel(CURSOR),
+            "middle, left"
+        );
+        assert_eq!(
+            cell_pixel(&frame, cell, width - 1, height / 2),
+            pixel(CURSOR),
+            "middle, right"
+        );
+        // The band is about half the height.
+        let rows = (0..height)
+            .filter(|&y| cell_pixel(&frame, cell, 0, y) == pixel(CURSOR))
+            .count() as u32;
+        assert!(rows.abs_diff(height / 2) <= 1, "{rows} of {height} rows");
+    }
+
+    #[test]
+    fn a_half_size_bar_is_a_strip_centered_vertically() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[5 q\x1b[3;5H");
+        let frame = expand_frame(&mut harness, 0.5);
+        let cell = (2, 4);
+        let height = frame.metrics.height;
+        assert_eq!(
+            cell_pixel(&frame, cell, 0, 0),
+            pixel(BACKGROUND),
+            "above the strip"
+        );
+        assert_eq!(
+            cell_pixel(&frame, cell, 0, height / 2),
+            pixel(CURSOR),
+            "the strip"
+        );
+        assert_eq!(
+            cell_pixel(&frame, cell, frame.metrics.width / 2, height / 2),
+            pixel(BACKGROUND),
+            "a bar is thin"
+        );
+    }
+
+    #[test]
+    fn a_half_size_underline_is_centered_horizontally() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[3 q\x1b[3;5H");
+        let frame = expand_frame(&mut harness, 0.5);
+        let cell = (2, 4);
+        let (width, height) = (frame.metrics.width, frame.metrics.height);
+        assert_eq!(
+            cell_pixel(&frame, cell, 0, height - 1),
+            pixel(BACKGROUND),
+            "left end"
+        );
+        assert_eq!(
+            cell_pixel(&frame, cell, width - 1, height - 1),
+            pixel(BACKGROUND),
+            "right end"
+        );
+        assert_eq!(
+            cell_pixel(&frame, cell, width / 2, height - 1),
+            pixel(CURSOR),
+            "center"
+        );
+    }
+
+    #[test]
+    fn a_hidden_step_draws_no_cursor_and_only_the_cursor_cell_changes() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[1;3H");
+        let full = expand_frame(&mut harness, 1.0);
+        let hidden = expand_frame(&mut harness, 0.0);
+        assert!(all_equal(&hidden.cell(0, 2), BACKGROUND));
+        assert_eq!(changed_cells(&full, &hidden, 4, 12), [(0, 2)]);
+    }
+
+    #[test]
+    fn the_cursor_grows_with_every_step() {
+        let mut harness = harness!(4, 12);
+        harness.feed("\x1b[3;5H");
+        let mut previous = 0;
+        for step in 0..=CURSOR_STEPS {
+            let frame = expand_frame(&mut harness, step as f32 / CURSOR_STEPS as f32);
+            let size = count(&frame.cell(2, 4), CURSOR);
+            assert!(size >= previous, "step {step}: {size} < {previous}");
+            previous = size;
+        }
+        let full = (harness.frame().metrics.width * harness.frame().metrics.height) as usize;
+        assert_eq!(previous, full, "the last step is the full block");
+    }
+
+    #[test]
+    fn animating_the_cursor_writes_nothing() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = expand_frame(&mut harness, 1.0);
+        harness.grid.reset_stats();
+        for step in (0..=CURSOR_STEPS).chain((0..CURSOR_STEPS).rev()) {
+            let _ = expand_frame(&mut harness, step as f32 / CURSOR_STEPS as f32);
+        }
+        assert_eq!(harness.grid.stats(), PrepareStats::default());
+    }
+
+    #[test]
+    fn switching_the_style_rewrites_the_cursor_once() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi");
+        let _ = harness.frame();
+        harness.grid.reset_stats();
+        let _ = expand_frame(&mut harness, 1.0);
+        assert_eq!(
+            harness.grid.stats(),
+            PrepareStats {
+                rows_rebuilt: 0,
+                cursor_writes: 1
+            }
+        );
+    }
+
+    #[test]
+    fn the_animated_text_under_a_block_keeps_its_glyph() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H\x1b[1;1H");
+        let frame = expand_frame(&mut harness, 0.5);
+        let cell = frame.cell(0, 0);
+        // Inside the band the glyph is drawn in the background color on the cursor color.
+        assert!(count(&cell, CURSOR) > 0);
+        assert!(count(&cell, BACKGROUND) > 0);
+        assert!(
+            ink(&cell) > count(&cell, CURSOR),
+            "the outside keeps the glyph's ink"
+        );
+    }
+
+    #[test]
+    fn a_steady_cursor_ignores_the_expand_animation() {
+        // DECSCUSR: steady block, underline and bar.
+        for shape in ["\x1b[2 q", "\x1b[4 q", "\x1b[6 q"] {
+            let mut harness = harness!(4, 12);
+            harness.feed(&format!("Hi\x1b[1;1H{shape}"));
+            let full = expand_frame(&mut harness, 1.0);
+            for level in [0.0, 0.25, 0.5] {
+                let frame = expand_frame(&mut harness, level);
+                assert_eq!(frame.pixels, full.pixels, "{shape:?} at level {level}");
+            }
+        }
     }
 }
