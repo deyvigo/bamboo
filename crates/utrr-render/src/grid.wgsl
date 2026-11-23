@@ -17,10 +17,16 @@ struct Uniforms {
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
+// The glyphs that are pictures in color (emoji), premultiplied RGBA. Until there is one it
+// is a 1x1 texture that is never read.
+@group(0) @binding(2) var color_atlas: texture_2d<f32>;
+
+// The bit of `glyph` that says the slot is in `color_atlas`.
+const COLOR_BIT: u32 = 0x80000000u;
 
 struct Instance {
     @location(0) position: u32, // column in the low 16 bits, row in the high 16 bits
-    @location(1) glyph: u32,    // atlas slot; 0 is blank
+    @location(1) glyph: u32,    // atlas slot; 0 is blank; bit 31: the slot is in the color atlas
     @location(2) fg: u32,       // 0xAABBGGRR
     @location(3) bg: u32,
     @location(4) decoration: u32, // underline color 0x00BBGGRR; decorations and cursor in the top byte
@@ -130,13 +136,27 @@ fn underline(shape: u32, p: vec2<f32>) -> f32 {
 fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
     let cell = vec2<i32>(u.cell);
     let local = min(vec2<i32>(frag.local), cell - vec2<i32>(1, 1));
-    let slot = vec2<i32>(i32(frag.glyph % u.slots_per_row), i32(frag.glyph / u.slots_per_row));
-    let coverage = textureLoad(atlas, slot * cell + local, 0).r;
+    let is_color = (frag.glyph & COLOR_BIT) != 0u;
+    let index = frag.glyph & ~COLOR_BIT;
+    let slot = vec2<i32>(i32(index % u.slots_per_row), i32(index / u.slots_per_row));
+    let texel = slot * cell + local;
     // The output is premultiplied by its alpha. Only the default background of a cell is
     // translucent: the text, the lines and the cursor are drawn over it fully opaque.
     let bg_alpha = f32(frag.bg >> 24u) / 255.0;
-    var color = mix(unpack(frag.bg) * bg_alpha, unpack(frag.fg), coverage);
-    var alpha = mix(bg_alpha, 1.0, coverage);
+    var coverage = 0.0;
+    var color: vec3<f32>;
+    var alpha: f32;
+    if is_color {
+        // A picture ignores the foreground color: it goes over the background as it is.
+        let picture = textureLoad(color_atlas, texel, 0);
+        coverage = picture.a;
+        color = unpack(frag.bg) * bg_alpha * (1.0 - picture.a) + picture.rgb;
+        alpha = picture.a + bg_alpha * (1.0 - picture.a);
+    } else {
+        coverage = textureLoad(atlas, texel, 0).r;
+        color = mix(unpack(frag.bg) * bg_alpha, unpack(frag.fg), coverage);
+        alpha = mix(bg_alpha, 1.0, coverage);
+    }
 
     let shape = (frag.decoration >> 24u) & 7u;
     let strikethrough = ((frag.decoration >> 27u) & 1u) == 1u;
