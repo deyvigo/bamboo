@@ -4,23 +4,35 @@
 
 **Depende de**: incremento 2.
 
+El orden de las historias es el de la implementación: cada una desbloquea a la siguiente. El reflow (antes H3.2) pasó al incremento 6, junto con el historial: ver [H6.5](incremento-06-historial.md#h65-reflow).
+
 ## Historias
 
-### H3.1 Pantalla alternativa y edición de líneas
-Como usuario, quiero usar aplicaciones a pantalla completa y volver a la shell con su contenido intacto.
-- **CA**: pantalla alternativa (entrar y salir sin perder la principal).
-- **CA**: regiones de scroll, inserción y borrado de líneas y caracteres, borrado selectivo.
-- **CA**: modos DECCKM, DECAWM y DECOM; reporte de ratón (click, arrastre, rueda).
+### H3.1 Regiones de scroll y modos
+Como usuario, quiero que las aplicaciones que dividen la pantalla (`less`, `vim`) se dibujen bien, con su región de scroll y sus modos de pantalla.
+- **CA**: región de scroll (`CSI r`, DECSTBM): el scroll, `IL` y `DL` actúan solo dentro de la región; `SU` y `SD` desplazan la región.
+- **CA**: modos DECAWM (ajuste de línea) y DECOM (origen relativo a la región).
+- **CA**: `ESC 7` y `ESC 8` guardan y restauran el cursor, con su estilo y la forma del cursor (pendiente de H2.2).
+- **CA**: borrado selectivo (`DECSED`, `DECSEL`).
 
-### H3.2 Reflow
-Como usuario, quiero que el contenido se reacomode al cambiar el ancho de la ventana.
-- **CA**: las líneas largas de la pantalla principal se re-envuelven al estrechar y ensanchar.
-- **CA**: el cursor y el historial permanecen coherentes tras el reflow.
+### H3.2 Pantalla alternativa
+Como usuario, quiero usar aplicaciones a pantalla completa y volver a la shell con su contenido intacto.
+- **CA**: pantalla alternativa con `?1049`, `?1047` y `?47`: entrar y salir sin perder la principal ni la posición del cursor.
+- **CA**: la pantalla alternativa se asigna al entrar y se libera al salir; verificado con `dhat`.
 
 ### H3.3 Consultas del terminal
 Como usuario, quiero que las aplicaciones puedan consultar al terminal y recibir respuesta correcta.
+- **CA**: canal de respuestas del terminal al PTY.
 - **CA**: respuestas a DA1, DA2, XTVERSION, tamaño de ventana y OSC 10/11 (colores de fondo y texto).
 - **CA**: pasan las secciones básicas de `vttest`.
 
+### H3.4 Teclas de aplicación y ratón
+Como usuario, quiero que `vim` y `htop` reciban las flechas en modo aplicación, el ratón y el foco.
+- **CA**: DECCKM (flechas de aplicación) y teclado numérico de aplicación.
+- **CA**: reporte de ratón (click, arrastre y rueda), con los formatos normal y SGR (`?1000`, `?1002`, `?1003`, `?1006`).
+- **CA**: reporte de foco (`?1004`), pendiente de H2.2.
+- **CA**: la demo del incremento (`vim`, `htop`, `less`, `man`) se ejecuta de principio a fin.
+
 ## Control de memoria
 - La pantalla alternativa se asigna al entrar y se libera al salir de `vim`; verificado con `dhat`.
+- Medir el RSS con `vim` abierto y tras cerrarlo, y registrarlo en [memoria.md](../memoria.md).

@@ -29,5 +29,12 @@ Como usuario, quiero que `cat` de un archivo enorme no congele la interfaz.
 - **CA**: el parseo ocurre en el hilo del PTY; el render se limita al vsync.
 - **CA**: la interfaz responde (cerrar, cambiar de pestaña, `ctrl+c`) durante el volcado.
 
+### H6.5 Reflow
+Como usuario, quiero que el contenido se reacomode al cambiar el ancho de la ventana.
+- **CA**: las líneas largas de la pantalla principal se re-envuelven al estrechar y ensanchar; la pantalla alternativa no se reacomoda.
+- **CA**: el cursor y el historial permanecen coherentes tras el reflow.
+- **CA**: los caracteres de ancho doble no se parten entre dos líneas.
+- **Depende de**: H6.3 (cómo se guardan las líneas del historial) y del incremento 5 (ancho doble). Se movió aquí desde el incremento 3 para diseñar el almacenamiento de líneas una sola vez.
+
 ## Control de memoria
 - Medir RSS antes y después de volcar 10 000 líneas × 200 columnas y registrar el resultado.
