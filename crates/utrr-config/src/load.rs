@@ -350,7 +350,7 @@ mod tests {
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
             "shell = /bin/zsh\nkeybind = cmd+t=new_tab\nsidebar-width = 220\nmacos-option-as-alt = left\n\
-             font-features = calt, liga\nscrollback-lines = 5000\n",
+             font-features = calt, liga\nscrollback-limit = 10MB\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config, Config::default());
@@ -853,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_key_that_is_documented_but_not_applied_is_neither_reported_nor_proposed() {
-        let (_, warnings) = parse("scrollback-lines = 10\nshell = zsh\n");
+        let (_, warnings) = parse("scrollback-limit = 10MB\nshell = zsh\n");
         assert!(warnings.is_empty());
         // A typo of one of them is not proposed either: only the applied keys are.
         assert_eq!(only_warning("shel = zsh"), "unknown key `shel`".to_string());
@@ -1014,5 +1014,46 @@ mod tests {
         ] {
             assert!(template.contains(line), "{line}");
         }
+    }
+
+    #[test]
+    fn the_scrollback_takes_a_whole_number_of_lines() {
+        for (text, expected) in [
+            ("scrollback-lines = 0", 0),
+            ("scrollback-lines = 50", 50),
+            ("scrollback-lines = 1000000", 1_000_000),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.scrollback_lines, expected, "{text}");
+        }
+        for text in [
+            "scrollback-lines = 1000001",
+            "scrollback-lines = -1",
+            "scrollback-lines = 2.5",
+            "scrollback-lines = lots",
+        ] {
+            let (config, warnings) = parse(&format!("scrollback-lines = 50\n{text}\n"));
+            assert_eq!(warnings.len(), 1, "{text}");
+            assert_eq!(
+                warnings[0].message,
+                format!(
+                    "`scrollback-lines` expects a whole number from 0 to 1000000, found `{}`",
+                    text.trim_start_matches("scrollback-lines = ")
+                )
+            );
+            assert_eq!(config.scrollback_lines, 50, "the value stays");
+        }
+        let (config, _) = parse("scrollback-lines = 7\nscrollback-lines =\n");
+        assert_eq!(config.scrollback_lines, 10_000);
+    }
+
+    #[test]
+    fn the_scrollback_reads_back_and_is_in_the_template() {
+        let (config, _) = parse("scrollback-lines = 250\n");
+        let text = effective(&config);
+        assert!(text.contains("scrollback-lines = 250\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        assert!(default_template().contains("\nscrollback-lines = 10000\n"));
     }
 }
