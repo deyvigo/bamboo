@@ -7,7 +7,7 @@ use harfrust::{Buffer, Direction, ShaperFont, Tag};
 use memmap2::Mmap;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::Format;
-use swash::{FontRef, Style, Weight};
+use swash::{FontRef, Style};
 
 use crate::{lines, system};
 
@@ -183,18 +183,128 @@ impl Face {
     }
 }
 
-/// The four faces of one family and their shaping views, built the first time each shapes.
+/// The weight of normal text and of bold text, from 1 to 1000.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Weights {
+    pub normal: u16,
+    pub bold: u16,
+}
+
+impl Weights {
+    pub const DEFAULT: Self = Self {
+        normal: 400,
+        bold: 700,
+    };
+
+    fn of(self, style: FaceStyle) -> u16 {
+        if style.bold { self.bold } else { self.normal }
+    }
+}
+
+impl Default for Weights {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// What a face says about its weight and slant.
+struct Described {
+    /// The weight of the face; for a variable font, the one it has by default.
+    weight: f32,
+    italic: bool,
+    /// The range of the `wght` axis of a variable font.
+    axis: Option<(f32, f32)>,
+}
+
+impl Face {
+    fn describe(&self) -> Option<Described> {
+        let font = self.swash()?;
+        let attributes = font.attributes();
+        let italic = matches!(attributes.style(), Style::Italic | Style::Oblique(_));
+        let axis = font
+            .variations()
+            .find_by_tag(swash::tag_from_bytes(b"wght"))
+            .map(|axis| (axis.min_value(), axis.max_value()));
+        Some(Described {
+            weight: f32::from(attributes.weight().0),
+            italic,
+            axis,
+        })
+    }
+}
+
+/// The face of `faces` that draws `weight` best among those with the given slant, and the
+/// `wght` value to draw it with when it is a variable font. A static face is the one with
+/// the closest weight, the heavier on a tie; a variable one is as close as its axis lets
+/// it be.
+fn pick(faces: &[Face], italic: Option<bool>, weight: u16) -> Option<(usize, Option<f32>)> {
+    let target = f32::from(weight);
+    faces
+        .iter()
+        .enumerate()
+        .filter_map(|(at, face)| Some((at, face.describe()?)))
+        .filter(|(_, face)| italic.is_none_or(|italic| face.italic == italic))
+        .map(|(at, face)| match face.axis {
+            Some((low, high)) => {
+                let value = target.clamp(low, high);
+                (at, Some(value), (target - value).abs(), value)
+            }
+            None => (at, None, (target - face.weight).abs(), face.weight),
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2).then(b.3.total_cmp(&a.3)))
+        .map(|(at, value, _, _)| (at, value))
+}
+
+/// The faces of one family and the four of them in use, with their shaping views, built
+/// the first time each shapes.
 struct FontSet {
+    /// Every face of the family, so the weights can be chosen again.
+    all: Vec<Face>,
+    /// The face of each [`FaceStyle::slot`].
     faces: [Face; 4],
+    /// The `wght` value each of them is drawn with, if it is a variable font.
+    wght: [Option<f32>; 4],
     shaping: [Option<harfrust::font::Font>; 4],
 }
 
 impl FontSet {
-    fn new(faces: [Face; 4]) -> Self {
-        Self {
-            faces,
+    /// A set from the faces of a family, with each style at its weight. `None` if there
+    /// is no face.
+    fn new(all: Vec<Face>, weights: Weights) -> Option<Self> {
+        let first = all.first()?.clone();
+        let mut set = Self {
+            all,
+            faces: [first.clone(), first.clone(), first.clone(), first],
+            wght: [None; 4],
             shaping: [None, None, None, None],
+        };
+        set.choose(weights);
+        Some(set)
+    }
+
+    /// Picks the face of each style for `weights`. A style with no face of its slant
+    /// uses the one that is not slanted.
+    fn choose(&mut self, weights: Weights) {
+        for slot in 0..4 {
+            let style = FaceStyle {
+                bold: slot & 1 == 1,
+                italic: slot >> 1 == 1,
+            };
+            let weight = weights.of(style);
+            let found = pick(&self.all, Some(style.italic), weight)
+                .or_else(|| pick(&self.all, Some(false), weight))
+                .or_else(|| pick(&self.all, None, weight));
+            if let Some((at, wght)) = found {
+                self.faces[slot] = self.all[at].clone();
+                self.wght[slot] = wght;
+            }
+            self.shaping[slot] = None;
         }
+    }
+
+    /// The `wght` setting of `slot`, ready for the scaler.
+    fn variation(&self, slot: usize) -> Option<(&'static str, f32)> {
+        self.wght[slot].map(|value| ("wght", value))
     }
 
     /// Whether the face for `style` has a glyph of its own for `ch`.
@@ -207,9 +317,9 @@ impl FontSet {
 
 /// A font of the search, by its position: 0 is the main one.
 enum Slot {
-    Open(FontSet),
-    /// A `font-family` fallback found but not mapped yet: the file and face of each style.
-    Pending([(PathBuf, usize); 4]),
+    Open(Box<FontSet>),
+    /// A `font-family` fallback found but not mapped yet: the file and index of each of its faces.
+    Pending(Vec<(PathBuf, usize)>),
     /// A font the system gave, drawn by the system itself.
     System(system::SystemFont),
     /// One that could not be opened when it was needed.
@@ -236,7 +346,35 @@ pub struct Font {
     buffer: Buffer,
     context: ScaleContext,
     size_px: f32,
+    scale_factor: f64,
+    /// The cell of the font alone, before `line-height` and `letter-spacing`.
+    natural: CellMetrics,
+    /// The weights of the normal and the bold faces.
+    weights: Weights,
+    /// The cell in use: `natural` adjusted by `adjust`.
     metrics: CellMetrics,
+    adjust: Adjust,
+    /// Pixels a glyph moves to the right inside the cell, to stay centered in the extra
+    /// width of `letter-spacing`.
+    offset_x: i64,
+}
+
+/// How the cell differs from the one the font gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Adjust {
+    /// Multiplies the height of the cell.
+    line_height: f32,
+    /// Width added to the cell, in points.
+    letter_spacing_pt: f32,
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Self {
+            line_height: 1.0,
+            letter_spacing_pt: 0.0,
+        }
+    }
 }
 
 impl Font {
@@ -289,7 +427,7 @@ impl Font {
         };
         for faces in found {
             font.sets
-                .push(Slot::Pending(faces.map(|face| face.location())));
+                .push(Slot::Pending(faces.iter().map(Face::location).collect()));
         }
         Ok((font, missing))
     }
@@ -301,19 +439,25 @@ impl Font {
 
     fn open(path: &Path, size_pt: f32, scale_factor: f64) -> Option<Self> {
         let data = map_file(path)?;
-        let found = find_faces(&data)?;
-        let faces = found.map(|index| Face {
-            data: Arc::clone(&data),
-            index,
-            path: path.to_path_buf(),
-        });
+        let faces: Vec<Face> = (0..)
+            .map_while(|index| {
+                FontRef::from_index(&data, index)?;
+                Some(Face {
+                    data: Arc::clone(&data),
+                    index,
+                    path: path.to_path_buf(),
+                })
+            })
+            .collect();
         tracing::info!(font = %path.display(), "font file found");
         Self::from_faces(faces, size_pt, scale_factor)
     }
 
-    fn from_faces(faces: [Face; 4], size_pt: f32, scale_factor: f64) -> Option<Self> {
+    fn from_faces(faces: Vec<Face>, size_pt: f32, scale_factor: f64) -> Option<Self> {
         let size_px = size_px(size_pt, scale_factor);
-        let metrics = cell_metrics(&faces[0].swash()?, size_px);
+        let set = FontSet::new(faces, Weights::DEFAULT)?;
+        let natural = cell_metrics(&set.faces[0].swash()?, set.wght[0], size_px);
+        let (metrics, offset_x) = adjusted(natural, Adjust::default(), scale_factor);
         tracing::info!(
             size_px,
             cell_width = metrics.width,
@@ -321,7 +465,7 @@ impl Font {
             "font loaded"
         );
         Some(Self {
-            sets: vec![Slot::Open(FontSet::new(faces))],
+            sets: vec![Slot::Open(Box::new(set))],
             assigned: Vec::new(),
             plain: Vec::new(),
             unavailable: HashSet::new(),
@@ -330,21 +474,66 @@ impl Font {
             buffer: Buffer::new(),
             context: ScaleContext::new(),
             size_px,
+            scale_factor,
+            natural,
+            weights: Weights::DEFAULT,
             metrics,
+            adjust: Adjust::default(),
+            offset_x,
         })
     }
 
     /// Changes the size, for example after the display's scale factor changed.
     pub fn set_size(&mut self, size_pt: f32, scale_factor: f64) {
         self.size_px = size_px(size_pt, scale_factor);
+        self.scale_factor = scale_factor;
         for slot in &mut self.sets {
             if let Slot::System(font) = slot {
                 font.resize(self.size_px);
             }
         }
-        if let Some(font) = self.main().faces[0].swash() {
-            self.metrics = cell_metrics(&font, self.size_px);
+        self.measure();
+    }
+
+    /// Measures the cell again, with the face of normal text at its weight.
+    fn measure(&mut self) {
+        let set = self.main();
+        if let Some(font) = set.faces[0].swash() {
+            self.natural = cell_metrics(&font, set.wght[0], self.size_px);
+            self.readjust();
         }
+    }
+
+    /// Sets the weight of normal and of bold text. A variable font is drawn at that
+    /// weight; another one uses the face of the family closest to it. Says whether the
+    /// cell changed, in which case the caller builds the atlas again; the glyphs already
+    /// drawn are not valid either way.
+    pub fn set_weights(&mut self, weights: Weights) -> bool {
+        self.weights = weights;
+        for slot in &mut self.sets {
+            if let Slot::Open(set) = slot {
+                set.choose(weights);
+            }
+        }
+        let before = self.metrics;
+        self.measure();
+        self.metrics != before
+    }
+
+    /// Sets how the cell differs from the font's own: `line_height` multiplies its
+    /// height and `letter_spacing_pt` adds points to its width (scaled with the display).
+    /// The text keeps its place in the middle of the extra space. The glyphs already
+    /// drawn are not valid any more: the caller builds the atlas again.
+    pub fn set_metrics(&mut self, line_height: f32, letter_spacing_pt: f32) {
+        self.adjust = Adjust {
+            line_height,
+            letter_spacing_pt,
+        };
+        self.readjust();
+    }
+
+    fn readjust(&mut self) {
+        (self.metrics, self.offset_x) = adjusted(self.natural, self.adjust, self.scale_factor);
     }
 
     /// Sets the OpenType features text is shaped with.
@@ -358,8 +547,11 @@ impl Font {
 
     /// Whether the font has a face of its own for `style`, not the regular one.
     pub fn has_face(&self, style: FaceStyle) -> bool {
-        let faces = &self.main().faces;
-        style == FaceStyle::REGULAR || !faces[style.slot()].same_as(&faces[0])
+        let set = self.main();
+        let (slot, regular) = (style.slot(), 0);
+        style == FaceStyle::REGULAR
+            || !set.faces[slot].same_as(&set.faces[regular])
+            || set.wght[slot] != set.wght[regular]
     }
 
     /// Rasterizes `ch` into `out` as `width × height` coverage bytes, one cell.
@@ -428,7 +620,7 @@ impl Font {
         let set = match self.sets.get(usize::from(part.font)) {
             Some(Slot::Open(set)) => set,
             Some(Slot::System(font)) => {
-                let x = i64::from(part.dx) * i64::from(width);
+                let x = i64::from(part.dx) * i64::from(width) + self.offset_x;
                 font.draw(glyph, x, self.metrics, out);
                 return;
             }
@@ -442,6 +634,7 @@ impl Font {
             .builder(font)
             .size(self.size_px)
             .hint(false)
+            .variations(set.variation(style.slot()))
             .build();
         let Some(image) = Render::new(&[Source::Outline])
             .format(Format::Alpha)
@@ -451,7 +644,8 @@ impl Font {
         };
 
         let placement = image.placement;
-        let left = i64::from(placement.left) + i64::from(part.dx) * i64::from(width);
+        let left =
+            i64::from(placement.left) + i64::from(part.dx) * i64::from(width) + self.offset_x;
         let top = i64::from(baseline) - i64::from(placement.top);
         for row in 0..placement.height as usize {
             let y = top + row as i64;
@@ -681,9 +875,10 @@ impl Font {
 
     /// Maps a pending fallback family, and says whether the font at `at` is open.
     fn open_slot(&mut self, at: usize) -> bool {
+        let weights = self.weights;
         if let Slot::Pending(places) = &self.sets[at] {
             let mut files: Vec<(PathBuf, Arc<Mmap>)> = Vec::new();
-            let mut faces = Vec::with_capacity(4);
+            let mut faces = Vec::with_capacity(places.len());
             for (path, index) in places {
                 let data = match files.iter().find(|(other, _)| other == path) {
                     Some((_, data)) => Some(Arc::clone(data)),
@@ -697,12 +892,12 @@ impl Font {
                     path: path.clone(),
                 }));
             }
-            self.sets[at] = match <[Face; 4]>::try_from(faces) {
-                Ok(faces) => {
-                    tracing::info!(font = %faces[0].path.display(), "fallback font opened");
-                    Slot::Open(FontSet::new(faces))
+            self.sets[at] = match FontSet::new(faces, weights) {
+                Some(set) => {
+                    tracing::info!(font = %set.faces[0].path.display(), "fallback font opened");
+                    Slot::Open(Box::new(set))
                 }
-                Err(_) => Slot::Gone,
+                None => Slot::Gone,
             };
         }
         matches!(self.sets[at], Slot::Open(_) | Slot::System(_))
@@ -1037,35 +1232,6 @@ fn size_px(size_pt: f32, scale_factor: f64) -> f32 {
     size_pt * scale_factor as f32
 }
 
-/// The face indices of a font file or collection, by [`FaceStyle::slot`].
-///
-/// A style without a match uses the regular face, or the first face if there is no
-/// regular one.
-fn find_faces(data: &[u8]) -> Option<[usize; 4]> {
-    let mut found: [Option<usize>; 4] = [None; 4];
-    let mut first = None;
-    for index in 0.. {
-        let Some(font) = FontRef::from_index(data, index) else {
-            break;
-        };
-        first.get_or_insert(index);
-        let Some(style) = face_style(&font) else {
-            continue;
-        };
-        found[style.slot()].get_or_insert(index);
-    }
-    let regular = found[0].or(first)?;
-    Some(found.map(|face| face.unwrap_or(regular)))
-}
-
-/// The style of a face, or `None` for a weight that is neither normal nor bold.
-fn face_style(font: &FontRef) -> Option<FaceStyle> {
-    let attributes = font.attributes();
-    let bold = attributes.weight() == Weight::BOLD;
-    let italic = matches!(attributes.style(), Style::Italic | Style::Oblique(_));
-    (attributes.weight() == Weight::NORMAL || bold).then_some(FaceStyle { bold, italic })
-}
-
 /// A family name reduced for comparing: lowercase letters and digits only.
 fn normalize(name: &str) -> String {
     name.chars()
@@ -1113,7 +1279,7 @@ fn collect_font_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 ///
 /// Files whose name looks like the family are read first, which avoids opening every
 /// font on the machine; if none of them has the family, every file is read.
-fn find_family(family: &str) -> Option<[Face; 4]> {
+fn find_family(family: &str) -> Option<Vec<Face>> {
     let wanted = normalize(family);
     if wanted.is_empty() {
         return None;
@@ -1132,9 +1298,8 @@ fn find_family(family: &str) -> Option<[Face; 4]> {
         .find_map(|files| faces_of_family(&wanted, files))
 }
 
-fn faces_of_family(wanted: &str, files: &[PathBuf]) -> Option<[Face; 4]> {
-    let mut found: [Option<Face>; 4] = [None, None, None, None];
-    let mut first: Option<Face> = None;
+fn faces_of_family(wanted: &str, files: &[PathBuf]) -> Option<Vec<Face>> {
+    let mut found = Vec::new();
     for path in files {
         let Some(data) = map_file(path) else {
             continue;
@@ -1143,22 +1308,16 @@ fn faces_of_family(wanted: &str, files: &[PathBuf]) -> Option<[Face; 4]> {
             let Some(font) = FontRef::from_index(&data, index) else {
                 break;
             };
-            if !family_names(&font).iter().any(|name| name == wanted) {
-                continue;
-            }
-            let face = Face {
-                data: Arc::clone(&data),
-                index,
-                path: path.clone(),
-            };
-            first.get_or_insert_with(|| face.clone());
-            if let Some(style) = face_style(&font) {
-                found[style.slot()].get_or_insert(face);
+            if family_names(&font).iter().any(|name| name == wanted) {
+                found.push(Face {
+                    data: Arc::clone(&data),
+                    index,
+                    path: path.clone(),
+                });
             }
         }
     }
-    let regular = found[0].clone().or(first)?;
-    Some(found.map(|face| face.unwrap_or_else(|| regular.clone())))
+    (!found.is_empty()).then_some(found)
 }
 
 /// The PostScript name of a face, which the system knows it by.
@@ -1211,10 +1370,39 @@ fn font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn cell_metrics(font: &FontRef, size_px: f32) -> CellMetrics {
-    let metrics = font.metrics(&[]).scale(size_px);
+/// The cell of `natural` with `adjust` applied, and how far the glyphs move right.
+fn adjusted(natural: CellMetrics, adjust: Adjust, scale_factor: f64) -> (CellMetrics, i64) {
+    let height = (natural.height as f32 * adjust.line_height)
+        .round()
+        .max(1.0) as i64;
+    let extra = (f64::from(adjust.letter_spacing_pt) * scale_factor).round() as i64;
+    let width = (i64::from(natural.width) + extra).max(1);
+    let shift = (height - i64::from(natural.height)) as f64 / 2.0;
+    let baseline = (i64::from(natural.baseline) + shift.round() as i64).clamp(0, height);
+    let metrics = CellMetrics {
+        width: width as u32,
+        height: height as u32,
+        baseline: baseline as u32,
+    };
+    // Half of what the cell really gained or lost, so the text stays centered even when
+    // the minimum width of one pixel cut the change short.
+    let offset = ((width - i64::from(natural.width)) as f64 / 2.0).round() as i64;
+    (metrics, offset)
+}
+
+/// The cell of `font` at `size_px`, with its `wght` axis at `wght` if it has one.
+fn cell_metrics(font: &FontRef, wght: Option<f32>, size_px: f32) -> CellMetrics {
+    let tag = swash::tag_from_bytes(b"wght");
+    let coords: Vec<swash::NormalizedCoord> = font
+        .variations()
+        .map(|axis| match wght {
+            Some(value) if axis.tag() == tag => axis.normalize(value),
+            _ => 0,
+        })
+        .collect();
+    let metrics = font.metrics(&coords).scale(size_px);
     let advance = font
-        .glyph_metrics(&[])
+        .glyph_metrics(&coords)
         .scale(size_px)
         .advance_width(font.charmap().map('M'));
     let width = advance.round().max(1.0) as u32;
@@ -1268,6 +1456,82 @@ mod tests {
         let two = font(2.0).cell_metrics();
         assert!(two.width.abs_diff(one.width * 2) <= 1);
         assert!(two.height.abs_diff(one.height * 2) <= 1);
+    }
+
+    #[test]
+    fn the_default_adjustment_leaves_the_cell_as_the_font_gives_it() {
+        let mut font = font(2.0);
+        let natural = font.cell_metrics();
+        let ink = glyph(&mut font, 'g');
+        font.set_metrics(1.0, 0.0);
+        assert_eq!(font.cell_metrics(), natural);
+        assert_eq!(glyph(&mut font, 'g'), ink);
+    }
+
+    #[test]
+    fn line_height_scales_the_cell_and_moves_the_baseline_half_of_the_difference() {
+        let mut font = font(2.0);
+        let natural = font.cell_metrics();
+        font.set_metrics(1.5, 0.0);
+        let tall = font.cell_metrics();
+        assert_eq!(tall.width, natural.width);
+        assert_eq!(tall.height, (natural.height as f32 * 1.5).round() as u32);
+        let shift = (f64::from(tall.height - natural.height) / 2.0).round() as u32;
+        assert_eq!(tall.baseline, natural.baseline + shift);
+        // The same glyph, lower by the shift.
+        font.set_metrics(1.0, 0.0);
+        let before = glyph(&mut font, 'H');
+        font.set_metrics(1.5, 0.0);
+        let after = glyph(&mut font, 'H');
+        let width = natural.width as usize;
+        let rows = |bitmap: &[u8]| inked_rows(&font, bitmap);
+        assert_eq!(
+            rows(&after).first().copied(),
+            rows(&before).first().map(|row| row + shift as usize)
+        );
+        assert_eq!(after.len(), width * tall.height as usize);
+        // Shorter lines keep the baseline inside the cell.
+        font.set_metrics(0.5, 0.0);
+        let short = font.cell_metrics();
+        assert_eq!(short.height, (natural.height as f32 * 0.5).round() as u32);
+        assert!(short.baseline <= short.height);
+    }
+
+    #[test]
+    fn letter_spacing_widens_the_cell_and_centers_the_glyph() {
+        let mut font = font(2.0);
+        let natural = font.cell_metrics();
+        let before = glyph(&mut font, 'l');
+        font.set_metrics(1.0, 2.0);
+        // 2 points on a display of scale 2 are 4 pixels.
+        assert_eq!(font.cell_metrics().width, natural.width + 4);
+        assert_eq!(font.cell_metrics().height, natural.height);
+        let after = glyph(&mut font, 'l');
+        let (old, new) = (natural.width as usize, natural.width as usize + 4);
+        let columns = |bitmap: &[u8], width: usize| -> Vec<usize> {
+            (0..width)
+                .filter(|col| bitmap.chunks(width).any(|row| row[*col] > 0))
+                .collect()
+        };
+        let moved: Vec<usize> = columns(&before, old).iter().map(|col| col + 2).collect();
+        assert_eq!(columns(&after, new), moved);
+        // A negative spacing narrows the cell, but never below one pixel.
+        font.set_metrics(1.0, -2.0);
+        assert_eq!(font.cell_metrics().width, natural.width - 4);
+        font.set_metrics(1.0, -1000.0);
+        assert_eq!(font.cell_metrics().width, 1);
+    }
+
+    #[test]
+    fn the_adjustment_survives_a_change_of_size() {
+        let mut font = font(1.0);
+        font.set_metrics(2.0, 3.0);
+        font.set_size(14.0, 2.0);
+        let mut plain = super::Font::load(14.0, 2.0).unwrap();
+        let natural = plain.cell_metrics();
+        plain.set_metrics(2.0, 3.0);
+        assert_eq!(font.cell_metrics(), plain.cell_metrics());
+        assert_eq!(font.cell_metrics().width, natural.width + 6);
     }
 
     #[test]
@@ -1430,6 +1694,130 @@ mod tests {
                 assert!(font.has_face(FaceStyle { bold, italic }));
             }
         }
+    }
+
+    // --- weights (H5.5) ---
+
+    const SF_MONO: &str = "/System/Library/Fonts/SFNSMono.ttf";
+
+    /// The variable system font, or `None` (the test is skipped) when it is not there.
+    fn variable_font() -> Option<Font> {
+        let font = Font::load_file(Path::new(SF_MONO), 14.0, 2.0);
+        if font.is_none() {
+            eprintln!("skipping: no variable system font");
+        }
+        font
+    }
+
+    fn weights(normal: u16, bold: u16) -> Weights {
+        Weights { normal, bold }
+    }
+
+    fn draw(font: &mut Font, ch: char, style: FaceStyle) -> Vec<u8> {
+        let mut out = Vec::new();
+        font.rasterize(ch, style, &mut out);
+        out
+    }
+
+    #[test]
+    fn the_default_weights_draw_a_static_font_as_before() {
+        let mut font = Font::load_family("Menlo", 14.0, 2.0).unwrap();
+        let regular = draw(&mut font, 'g', FaceStyle::REGULAR);
+        let bold = draw(&mut font, 'g', BOLD);
+        assert!(ink(&bold) > ink(&regular));
+        assert!(!font.set_weights(Weights::DEFAULT), "the cell stays");
+        assert_eq!(draw(&mut font, 'g', FaceStyle::REGULAR), regular);
+        assert_eq!(draw(&mut font, 'g', BOLD), bold);
+    }
+
+    #[test]
+    fn a_static_font_uses_the_face_closest_to_the_weight() {
+        let mut font = Font::load_family("Menlo", 14.0, 2.0).unwrap();
+        let regular = draw(&mut font, 'g', FaceStyle::REGULAR);
+        let bold = draw(&mut font, 'g', BOLD);
+        // Bold as regular: no heavier face is used.
+        font.set_weights(weights(400, 400));
+        assert_eq!(draw(&mut font, 'g', BOLD), regular);
+        assert!(!font.has_face(BOLD));
+        // 600 is closer to bold (700) than to regular (400).
+        font.set_weights(weights(600, 700));
+        assert_eq!(draw(&mut font, 'g', FaceStyle::REGULAR), bold);
+        // 500 is closer to regular (400) than to bold; 550 is the middle, and a tie goes heavier.
+        font.set_weights(weights(500, 700));
+        assert_eq!(draw(&mut font, 'g', FaceStyle::REGULAR), regular);
+        font.set_weights(weights(550, 700));
+        assert_eq!(draw(&mut font, 'g', FaceStyle::REGULAR), bold);
+        // Light is not in the family: the lightest face is used.
+        font.set_weights(weights(100, 100));
+        assert_eq!(draw(&mut font, 'g', FaceStyle::REGULAR), regular);
+        // Italic follows the same weights.
+        font.set_weights(weights(400, 700));
+        assert!(font.has_face(ITALIC));
+    }
+
+    #[test]
+    fn a_variable_font_is_drawn_at_the_weight_asked() {
+        let Some(mut font) = variable_font() else {
+            return;
+        };
+        font.set_weights(weights(300, 700));
+        let light = draw(&mut font, 'l', FaceStyle::REGULAR);
+        let heavy = draw(&mut font, 'l', BOLD);
+        assert!(ink(&heavy) > ink(&light));
+        // Bold at the weight of normal text is the normal text.
+        font.set_weights(weights(300, 300));
+        assert_eq!(draw(&mut font, 'l', BOLD), light);
+        // A weight out of the range of the axis is the nearest end of it.
+        font.set_weights(weights(1, 1000));
+        let thinnest = draw(&mut font, 'l', FaceStyle::REGULAR);
+        let heaviest = draw(&mut font, 'l', BOLD);
+        font.set_weights(weights(2, 999));
+        assert_eq!(draw(&mut font, 'l', FaceStyle::REGULAR), thinnest);
+        assert_eq!(draw(&mut font, 'l', BOLD), heaviest);
+        assert!(ink(&heaviest) > ink(&thinnest));
+        assert!(
+            font.has_face(BOLD),
+            "bold differs from normal by its weight"
+        );
+    }
+
+    #[test]
+    fn the_cell_does_not_depend_on_the_weight() {
+        let Some(mut font) = variable_font() else {
+            return;
+        };
+        font.set_weights(weights(300, 700));
+        let light = font.cell_metrics();
+        assert!(!font.set_weights(weights(700, 700)));
+        assert_eq!(font.cell_metrics(), light);
+        let mut menlo = Font::load_family("Menlo", 14.0, 2.0).unwrap();
+        let regular = menlo.cell_metrics();
+        assert!(!menlo.set_weights(weights(700, 700)));
+        assert_eq!(menlo.cell_metrics(), regular);
+    }
+
+    #[test]
+    fn a_fallback_family_takes_the_weights_when_it_is_opened() {
+        let families = ["Menlo".to_string(), "SF NS Mono".to_string()];
+        let (mut font, missing) = Font::load_families(&families, 14.0, 2.0).unwrap();
+        if !missing.is_empty() {
+            eprintln!("skipping: no variable system family");
+            return;
+        }
+        assert!(matches!(font.sets[1], Slot::Pending(_)));
+        font.set_weights(weights(300, 900));
+        assert!(font.open_slot(1));
+        let Slot::Open(set) = &font.sets[1] else {
+            panic!("the family is open");
+        };
+        assert_eq!(set.wght[0], Some(300.0));
+        assert!(set.wght[1].unwrap() > 300.0);
+        // Changing them later reaches the open family too.
+        font.set_weights(weights(400, 700));
+        let Slot::Open(set) = &font.sets[1] else {
+            panic!("the family is open");
+        };
+        assert_eq!((set.wght[0], set.wght[1]), (Some(400.0), Some(700.0)));
     }
 
     #[test]

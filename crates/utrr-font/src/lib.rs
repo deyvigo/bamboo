@@ -6,5 +6,5 @@ mod system;
 
 pub use font::{
     CellGlyphs, CellMetrics, DEFAULT_FEATURES, FaceStyle, Feature, Font, FontError, Part,
-    ShapeHints, list_families,
+    ShapeHints, Weights, list_families,
 };
