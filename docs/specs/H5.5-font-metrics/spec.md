@@ -2,7 +2,7 @@
 
 Historia: [incremento-05-tipografia.md](../../historias/incremento-05-tipografia.md#h55-métricas-de-fuente)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Las claves `line-height`, `letter-spacing`, `font-weight` y `font-weight-bold` dejan de ignorarse. Cambian el tamaño de la celda (y con él las filas y columnas del terminal y del PTY) y el peso con que se dibuja el texto normal y el de la negrita, incluida la negrita real de las fuentes variables. Todo se aplica al guardar el archivo, sin reiniciar.
@@ -58,7 +58,7 @@ Las claves `line-height`, `letter-spacing`, `font-weight` y `font-weight-bold` d
 | Memoria | R13 | `footprint` con los defectos y con `line-height` 1.5 | Pasa en parte (medido por el usuario con `line-height` 1.5: 33 MB en la lectura baja y 77 MB en la alta, pico 124 MB; no se midió con los defectos, y no hay estructuras nuevas que crezcan) |
 | Se ve en la ventana real | R5–R8 | Manual: cambiar `line-height`, `letter-spacing` y los pesos con la ventana abierta, y repetir `scripts/boxes.sh` con `line-height` 1.4 (pendiente de H5.4): sin costuras; `tmux`, `vim` o `htop` se redimensionan | Pasa (probado por el usuario: `scripts/boxes.sh` con `line-height` y `letter-spacing` cambiados, sin costuras; y los pesos con Fantasque, que solo tiene Regular y Bold: con `font-weight = regular` y `font-weight-bold = bold` la negrita se distingue del texto normal; `tmux`, `vim` y `htop` no se probaron) |
 | Documentación | R14 | `configuracion.md`, `tipografia.md` y la lista de claves aplicadas | Pasa (`configuracion.md` y `tipografia.md` describen las cuatro claves y quitan el límite de la negrita de las variables) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace` en local y CI en verde) |
 
 ## Decisiones que necesito que apruebes
 1. **Unidades.** `letter-spacing` y el exceso de `line-height` se calculan en la celda ya escalada: `letter-spacing` en puntos (se ve igual en pantallas 1× y 2×, igual que `font-size` y el margen) y no en píxeles físicos como decía `configuracion.md`. Lo actualizo. La alternativa era píxeles físicos, que se ven la mitad de grandes en una pantalla Retina.

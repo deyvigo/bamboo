@@ -21,4 +21,4 @@
 - [x] Comprobación manual de los pesos
 
 **Cierre**
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] fmt, clippy, test y CI en verde de cada fase

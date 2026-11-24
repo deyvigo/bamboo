@@ -51,7 +51,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H5.2 Edición con ligaduras | [H5.2-ligature-break](H5.2-ligature-break/spec.md) | Verificada |
 | H5.3 Fallback, emoji y CJK | [H5.3-fallback-wide](H5.3-fallback-wide/spec.md) | Verificada |
 | H5.4 Líneas y separadores | [H5.4-procedural-lines](H5.4-procedural-lines/spec.md) | Verificada |
-| H5.5 Métricas de fuente | [H5.5-font-metrics](H5.5-font-metrics/spec.md) | En curso |
+| H5.5 Métricas de fuente | [H5.5-font-metrics](H5.5-font-metrics/spec.md) | Verificada |
 
 ### Estados
 
