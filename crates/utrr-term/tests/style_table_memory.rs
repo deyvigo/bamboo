@@ -20,6 +20,9 @@ fn burst(lines: usize) -> Vec<u8> {
 fn repeating_styles_does_not_grow_the_heap() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let mut terminal = Terminal::new(24, 80);
+    // This test is about the style table; the history grows with the lines on purpose
+    // and has its own test (`history_memory.rs`).
+    terminal.set_scrollback_lines(0);
     let mut processor = Processor::new();
     let warm_up = burst(1_000);
     let long = burst(100_000);

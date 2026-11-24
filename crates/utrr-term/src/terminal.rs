@@ -1,10 +1,14 @@
 use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
+use crate::history::History;
 use crate::{Attrs, Cell, Color, CursorStyle, Grid, Style, StyleTable, Underline};
 
 /// Columns between tab stops.
 const TAB_WIDTH: usize = 8;
+
+/// How many rows of history a terminal keeps until it is told otherwise.
+pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 
 /// The most bytes of replies kept waiting for the application to write them to the
 /// shell. A program that asks questions without ever reading the answers cannot make
@@ -202,6 +206,10 @@ pub struct Terminal {
     /// application from the configuration.
     default_cursor_style: CursorStyle,
     damaged: Vec<bool>,
+    /// The rows that scrolled off the top of the normal screen.
+    history: History,
+    /// How many rows the view is scrolled back from the live screen: `0` follows it.
+    display_offset: usize,
     /// The style given to the next characters, set by SGR.
     pen: Style,
     /// The interned index of `pen`, filled in the first time it is needed.
@@ -238,6 +246,8 @@ impl Terminal {
             cursor_style: CursorStyle::DEFAULT,
             default_cursor_style: CursorStyle::DEFAULT,
             damaged: vec![true; rows],
+            history: History::new(DEFAULT_SCROLLBACK_LINES),
+            display_offset: 0,
             pen: Style::default(),
             pen_index: Some(0),
             styles: StyleTable::new(),
@@ -322,11 +332,116 @@ impl Terminal {
     }
 
     /// The rows that changed since the last call to [`Self::clear_damage`].
+    ///
+    /// With the view scrolled back a change of the live screen can show in any row, so
+    /// any change gives them all.
     pub fn damaged_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        let all = self.display_offset > 0 && self.damaged.iter().any(|&damaged| damaged);
         self.damaged
             .iter()
             .enumerate()
-            .filter_map(|(row, &damaged)| damaged.then_some(row))
+            .filter_map(move |(row, &damaged)| (damaged || all).then_some(row))
+    }
+
+    /// How many rows of history there are.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// The most rows of history kept.
+    pub fn scrollback_lines(&self) -> usize {
+        self.history.cap()
+    }
+
+    /// Sets the most rows of history kept (`scrollback-lines`). Lowering it drops the
+    /// oldest rows at once; `0` keeps none.
+    pub fn set_scrollback_lines(&mut self, lines: usize) {
+        self.history.set_cap(lines);
+        if self.display_offset > self.history.len() {
+            self.display_offset = self.history.len();
+            self.damage_all();
+        }
+    }
+
+    /// How many rows the view is scrolled back from the live screen. `0` is the screen
+    /// itself, which the view follows.
+    pub fn display_offset(&self) -> usize {
+        self.display_offset
+    }
+
+    /// The cell at `(row, col)` of what the view shows: the live screen, or the history
+    /// followed by the screen when the view is scrolled back. A stored row is blank past
+    /// its last cell and cut at the width of the screen.
+    pub fn view_cell(&self, row: usize, col: usize) -> Cell {
+        if self.display_offset == 0 || self.inactive.is_some() {
+            return self.grid.cell(row, col);
+        }
+        let stored = self.history.len();
+        let index = stored - self.display_offset + row;
+        if index >= stored {
+            return self.grid.cell(index - stored, col);
+        }
+        let cell = self.history.cell(index, col);
+        // A wide character cut by a narrower screen would be half of one.
+        if cell.flags & Cell::WIDE != 0 && col + 1 == self.cols() {
+            return Cell::BLANK;
+        }
+        cell
+    }
+
+    /// Scrolls the view back `lines` rows, towards older output. Says whether it moved.
+    /// Does nothing on the alternate screen, which has no history.
+    pub fn scroll_up(&mut self, lines: usize) -> bool {
+        self.set_display_offset(self.display_offset.saturating_add(lines))
+    }
+
+    /// Scrolls the view forward `lines` rows, towards the live screen. Says whether it moved.
+    pub fn scroll_down(&mut self, lines: usize) -> bool {
+        self.set_display_offset(self.display_offset.saturating_sub(lines))
+    }
+
+    /// Scrolls the view to the oldest row. Says whether it moved.
+    pub fn scroll_to_top(&mut self) -> bool {
+        self.set_display_offset(usize::MAX)
+    }
+
+    /// Scrolls the view to the live screen, which it follows from then on. Says whether
+    /// it moved.
+    pub fn scroll_to_bottom(&mut self) -> bool {
+        self.set_display_offset(0)
+    }
+
+    fn set_display_offset(&mut self, offset: usize) -> bool {
+        if self.inactive.is_some() {
+            return false;
+        }
+        let offset = offset.min(self.history.len());
+        if offset == self.display_offset {
+            return false;
+        }
+        self.display_offset = offset;
+        self.damage_all();
+        true
+    }
+
+    /// Keeps the rows `rows` of the screen in the history, which must be the normal one.
+    /// A view scrolled back moves with them, so what it shows does not change.
+    fn push_to_history(&mut self, rows: std::ops::Range<usize>) {
+        let mut kept = 0;
+        for row in rows {
+            kept += usize::from(self.history.push(self.grid.row(row)));
+        }
+        if self.display_offset > 0 {
+            self.display_offset = (self.display_offset + kept).min(self.history.len());
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.history.clear();
+        if self.display_offset != 0 {
+            self.display_offset = 0;
+            self.damage_all();
+        }
     }
 
     pub fn clear_damage(&mut self) {
@@ -353,6 +468,9 @@ impl Terminal {
         }
         let drop_top = (self.cursor.row + 1).saturating_sub(rows);
         let old_cols = self.cols();
+        if self.inactive.is_none() {
+            self.push_to_history(0..drop_top);
+        }
         self.grid.resize(rows, cols, drop_top);
         // New columns get the default stops; the ones already set stay.
         self.tab_stops.truncate(cols);
@@ -376,12 +494,16 @@ impl Terminal {
         if let Some(inactive) = &mut self.inactive {
             // The normal screen is resized too, keeping the row its saved cursor is on.
             let drop = (inactive.saved.cursor.row + 1).saturating_sub(rows);
+            for row in 0..drop {
+                self.history.push(inactive.grid.row(row));
+            }
             inactive.grid.resize(rows, cols, drop);
             let cursor = &mut inactive.saved.cursor;
             cursor.row = (cursor.row - drop).min(rows - 1);
             cursor.col = cursor.col.min(cols - 1);
         }
         self.damaged = vec![true; rows];
+        self.display_offset = self.display_offset.min(self.history.len());
     }
 
     /// The style index of the current pen, interning it if needed.
@@ -458,6 +580,10 @@ impl Terminal {
     fn scroll_region_up(&mut self, top: usize, count: usize) {
         let blank = self.blank();
         let bottom = self.scroll_bottom;
+        if top == 0 && bottom + 1 == self.rows() && self.inactive.is_none() {
+            // The rows that leave the whole screen by the top are history.
+            self.push_to_history(0..count.min(self.rows()));
+        }
         self.grid.scroll_up(top, bottom + 1, count, blank);
         self.damaged[top..=bottom].fill(true);
     }
@@ -625,6 +751,7 @@ impl Terminal {
             self.grid = inactive.grid;
         }
         self.grid.clear(Cell::BLANK);
+        self.clear_history();
         self.pen = Style::default();
         self.pen_index = Some(0);
         self.cursor = Cursor::default();
@@ -671,7 +798,10 @@ impl Terminal {
                 }
                 self.damage_all();
             }
-            // Mode 3 clears the scrollback, which does not exist yet.
+            3 => {
+                self.clear_history();
+                return;
+            }
             _ => return,
         }
         // The erased range can cut a wide character at its edge; a selective erase can
@@ -817,6 +947,9 @@ impl Terminal {
             saved: std::mem::take(&mut self.saved),
         });
         self.reset_screen_modes();
+        // The alternate screen has no history to look at: the view goes back to the live
+        // screen, and the history is as it was when the program leaves.
+        self.display_offset = 0;
         self.damage_all();
     }
 
@@ -1509,7 +1642,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_scrollback_does_nothing_yet() {
+    fn clearing_the_scrollback_leaves_the_screen_alone() {
         let terminal = term("abc\x1b[3J");
         assert_eq!(text(&terminal, 0), "abc");
     }
@@ -3922,5 +4055,310 @@ mod tests {
         for row in 0..4 {
             assert_no_lone_half(&terminal, row);
         }
+    }
+
+    // --- history and the view (H6.1) ---
+
+    /// The text of one row of the view.
+    fn view_text(terminal: &Terminal, row: usize) -> String {
+        let text: String = (0..terminal.cols())
+            .map(|col| terminal.view_cell(row, col).ch)
+            .collect();
+        text.trim_end().to_owned()
+    }
+
+    fn view(terminal: &Terminal) -> Vec<String> {
+        (0..terminal.rows())
+            .map(|row| view_text(terminal, row))
+            .collect()
+    }
+
+    /// A terminal of 3 rows with the lines `l0` to `l9`: seven in the history and the last
+    /// three on the screen.
+    fn numbered() -> Terminal {
+        let mut terminal = Terminal::new(3, 10);
+        let lines: Vec<String> = (0..10).map(|n| format!("l{n}")).collect();
+        feed(&mut terminal, &lines.join("\r\n"));
+        terminal
+    }
+
+    #[test]
+    fn rows_that_leave_by_the_top_are_kept_in_order() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\r\nd\r\ne");
+        assert_eq!(terminal.history_len(), 2);
+        terminal.scroll_to_top();
+        assert_eq!(view(&terminal), ["a", "b", "c"]);
+        terminal.scroll_to_bottom();
+        assert_eq!(view(&terminal), ["c", "d", "e"]);
+    }
+
+    #[test]
+    fn index_next_line_and_scroll_up_keep_rows_too() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\x1bD");
+        assert_eq!(terminal.history_len(), 1, "IND at the bottom");
+        feed(&mut terminal, "\x1bE");
+        assert_eq!(terminal.history_len(), 2, "NEL at the bottom");
+        feed(&mut terminal, "\x1b[2S");
+        assert_eq!(terminal.history_len(), 4, "SU of two rows");
+    }
+
+    #[test]
+    fn a_scroll_bigger_than_the_screen_keeps_only_the_screen() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\x1b[9S");
+        assert_eq!(terminal.history_len(), 3);
+    }
+
+    #[test]
+    fn a_partial_region_and_the_alternate_screen_keep_nothing() {
+        let mut terminal = Terminal::new(4, 10);
+        feed(&mut terminal, "\x1b[1;3r\x1b[3;1Ha\r\nb\r\nc\r\nd");
+        assert_eq!(
+            terminal.history_len(),
+            0,
+            "the region ends above the bottom"
+        );
+        let mut terminal = Terminal::new(4, 10);
+        feed(&mut terminal, "\x1b[2;4r\x1b[4;1Ha\r\nb\r\nc");
+        assert_eq!(terminal.history_len(), 0, "the region starts below the top");
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "\x1b[?1049ha\r\nb\r\nc\r\nd\r\ne\x1b[?1049l");
+        assert_eq!(terminal.history_len(), 0, "the alternate screen");
+    }
+
+    #[test]
+    fn a_stored_row_keeps_its_cells_and_styles_and_loses_its_trailing_blanks() {
+        let mut terminal = Terminal::new(2, 20);
+        feed(&mut terminal, "\x1b[31mred\x1b[0m  x\r\n\r\n\r\n");
+        terminal.scroll_to_top();
+        assert_eq!(view_text(&terminal, 0), "red  x");
+        assert_ne!(terminal.view_cell(0, 0).style, 0, "the style stays");
+        assert_eq!(terminal.view_cell(0, 5).ch, 'x');
+        assert_eq!(terminal.view_cell(0, 6), Cell::BLANK);
+        assert_eq!(terminal.view_cell(0, 19), Cell::BLANK);
+        assert_eq!(terminal.view_cell(0, 3).style, 0);
+    }
+
+    #[test]
+    fn the_cap_keeps_the_last_rows_and_zero_keeps_none() {
+        let mut terminal = numbered();
+        terminal.set_scrollback_lines(3);
+        assert_eq!(
+            terminal.history_len(),
+            3,
+            "lowering drops the oldest at once"
+        );
+        terminal.scroll_to_top();
+        assert_eq!(view(&terminal), ["l4", "l5", "l6"]);
+        terminal.scroll_to_bottom();
+        terminal.set_scrollback_lines(100);
+        assert_eq!(terminal.history_len(), 3, "raising adds nothing");
+        feed(&mut terminal, "\r\nl10\r\nl11");
+        assert_eq!(terminal.history_len(), 5);
+        terminal.set_scrollback_lines(0);
+        assert_eq!(terminal.history_len(), 0);
+        feed(&mut terminal, "\r\nl12\r\nl13");
+        assert_eq!(terminal.history_len(), 0, "zero keeps nothing");
+        assert_eq!(terminal.scrollback_lines(), 0);
+        assert!(!terminal.scroll_up(1));
+    }
+
+    #[test]
+    fn the_default_cap_is_ten_thousand_rows() {
+        let mut terminal = Terminal::new(3, 10);
+        assert_eq!(terminal.scrollback_lines(), DEFAULT_SCROLLBACK_LINES);
+        let lines = "x\r\n".repeat(DEFAULT_SCROLLBACK_LINES + 50);
+        feed(&mut terminal, &lines);
+        assert_eq!(terminal.history_len(), DEFAULT_SCROLLBACK_LINES);
+    }
+
+    #[test]
+    fn clearing_the_scrollback_and_a_reset_empty_the_history() {
+        for clear in ["\x1b[3J", "\x1bc"] {
+            let mut terminal = numbered();
+            terminal.scroll_up(3);
+            feed(&mut terminal, clear);
+            assert_eq!(terminal.history_len(), 0, "{clear:?}");
+            assert_eq!(terminal.display_offset(), 0, "{clear:?}");
+        }
+        let mut terminal = numbered();
+        feed(&mut terminal, "\x1b[2J");
+        assert_eq!(
+            terminal.history_len(),
+            7,
+            "clearing the screen keeps the history"
+        );
+    }
+
+    #[test]
+    fn the_view_shows_the_history_followed_by_the_screen() {
+        let mut terminal = numbered();
+        assert_eq!(view(&terminal), ["l7", "l8", "l9"]);
+        assert!(terminal.scroll_up(2));
+        assert_eq!(terminal.display_offset(), 2);
+        assert_eq!(view(&terminal), ["l5", "l6", "l7"]);
+        assert!(terminal.scroll_up(1));
+        assert_eq!(view(&terminal), ["l4", "l5", "l6"]);
+        assert!(terminal.scroll_to_top());
+        assert_eq!(terminal.display_offset(), 7);
+        assert_eq!(view(&terminal), ["l0", "l1", "l2"]);
+        assert!(terminal.scroll_down(1));
+        assert_eq!(view(&terminal), ["l1", "l2", "l3"]);
+    }
+
+    #[test]
+    fn the_actions_stop_at_both_ends_and_damage_only_when_they_move() {
+        let mut terminal = numbered();
+        terminal.clear_damage();
+        assert!(!terminal.scroll_down(5), "already at the bottom");
+        assert!(!terminal.scroll_to_bottom());
+        assert!(damaged(&terminal).is_empty());
+        assert!(terminal.scroll_up(1_000));
+        assert_eq!(terminal.display_offset(), 7, "clamped to the history");
+        assert_eq!(damaged(&terminal), [0, 1, 2]);
+        terminal.clear_damage();
+        assert!(!terminal.scroll_up(1), "already at the top");
+        assert!(!terminal.scroll_to_top());
+        assert!(damaged(&terminal).is_empty());
+        assert!(terminal.scroll_down(1_000));
+        assert_eq!(terminal.display_offset(), 0);
+    }
+
+    #[test]
+    fn a_stored_row_is_cut_at_the_width_of_the_screen() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, "0123456789\r\n\r\n\r\n\r\n");
+        terminal.resize(3, 4);
+        terminal.scroll_to_top();
+        assert_eq!(view_text(&terminal, 0), "0123");
+        // A wide character cut in two by the new width is not shown.
+        let mut terminal = Terminal::new(2, 6);
+        feed(&mut terminal, "abcd\u{6f22}\r\nx\r\ny");
+        terminal.resize(2, 5);
+        terminal.scroll_to_top();
+        assert_eq!(terminal.view_cell(0, 3).ch, 'd');
+        assert_eq!(terminal.view_cell(0, 4), Cell::BLANK);
+    }
+
+    #[test]
+    fn a_view_that_follows_keeps_following() {
+        let mut terminal = numbered();
+        feed(&mut terminal, "\r\nl10");
+        assert_eq!(terminal.display_offset(), 0);
+        assert_eq!(view(&terminal), ["l8", "l9", "l10"]);
+    }
+
+    #[test]
+    fn a_view_scrolled_back_does_not_move_with_new_output() {
+        let mut terminal = numbered();
+        terminal.scroll_up(3);
+        let before = view(&terminal);
+        assert_eq!(before, ["l4", "l5", "l6"]);
+        feed(&mut terminal, "\r\nl10\r\nl11");
+        assert_eq!(terminal.display_offset(), 5, "one more for every new row");
+        assert_eq!(view(&terminal), before);
+        // Output that does not scroll leaves the offset alone.
+        feed(&mut terminal, "\x1b[1;1Hzz");
+        assert_eq!(terminal.display_offset(), 5);
+        assert_eq!(view(&terminal), before);
+    }
+
+    #[test]
+    fn a_full_history_keeps_the_offset_inside_it() {
+        let mut terminal = numbered();
+        terminal.set_scrollback_lines(7);
+        terminal.scroll_to_top();
+        assert_eq!(view(&terminal), ["l0", "l1", "l2"]);
+        feed(&mut terminal, "\r\nl10");
+        assert_eq!(terminal.history_len(), 7);
+        assert_eq!(
+            terminal.display_offset(),
+            7,
+            "clamped, not past the history"
+        );
+        assert_eq!(view(&terminal), ["l1", "l2", "l3"], "the oldest row went");
+    }
+
+    #[test]
+    fn lowering_the_cap_keeps_the_offset_inside_the_history() {
+        let mut terminal = numbered();
+        terminal.scroll_to_top();
+        terminal.set_scrollback_lines(2);
+        assert_eq!(terminal.display_offset(), 2);
+        assert_eq!(view(&terminal), ["l5", "l6", "l7"]);
+    }
+
+    #[test]
+    fn the_alternate_screen_has_no_history_to_look_at() {
+        let mut terminal = numbered();
+        terminal.scroll_up(4);
+        feed(&mut terminal, "\x1b[?1049h");
+        assert_eq!(
+            terminal.display_offset(),
+            0,
+            "entering goes back to the screen"
+        );
+        assert!(!terminal.scroll_up(1));
+        assert!(!terminal.scroll_to_top());
+        assert_eq!(terminal.display_offset(), 0);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!(terminal.history_len(), 7, "the history is as it was");
+        assert_eq!(terminal.display_offset(), 0);
+        assert!(terminal.scroll_up(1));
+    }
+
+    #[test]
+    fn a_change_of_the_live_screen_redraws_every_row_when_the_view_is_back() {
+        let mut terminal = numbered();
+        terminal.scroll_up(2);
+        terminal.clear_damage();
+        assert!(damaged(&terminal).is_empty());
+        feed(&mut terminal, "\x1b[2;1Hx");
+        assert_eq!(damaged(&terminal), [0, 1, 2]);
+        terminal.clear_damage();
+        terminal.scroll_to_bottom();
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[2;1Hy");
+        assert_eq!(
+            damaged(&terminal),
+            [1],
+            "following the screen damages the row"
+        );
+    }
+
+    #[test]
+    fn shrinking_the_screen_sends_the_top_rows_to_the_history() {
+        let mut terminal = Terminal::new(4, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\r\nd");
+        terminal.resize(2, 10);
+        assert_eq!(terminal.history_len(), 2);
+        assert_eq!(view(&terminal), ["c", "d"]);
+        terminal.scroll_to_top();
+        assert_eq!(view(&terminal), ["a", "b"]);
+    }
+
+    #[test]
+    fn shrinking_with_the_alternate_screen_open_keeps_the_rows_of_the_normal_one() {
+        let mut terminal = Terminal::new(4, 10);
+        feed(&mut terminal, "a\r\nb\r\nc\r\nd\x1b[?1049hvim");
+        terminal.resize(2, 10);
+        assert_eq!(
+            terminal.history_len(),
+            2,
+            "from the normal screen, not vim's"
+        );
+        feed(&mut terminal, "\x1b[?1049l");
+        terminal.scroll_to_top();
+        assert_eq!(view_text(&terminal, 0), "a");
+    }
+
+    #[test]
+    fn resizing_keeps_the_offset_inside_the_history() {
+        let mut terminal = numbered();
+        terminal.scroll_up(3);
+        terminal.resize(5, 10);
+        assert!(terminal.display_offset() <= terminal.history_len());
     }
 }
