@@ -306,8 +306,17 @@ impl Gui {
             let cell = self.renderer.cell_metrics();
             lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
         } else {
+            if changes.font_metrics {
+                self.renderer
+                    .set_font_metrics(new.line_height, new.letter_spacing_pt);
+            }
             if changes.font_size {
                 self.renderer.set_font_size(new.font_size_pt);
+            }
+            if changes.font_weight {
+                self.renderer.set_font_weights(new.font_weights);
+            }
+            if changes.font_size || changes.font_metrics || changes.font_weight {
                 let cell = self.renderer.cell_metrics();
                 lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
             }
@@ -355,7 +364,12 @@ impl Gui {
             self.blink.set_transition(blink_transition(new.blink_style));
             self.restart_blink();
         }
-        if changes.font_size || changes.font_family || changes.padding {
+        if changes.font_size
+            || changes.font_metrics
+            || changes.font_weight
+            || changes.font_family
+            || changes.padding
+        {
             self.update_min_window_size();
             self.update_grid(self.window.inner_size());
         }
@@ -624,6 +638,8 @@ fn load_font(
         tracing::warn!(family, "font family not found");
     }
     font.set_features(&settings.font_features);
+    font.set_weights(settings.font_weights);
+    font.set_metrics(settings.line_height, settings.letter_spacing_pt);
     Ok((font, missing_before_main(&settings.font_family, &missing)))
 }
 

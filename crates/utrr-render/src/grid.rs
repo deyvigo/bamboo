@@ -1,4 +1,4 @@
-use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Feature, Font, ShapeHints};
+use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Feature, Font, ShapeHints, Weights};
 use utrr_term::{Attrs, Cell, CursorShape, Style, Terminal, Underline};
 
 use crate::Rgb;
@@ -650,6 +650,38 @@ impl GridRenderer {
         }
         self.settings.font_size_pt = size_pt;
         self.rebuild_font(device, queue);
+    }
+
+    /// Changes the height and the width of the cell (`line-height` and `letter-spacing`).
+    /// The glyph atlas is built again for the new cell. The caller fits the grid to the
+    /// window again with the new [`GridRenderer::cell_metrics`].
+    pub fn set_font_metrics(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        line_height: f32,
+        letter_spacing_pt: f32,
+    ) {
+        self.font.set_metrics(line_height, letter_spacing_pt);
+        self.rebuild_font(device, queue);
+    }
+
+    /// Changes the weight of normal and bold text. Every row is drawn again; the atlas
+    /// keeps its size and starts empty, unless the cell changed with the weight, which
+    /// builds it again (the caller then fits the grid to the window again).
+    pub fn set_font_weights(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        weights: Weights,
+    ) {
+        if self.font.set_weights(weights) {
+            self.rebuild_font(device, queue);
+            return;
+        }
+        self.atlas.reset();
+        self.color_atlas.reset();
+        self.force_all = true;
     }
 
     /// Changes the OpenType features text is shaped with. Every row is shaped again; the
@@ -3715,6 +3747,140 @@ mod gpu_tests {
         for col in 0..8 {
             assert!(plain.cell(0, col) == styled.cell(0, col), "column {col}");
         }
+    }
+
+    /// A harness whose cell is adjusted like `line-height` and `letter-spacing` do.
+    fn adjusted_harness(rows: usize, cols: usize, height: f32, spacing: f32) -> Option<Harness> {
+        let mut font = Font::load(14.0, SCALE).ok()?;
+        let natural = font.cell_metrics();
+        font.set_metrics(height, spacing);
+        let harness = Harness::with_font(rows, cols, font);
+        if harness.is_none() {
+            eprintln!("skipping: no GPU adapter");
+        }
+        let harness = harness?;
+        assert_ne!(harness.metrics, natural, "the cell is adjusted");
+        Some(harness)
+    }
+
+    #[test]
+    fn lines_have_no_seam_with_another_line_height_and_letter_spacing() {
+        for (height, spacing) in [(1.4, 3.0), (0.8, -1.0), (2.0, 0.0)] {
+            let Some(mut harness) = adjusted_harness(6, 12, height, spacing) else {
+                return;
+            };
+            let frame = harness.frame_after("\x1b[?25l┌───┐\r\n│   │\r\n│   │\r\n└───┘");
+            let width = frame.metrics.width;
+            let line = frame.cell(0, 2);
+            let band: Vec<usize> = rows_of(&line, width)
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row[0] == pixel(FOREGROUND))
+                .map(|(y, _)| y)
+                .collect();
+            assert!(!band.is_empty(), "{height} {spacing}");
+            for col in 1..4 {
+                for (y, row) in rows_of(&frame.cell(0, col), width).iter().enumerate() {
+                    let expected = if band.contains(&y) {
+                        FOREGROUND
+                    } else {
+                        BACKGROUND
+                    };
+                    assert!(
+                        row.iter().all(|&p| p == pixel(expected)),
+                        "{height} {spacing}: column {col}, row {y}"
+                    );
+                }
+            }
+            // The side bars continue from one row to the next.
+            let top = frame.cell(1, 0);
+            let bar: Vec<usize> = (0..width as usize)
+                .filter(|&x| top[x] == pixel(FOREGROUND))
+                .collect();
+            assert!(!bar.is_empty(), "{height} {spacing}");
+            for row in 1..3 {
+                let cell = frame.cell(row, 0);
+                for (y, pixels) in rows_of(&cell, width).iter().enumerate() {
+                    for (x, &p) in pixels.iter().enumerate() {
+                        let expected = if bar.contains(&x) {
+                            FOREGROUND
+                        } else {
+                            BACKGROUND
+                        };
+                        assert!(
+                            p == pixel(expected),
+                            "{height} {spacing}: row {row}, y {y}, x {x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_and_the_cursor_use_the_adjusted_cell() {
+        let Some(mut harness) = adjusted_harness(4, 12, 1.5, 4.0) else {
+            return;
+        };
+        let frame = harness.frame_after("H");
+        let (width, height) = (frame.metrics.width, frame.metrics.height);
+        assert_eq!(frame.cell(0, 0).len(), (width * height) as usize);
+        assert!(frame.cell(0, 0).contains(&pixel(FOREGROUND)), "the glyph");
+        // The cursor, a block, fills its whole cell.
+        let cursor = frame.cell(0, 1);
+        assert!(cursor.iter().all(|&p| p == cursor[0]));
+        assert_ne!(cursor[0], pixel(BACKGROUND));
+    }
+
+    #[test]
+    fn a_new_cell_adjustment_rebuilds_the_atlas_and_changes_the_cell() {
+        let mut harness = harness!(4, 12);
+        harness.feed("H");
+        let _ = harness.frame();
+        let before = harness.grid.cell_metrics();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness
+            .grid
+            .set_font_metrics(&harness.device, &harness.queue, 1.5, 2.0);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds + 1);
+        let after = harness.grid.cell_metrics();
+        assert!(after.height > before.height && after.width > before.width);
+        harness.metrics = after;
+        harness.size = grid_pixel_size(after, 4, 12, harness.padding);
+        harness
+            .grid
+            .set_surface_size(&harness.queue, harness.size.0, harness.size.1);
+        let frame = harness.frame();
+        assert!(frame.cell(0, 0).contains(&pixel(FOREGROUND)));
+    }
+
+    #[test]
+    fn a_new_weight_draws_the_rows_again_without_rebuilding_the_atlas() {
+        let mut harness = harness!(4, 12);
+        let regular = harness.frame_after("\x1b[?25l\x1b[1mg");
+        let before = regular.cell(0, 0);
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness.grid.set_font_weights(
+            &harness.device,
+            &harness.queue,
+            Weights {
+                normal: 400,
+                bold: 400,
+            },
+        );
+        harness.grid.reset_stats();
+        let frame = harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds, "the atlas stays");
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4);
+        assert!(
+            frame.cell(0, 0) != before,
+            "bold drawn as regular looks different"
+        );
+        // Back to the defaults brings the bold glyph back.
+        harness
+            .grid
+            .set_font_weights(&harness.device, &harness.queue, Weights::DEFAULT);
+        assert!(harness.frame().cell(0, 0) == before);
     }
 
     #[test]
