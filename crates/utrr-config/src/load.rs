@@ -350,7 +350,7 @@ mod tests {
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
             "shell = /bin/zsh\nkeybind = cmd+t=new_tab\nsidebar-width = 220\nmacos-option-as-alt = left\n\
-             font-features = calt, liga\nscrollback-limit = 10MB\n",
+             font-features = calt, liga\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config, Config::default());
@@ -853,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_key_that_is_documented_but_not_applied_is_neither_reported_nor_proposed() {
-        let (_, warnings) = parse("scrollback-limit = 10MB\nshell = zsh\n");
+        let (_, warnings) = parse("keybind = cmd+t=new_tab\nshell = zsh\n");
         assert!(warnings.is_empty());
         // A typo of one of them is not proposed either: only the applied keys are.
         assert_eq!(only_warning("shel = zsh"), "unknown key `shel`".to_string());
@@ -1046,6 +1046,70 @@ mod tests {
         }
         let (config, _) = parse("scrollback-lines = 7\nscrollback-lines =\n");
         assert_eq!(config.scrollback_lines, 10_000);
+    }
+
+    #[test]
+    fn the_scrollback_limit_takes_a_size() {
+        for (text, expected) in [
+            ("scrollback-limit = 10MB", 10 << 20),
+            ("scrollback-limit = 512kb", 512 << 10),
+            ("scrollback-limit = 512Kb", 512 << 10),
+            ("scrollback-limit = 1GB", 1 << 30),
+            ("scrollback-limit = 4GB", 4 << 30),
+            ("scrollback-limit = 1048576", 1 << 20),
+            ("scrollback-limit = 100B", 100),
+            ("scrollback-limit = 2 MB", 2 << 20),
+            ("scrollback-limit = 0", 0),
+            ("scrollback-limit = 0MB", 0),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.scrollback_limit, expected, "{text}");
+        }
+        for text in [
+            "scrollback-limit = 4097MB",
+            "scrollback-limit = 5GB",
+            "scrollback-limit = -1",
+            "scrollback-limit = 1.5MB",
+            "scrollback-limit = MB",
+            "scrollback-limit = 10TB",
+            "scrollback-limit = lots",
+            "scrollback-limit = 99999999999999999999GB",
+        ] {
+            let (config, warnings) = parse(&format!("scrollback-limit = 1MB\n{text}\n"));
+            assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+            assert!(
+                warnings[0]
+                    .to_string()
+                    .contains("`scrollback-limit` expects a size from 0 to 4GB"),
+                "{}",
+                warnings[0]
+            );
+            assert_eq!(config.scrollback_limit, 1 << 20, "the value stays");
+        }
+        let (config, _) = parse("scrollback-limit = 7\nscrollback-limit =\n");
+        assert_eq!(config.scrollback_limit, 10 << 20);
+    }
+
+    #[test]
+    fn the_scrollback_limit_reads_back_with_its_largest_exact_unit() {
+        for (text, shown) in [
+            ("10MB", "10MB"),
+            ("1024KB", "1MB"),
+            ("1048577", "1048577B"),
+            ("1536KB", "1536KB"),
+            ("4GB", "4GB"),
+            ("0", "0"),
+        ] {
+            let (config, _) = parse(&format!("scrollback-limit = {text}\n"));
+            let out = effective(&config);
+            assert!(
+                out.contains(&format!("scrollback-limit = {shown}\n")),
+                "{text}: {out}"
+            );
+            assert_eq!(parse(&out).0, config, "{text}");
+        }
+        assert!(default_template().contains("\nscrollback-limit = 10MB\n"));
     }
 
     #[test]

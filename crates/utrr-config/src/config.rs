@@ -90,6 +90,8 @@ pub struct Config {
     pub letter_spacing: f32,
     /// The most rows of history kept; `0` keeps none.
     pub scrollback_lines: u32,
+    /// The most bytes of history kept, compressed; `0` keeps none.
+    pub scrollback_limit: u64,
     /// From how many lines a paste asks for confirmation; `0` never asks.
     pub paste_warn_lines: u32,
     pub background: Color,
@@ -159,6 +161,7 @@ impl Default for Config {
             line_height: 1.0,
             letter_spacing: 0.0,
             scrollback_lines: 10_000,
+            scrollback_limit: 10 << 20,
             paste_warn_lines: 2,
             background: Color::from_hex(0x1a1b26),
             foreground: Color::from_hex(0xc0caf5),

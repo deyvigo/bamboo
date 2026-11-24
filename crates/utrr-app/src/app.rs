@@ -174,6 +174,7 @@ impl Gui {
 
         let mut terminal = Terminal::new(rows, cols);
         terminal.set_scrollback_lines(settings.scrollback_lines);
+        terminal.set_scrollback_limit(settings.scrollback_limit);
         terminal.set_default_cursor_style(settings.cursor_style);
         // What the terminal needs to answer the queries of the programs.
         terminal.set_default_colors(
@@ -367,7 +368,9 @@ impl Gui {
             appearance::set_blur(&self.window, new.blur);
         }
         if changes.scrollback {
-            lock(&self.terminal).set_scrollback_lines(new.scrollback_lines);
+            let mut terminal = lock(&self.terminal);
+            terminal.set_scrollback_lines(new.scrollback_lines);
+            terminal.set_scrollback_limit(new.scrollback_limit);
         }
         if changes.cursor_style {
             lock(&self.terminal).set_default_cursor_style(new.cursor_style);

@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `selection-background`, `paste-warn-lines` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `paste-warn-lines` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -104,8 +104,8 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
 | `scrollback-lines` | entero de 0 a 1 000 000 | `10000` | Líneas de historial de la pantalla principal; las más antiguas se descartan primero y `0` no guarda ninguna. Solo se guarda lo que se escribe: un número alto no reserva memoria. Bajarlo descarta de inmediato las más antiguas que sobran. Se aplica al guardar |
+| `scrollback-limit` | tamaño de 0 a `4GB` | `10MB` | Tope en memoria del historial. Es un entero con una unidad opcional (`B`, `KB`, `MB` o `GB`, sin distinguir mayúsculas; sin unidad son bytes; 1 KB = 1024 bytes). El historial se guarda comprimido, así que en 10 MB caben varias veces esos bytes en texto (10 000 líneas de 200 columnas ocupan unos 2 a 4 MB). Manda el menor de este tope y `scrollback-lines`; este libera bloques de 128 líneas, así que puede dejar el historial hasta un bloque por debajo. Con menos de unos 200 KB el historial no llega a comprimirse. `0` no guarda ninguna. Bajarlo descarta de inmediato lo que sobra. Se aplica al guardar |
 | `paste-warn-lines` | entero de 0 a 1 000 000 | `2` | Desde cuántas líneas se pide confirmación antes de pegar. Solo se pide si el programa no activó el pegado entre corchetes (`?2004`); `0` no pregunta nunca |
-| `scrollback-limit` | tamaño | `10MB` | Tope en bytes por sesión |
 
 ### Atajos
 
@@ -132,7 +132,7 @@ Al recargar se compara la configuración nueva con la anterior y solo se actuali
 
 Con uTrr abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 60 ms (se esperan 50 ms sin cambios nuevos para agrupar los eventos de un guardado).
 
-- **Qué se aplica:** todas las claves que uTrr aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `scrollback-lines`, `selection-background` y `paste-warn-lines`). Ninguna necesita reinicio. `utrr +show-config --default` indica en cada clave si se aplica al guardar.
+- **Qué se aplica:** todas las claves que uTrr aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `scrollback-lines`, `scrollback-limit`, `selection-background` y `paste-warn-lines`). Ninguna necesita reinicio. `utrr +show-config --default` indica en cada clave si se aplica al guardar.
 - **La ventana no cambia de tamaño:** con otra fuente o padding, la cuadrícula gana o pierde filas y columnas, como al cambiar de pantalla.
 - **El cursor:** `cursor-style` y `cursor-blink` son el estilo por defecto. Si un programa cambió el cursor con `DECSCUSR` (por ejemplo, `vim`), se respeta hasta que pida el valor por defecto.
 - **Los errores no paran la recarga:** una línea inválida se registra con su número y el resto se aplica. Una clave que desaparece del archivo vuelve a su valor por defecto.

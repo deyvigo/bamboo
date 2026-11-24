@@ -55,7 +55,6 @@ pub(crate) const PENDING: &[&str] = &[
     "shell-integration",
     "working-directory",
     "macos-option-as-alt",
-    "scrollback-limit",
     "keybind",
     "keybind-sequence-timeout",
 ];
@@ -155,6 +154,50 @@ fn number(text: &str, range: std::ops::RangeInclusive<f32>) -> Result<f32, Inval
         .ok()
         .filter(|value: &f32| value.is_finite() && range.contains(value))
         .ok_or(Invalid)
+}
+
+/// The units of a size and their weight in bytes, the largest first.
+const SIZE_UNITS: [(&str, u64); 4] = [("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10), ("B", 1)];
+
+/// The most bytes of history `scrollback-limit` takes: 4 GB.
+const SCROLLBACK_LIMIT_MAX: u64 = 4 << 30;
+
+/// A size in bytes: whole digits and an optional unit (`B`, `KB`, `MB` or `GB`, in any
+/// case; bytes without one), 1 KB being 1024 bytes, up to `max`.
+fn size(text: &str, max: u64) -> Result<u64, Invalid> {
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let unit = unit.trim_start();
+    let factor = if unit.is_empty() {
+        1
+    } else {
+        SIZE_UNITS
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(unit))
+            .map(|(_, factor)| *factor)
+            .ok_or(Invalid)?
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(factor))
+        .filter(|bytes| *bytes <= max)
+        .ok_or(Invalid)
+}
+
+/// The text that [`size`] reads back: the largest unit that gives the value exactly.
+fn size_text(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0".to_string();
+    }
+    let (name, factor) = SIZE_UNITS
+        .iter()
+        .find(|(_, factor)| bytes.is_multiple_of(*factor))
+        .copied()
+        .unwrap_or(("B", 1));
+    format!("{}{name}", bytes / factor)
 }
 
 /// The most rows of history `scrollback-lines` takes.
@@ -326,6 +369,20 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.scrollback_lines = Config::default().scrollback_lines,
         show: |config| vec![config.scrollback_lines.to_string()],
+    },
+    Key {
+        name: "scrollback-limit",
+        description: "The most memory the history may take, in bytes. The history is compressed, so it holds several times that in text. It is the lesser of this and scrollback-lines that counts; the oldest lines go first. 0 keeps none.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a size from 0 to 4GB: digits and a unit (B, KB, MB or GB)",
+        template: "scrollback-limit = 10MB",
+        apply: |config, value| {
+            config.scrollback_limit = size(value, SCROLLBACK_LIMIT_MAX)?;
+            Ok(())
+        },
+        reset: |config| config.scrollback_limit = Config::default().scrollback_limit,
+        show: |config| vec![size_text(config.scrollback_limit)],
     },
     Key {
         name: "paste-warn-lines",

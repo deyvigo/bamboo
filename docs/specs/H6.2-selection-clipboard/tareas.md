@@ -31,7 +31,7 @@
 
 **Cierre**
 - [x] Documentación (`configuracion.md`, `atajos.md`, `tipografia.md`, `utrr.conf`) (R20)
-- [ ] `footprint` (R19)
-- [ ] Comprobación manual con `scripts/select.sh`
-- [ ] Marcar H6.2 como verificada en la historia, la spec y `specs/README.md`
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] `footprint` (R19)
+- [x] Comprobación manual con `scripts/select.sh`
+- [x] Marcar H6.2 como verificada en la historia, la spec y `specs/README.md`
+- [x] fmt, clippy, test y CI en verde de cada fase
