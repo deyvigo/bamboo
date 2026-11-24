@@ -1056,4 +1056,59 @@ mod tests {
         assert_eq!(parse(&text).0, config);
         assert!(default_template().contains("\nscrollback-lines = 10000\n"));
     }
+
+    #[test]
+    fn the_paste_warning_takes_a_whole_number_of_lines() {
+        for (text, expected) in [
+            ("paste-warn-lines = 0", 0),
+            ("paste-warn-lines = 5", 5),
+            ("paste-warn-lines = 1000000", 1_000_000),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.paste_warn_lines, expected, "{text}");
+        }
+        for text in [
+            "paste-warn-lines = 1000001",
+            "paste-warn-lines = -1",
+            "paste-warn-lines = 1.5",
+            "paste-warn-lines = yes",
+        ] {
+            let (config, warnings) = parse(&format!("paste-warn-lines = 5\n{text}\n"));
+            assert_eq!(warnings.len(), 1, "{text}");
+            assert_eq!(config.paste_warn_lines, 5, "the value stays");
+        }
+        let (config, _) = parse("paste-warn-lines = 7\npaste-warn-lines =\n");
+        assert_eq!(config.paste_warn_lines, 2);
+        let (config, _) = parse("paste-warn-lines = 9\n");
+        let text = effective(&config);
+        assert!(text.contains("paste-warn-lines = 9\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        assert!(default_template().contains("\npaste-warn-lines = 2\n"));
+    }
+
+    #[test]
+    fn the_selection_background_is_a_color_that_reads_back_and_is_not_pending() {
+        let (config, warnings) = parse("selection-background = #33467c\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.selection_background(),
+            crate::Color::from_hex(0x33467c)
+        );
+        let text = effective(&config);
+        assert!(text.contains("selection-background = #33467c\n"), "{text}");
+        assert_eq!(parse(&text).0, config);
+        assert!(default_template().contains("# selection-background = #33467c"));
+
+        let (config, warnings) =
+            parse("selection-background = #33467c\nselection-background = blue?\n");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            config.selection_background(),
+            crate::Color::from_hex(0x33467c)
+        );
+        let (config, _) = parse("selection-background = #33467c\nselection-background =\n");
+        assert_eq!(config.selection_background, None);
+        assert!(!crate::keys::PENDING.contains(&"selection-background"));
+    }
 }

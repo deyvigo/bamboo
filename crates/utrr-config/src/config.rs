@@ -90,10 +90,14 @@ pub struct Config {
     pub letter_spacing: f32,
     /// The most rows of history kept; `0` keeps none.
     pub scrollback_lines: u32,
+    /// From how many lines a paste asks for confirmation; `0` never asks.
+    pub paste_warn_lines: u32,
     pub background: Color,
     pub foreground: Color,
     /// `None` follows the foreground.
     pub cursor_color: Option<Color>,
+    /// `None` is the foreground at 30 % over the background.
+    pub selection_background: Option<Color>,
     /// The 256-color palette: 16 ANSI colors, the 6×6×6 cube and 24 grays.
     pub palette: [Color; 256],
     /// Horizontal and vertical window padding, in points.
@@ -155,9 +159,11 @@ impl Default for Config {
             line_height: 1.0,
             letter_spacing: 0.0,
             scrollback_lines: 10_000,
+            paste_warn_lines: 2,
             background: Color::from_hex(0x1a1b26),
             foreground: Color::from_hex(0xc0caf5),
             cursor_color: None,
+            selection_background: None,
             palette: default_palette(),
             padding: (8, 6),
             cursor_shape: CursorShape::Block,
@@ -174,6 +180,19 @@ impl Config {
     pub fn cursor_color(&self) -> Color {
         self.cursor_color.unwrap_or(self.foreground)
     }
+
+    /// The background of the selected cells: the one set, or the foreground at 30 % over
+    /// the background, which reads with any theme.
+    pub fn selection_background(&self) -> Color {
+        self.selection_background.unwrap_or_else(|| {
+            let mix = |fg: u8, bg: u8| ((u32::from(fg) * 3 + u32::from(bg) * 7 + 5) / 10) as u8;
+            Color {
+                r: mix(self.foreground.r, self.background.r),
+                g: mix(self.foreground.g, self.background.g),
+                b: mix(self.foreground.b, self.background.b),
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +206,7 @@ mod tests {
         assert_eq!((config.font_weight, config.font_weight_bold), (400, 700));
         assert_eq!((config.line_height, config.letter_spacing), (1.0, 0.0));
         assert_eq!(config.scrollback_lines, 10_000);
+        assert_eq!(config.paste_warn_lines, 2);
         assert_eq!(config.background, Color::from_hex(0x1a1b26));
         assert_eq!(config.foreground, Color::from_hex(0xc0caf5));
         assert_eq!(config.cursor_color(), Color::from_hex(0xc0caf5));
@@ -228,6 +248,18 @@ mod tests {
         assert_eq!(config.cursor_color(), Color::from_hex(0x112233));
         config.cursor_color = Some(Color::from_hex(0xaabbcc));
         assert_eq!(config.cursor_color(), Color::from_hex(0xaabbcc));
+    }
+
+    #[test]
+    fn the_selection_is_the_foreground_at_30_percent_over_the_background_until_it_is_set() {
+        let mut config = Config {
+            foreground: Color::from_hex(0xffffff),
+            background: Color::from_hex(0x000000),
+            ..Config::default()
+        };
+        assert_eq!(config.selection_background(), Color::from_hex(0x4d4d4d));
+        config.selection_background = Some(Color::from_hex(0x112233));
+        assert_eq!(config.selection_background(), Color::from_hex(0x112233));
     }
 
     #[test]

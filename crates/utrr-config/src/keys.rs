@@ -41,7 +41,6 @@ pub(crate) struct Key {
 /// Keys of `configuracion.md` that uTrr does not apply yet. They are accepted and ignored
 /// without a warning, so a file copied from the documentation does not fill the log.
 pub(crate) const PENDING: &[&str] = &[
-    "selection-background",
     "window-save-state",
     "tab-bar-height",
     "tab-show-close-button",
@@ -329,6 +328,20 @@ pub(crate) static KEYS: &[Key] = &[
         show: |config| vec![config.scrollback_lines.to_string()],
     },
     Key {
+        name: "paste-warn-lines",
+        description: "From how many lines a paste asks for confirmation before it is sent, when the program has not asked for bracketed paste. 0 never asks.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a whole number from 0 to 1000000",
+        template: "paste-warn-lines = 2",
+        apply: |config, value| {
+            config.paste_warn_lines = integer(value, SCROLLBACK_MAX)?;
+            Ok(())
+        },
+        reset: |config| config.paste_warn_lines = Config::default().paste_warn_lines,
+        show: |config| vec![config.paste_warn_lines.to_string()],
+    },
+    Key {
         name: "theme",
         description: "The colors of a theme: dracula, gruvbox-dark, solarized-dark or tokyo-night, or the path to a file. It is the base of the file: the lines of the file win over it.",
         reload: Reload::Live,
@@ -391,6 +404,23 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.cursor_color = None,
         show: |config| match config.cursor_color {
+            Some(color) => vec![color.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
+        name: "selection-background",
+        description: "The background of the selected text. Without it, it is the text color at 30 % over the background.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# selection-background = #33467c",
+        apply: |config, value| {
+            config.selection_background = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.selection_background = None,
+        show: |config| match config.selection_background {
             Some(color) => vec![color.to_string()],
             None => Vec::new(),
         },
