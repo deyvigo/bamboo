@@ -30,7 +30,7 @@
 - [x] `utrr-app`: `shift`+flechas con selección en `handle_key`
 
 **Cierre**
-- [ ] Documentación (`configuracion.md`, `atajos.md`, `tipografia.md`, `utrr.conf`) (R20)
+- [x] Documentación (`configuracion.md`, `atajos.md`, `tipografia.md`, `utrr.conf`) (R20)
 - [ ] `footprint` (R19)
 - [ ] Comprobación manual con `scripts/select.sh`
 - [ ] Marcar H6.2 como verificada en la historia, la spec y `specs/README.md`

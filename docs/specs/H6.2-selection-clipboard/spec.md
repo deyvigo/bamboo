@@ -75,7 +75,7 @@ El usuario selecciona texto con el ratón (arrastre, doble clic para una palabra
 | Memoria | R19 | Test de `dhat` en `utrr-term`: seleccionar no asigna; `footprint` registrado en [memoria.md](../../memoria.md) | Pendiente |
 | Crecer con el teclado | R21 | Tests de `utrr-input` (`shift` con cada flecha y solo con `shift`) y de `utrr-term`: una celda y una fila en cada sentido, el salto al cambiar de fila, el límite de las filas, palabra y línea que pasan a simples, cruzar el ancla, un carácter ancho, la vista que sigue al extremo y nada sin selección | Pasa (tests de `utrr-input`: `shift` con cada flecha y con ningún otro modificador; y de `utrr-term`: una celda y una fila en cada sentido, el salto de fila, los límites, palabra y línea que pasan a simples, pasar por encima del ancla, un carácter ancho y la vista que sigue al extremo) |
 | Se ve en la ventana real | R7–R16, R18 | Manual con `scripts/select.sh`: arrastre, doble y triple clic, seleccionar y desplazarse, copiar y pegar en otra aplicación, pegado con `?2004` activado y desactivado, aviso con varias líneas, `vim` con `:set mouse=a` y `shift`+arrastre, y una selección que parte una ligadura | Pendiente |
-| Documentación | R20 | `configuracion.md`, `atajos.md`, `tipografia.md`, `utrr.conf` y `scripts/select.sh` | Pendiente |
+| Documentación | R20 | `configuracion.md`, `atajos.md`, `tipografia.md`, `utrr.conf` y `scripts/select.sh` | Pasa (`configuracion.md`, `atajos.md`, `tipografia.md`, `utrr.conf` y `scripts/select.sh`) |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
 
 ## Decisiones que necesito que apruebes
