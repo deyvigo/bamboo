@@ -53,6 +53,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H5.4 Líneas y separadores | [H5.4-procedural-lines](H5.4-procedural-lines/spec.md) | Verificada |
 | H5.5 Métricas de fuente | [H5.5-font-metrics](H5.5-font-metrics/spec.md) | Verificada |
 | H6.1 Desplazamiento | [H6.1-scrolling](H6.1-scrolling/spec.md) | Verificada |
+| H6.2 Selección y portapapeles | [H6.2-selection-clipboard](H6.2-selection-clipboard/spec.md) | Spec |
 
 ### Estados
 
