@@ -95,6 +95,21 @@ mod tests {
     }
 
     #[test]
+    fn a_taller_or_wider_cell_leaves_fewer_rows_and_columns_in_the_same_window() {
+        let size = grid_pixel_size(METRICS, 24, 80, (16, 12));
+        // `line-height` 1.5 and `letter-spacing` 4 pixels.
+        let adjusted = CellMetrics {
+            width: METRICS.width + 4,
+            height: METRICS.height * 3 / 2,
+            baseline: METRICS.baseline + 8,
+        };
+        let (rows, cols) = grid_dimensions(size, adjusted, (16, 12));
+        assert_eq!((rows, cols), (16, 64));
+        // Going back brings the grid back: the window does not change in between.
+        assert_eq!(grid_dimensions(size, METRICS, (16, 12)), (24, 80));
+    }
+
+    #[test]
     fn dimensions_never_drop_below_one() {
         assert_eq!(grid_dimensions((10, 10), METRICS, (16, 12)), (1, 1));
         assert_eq!(grid_dimensions((0, 0), METRICS, (0, 0)), (1, 1));

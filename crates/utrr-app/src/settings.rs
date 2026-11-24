@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning};
-use utrr_font::Feature;
+use utrr_font::{Feature, Weights};
 use utrr_render::{BlinkStyle, Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 
@@ -18,6 +18,12 @@ pub struct Settings {
     /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
     pub break_ligatures_at_cursor: bool,
     pub font_size_pt: f32,
+    /// The weight of normal and of bold text (`font-weight`, `font-weight-bold`).
+    pub font_weights: Weights,
+    /// Multiplies the height of a cell (`line-height`).
+    pub line_height: f32,
+    /// Width added to a cell, in points (`letter-spacing`).
+    pub letter_spacing_pt: f32,
     /// Horizontal and vertical window padding, in points.
     pub padding_pt: (f32, f32),
     pub background: Rgb,
@@ -115,6 +121,10 @@ pub struct Changes {
     pub padding: bool,
     /// The size or the family: the font and the glyph atlas are built again.
     pub font_size: bool,
+    /// The height or the width of the cell: `line-height` or `letter-spacing`.
+    pub font_metrics: bool,
+    /// The weight of normal or bold text.
+    pub font_weight: bool,
     pub font_family: bool,
     pub font_features: bool,
     pub ligatures_cursor: bool,
@@ -148,6 +158,9 @@ impl Settings {
                 || self.palette != new.palette,
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
+            font_metrics: self.line_height != new.line_height
+                || self.letter_spacing_pt != new.letter_spacing_pt,
+            font_weight: self.font_weights != new.font_weights,
             font_family: self.font_family != new.font_family,
             font_features: self.font_features != new.font_features,
             ligatures_cursor: self.break_ligatures_at_cursor != new.break_ligatures_at_cursor,
@@ -175,6 +188,12 @@ impl Settings {
                 .collect(),
             break_ligatures_at_cursor: config.font_ligatures_cursor == LigaturesCursor::Break,
             font_size_pt: config.font_size,
+            font_weights: Weights {
+                normal: config.font_weight,
+                bold: config.font_weight_bold,
+            },
+            line_height: config.line_height,
+            letter_spacing_pt: config.letter_spacing,
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
             foreground: rgb(config.foreground),
@@ -287,6 +306,58 @@ mod tests {
         assert_eq!(plain.cursor_style, expand.cursor_style);
         let changes = plain.diff(&expand);
         assert!(changes.blink_style && !changes.cursor_style);
+    }
+
+    // --- font metrics (H5.5) ---
+
+    #[test]
+    fn the_line_height_and_the_letter_spacing_come_from_the_file() {
+        let default = settings("");
+        assert_eq!((default.line_height, default.letter_spacing_pt), (1.0, 0.0));
+        let custom = settings("line-height = 1.3\nletter-spacing = -0.5\n");
+        assert_eq!((custom.line_height, custom.letter_spacing_pt), (1.3, -0.5));
+    }
+
+    #[test]
+    fn the_metrics_are_reported_apart_from_the_size_and_the_rest() {
+        let base = settings("");
+        for text in ["line-height = 1.5\n", "letter-spacing = 2\n"] {
+            assert_eq!(
+                base.diff(&settings(text)),
+                Changes {
+                    font_metrics: true,
+                    ..Changes::default()
+                },
+                "{text}"
+            );
+        }
+        let size = base.diff(&settings("font-size = 20\n"));
+        assert!(size.font_size && !size.font_metrics);
+        assert!(
+            base.diff(&settings("line-height = 1\nletter-spacing = 0\n"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_weights_come_from_the_file_and_are_reported_apart() {
+        let default = settings("");
+        assert_eq!(default.font_weights, Weights::DEFAULT);
+        let custom = settings("font-weight = light\nfont-weight-bold = 600\n");
+        assert_eq!(
+            custom.font_weights,
+            Weights {
+                normal: 300,
+                bold: 600
+            }
+        );
+        assert_eq!(
+            default.diff(&custom),
+            Changes {
+                font_weight: true,
+                ..Changes::default()
+            }
+        );
     }
 
     // --- ligatures (H5.1) ---
@@ -563,6 +634,8 @@ mod tests {
                 colors: true,
                 padding: true,
                 font_size: true,
+                font_metrics: false,
+                font_weight: false,
                 font_family: false,
                 font_features: false,
                 ligatures_cursor: false,

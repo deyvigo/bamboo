@@ -350,7 +350,7 @@ mod tests {
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
             "shell = /bin/zsh\nkeybind = cmd+t=new_tab\nsidebar-width = 220\nmacos-option-as-alt = left\n\
-             font-features = calt, liga\nline-height = 1.2\n",
+             font-features = calt, liga\nscrollback-lines = 5000\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(config, Config::default());
@@ -920,5 +920,99 @@ mod tests {
     fn a_warning_without_a_file_prints_as_before() {
         let (_, warnings) = parse("bogus\n");
         assert!(warnings[0].to_string().starts_with("line 1: "));
+    }
+
+    #[test]
+    fn the_weights_take_a_name_or_a_number_from_1_to_1000() {
+        for (text, expected) in [
+            ("thin", 100),
+            ("regular", 400),
+            ("semibold", 600),
+            ("black", 900),
+            ("1", 1),
+            ("550", 550),
+            ("1000", 1000),
+        ] {
+            let (config, warnings) = parse(&format!(
+                "font-weight = {text}\nfont-weight-bold = {text}\n"
+            ));
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(
+                (config.font_weight, config.font_weight_bold),
+                (expected, expected)
+            );
+        }
+        let (config, _) = parse(
+            "font-weight = light\nfont-weight-bold = 800\nfont-weight =\nfont-weight-bold =\n",
+        );
+        assert_eq!((config.font_weight, config.font_weight_bold), (400, 700));
+    }
+
+    #[test]
+    fn a_weight_out_of_range_warns_and_keeps_the_value() {
+        for text in ["0", "1001", "-5", "3.5", "heavy", "Bold", "NaN"] {
+            let (config, warnings) = parse(&format!("font-weight = light\nfont-weight = {text}\n"));
+            assert_eq!(config.font_weight, 300, "{text}");
+            assert_eq!(warnings.len(), 1, "{text}");
+            assert_eq!(
+                warnings[0].message,
+                format!(
+                    "`font-weight` expects a weight name or a whole number from 1 to 1000, found `{text}`"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn the_line_height_and_the_letter_spacing_take_numbers_in_range() {
+        let (config, warnings) = parse("line-height = 1.2\nletter-spacing = -1.5\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!((config.line_height, config.letter_spacing), (1.2, -1.5));
+        for (text, key) in [
+            ("line-height = 0.4", "line-height"),
+            ("line-height = 3.1", "line-height"),
+            ("line-height = tall", "line-height"),
+            ("line-height = NaN", "line-height"),
+            ("letter-spacing = -10.1", "letter-spacing"),
+            ("letter-spacing = 51", "letter-spacing"),
+            ("letter-spacing = inf", "letter-spacing"),
+        ] {
+            let (config, warnings) = parse(&format!("{text}\n"));
+            assert_eq!(warnings.len(), 1, "{text}");
+            assert!(
+                warnings[0].message.starts_with(&format!("`{key}` expects")),
+                "{text}"
+            );
+            assert_eq!(config, Config::default(), "{text}");
+        }
+        let (config, _) =
+            parse("line-height = 2\nletter-spacing = 3\nline-height =\nletter-spacing =\n");
+        assert_eq!((config.line_height, config.letter_spacing), (1.0, 0.0));
+    }
+
+    #[test]
+    fn the_metrics_and_weights_read_back_and_are_in_the_template() {
+        let (config, _) = parse(
+            "font-weight = light\nfont-weight-bold = 650\nline-height = 1.25\nletter-spacing = -0.5\n",
+        );
+        let text = effective(&config);
+        for line in [
+            "font-weight = light\n",
+            "font-weight-bold = 650\n",
+            "line-height = 1.25\n",
+            "letter-spacing = -0.5\n",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+        assert_eq!(parse(&text).0, config);
+        let template = default_template();
+        for line in [
+            "\nfont-weight = regular\n",
+            "\nfont-weight-bold = bold\n",
+            "\nline-height = 1\n",
+            "\nletter-spacing = 0\n",
+        ] {
+            assert!(template.contains(line), "{line}");
+        }
     }
 }

@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -35,12 +35,12 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 |---|---|---|---|
 | `font-family` | texto (repetible) | fuente monoespaciada del sistema | Familia principal, buscada por nombre en las fuentes del sistema y del usuario (sin distinguir mayúsculas ni espacios). Las siguientes son de respaldo: se consultan en orden para los caracteres que la anterior no tiene y, si ninguna lo tiene, el sistema da una (CJK, emoji, símbolos). Una familia que no existe se salta y se avisa por su nombre en el log, y en el título de la ventana solo si iba antes de la fuente que se usó (`uTrr: font family not found: X`); si ninguna existe se usa la del sistema. Cambiarlas se aplica al guardar |
 | `font-size` | número | `14` | Tamaño en puntos |
-| `font-weight` | enum | `regular` | Peso del texto normal |
-| `font-weight-bold` | enum | `bold` | Peso del texto en negrita |
+| `font-weight` | nombre o entero de 1 a 1000 | `regular` | Peso del texto normal. Nombres: `thin` 100, `extralight` 200, `light` 300, `regular` 400, `medium` 500, `semibold` 600, `bold` 700, `extrabold` 800, `black` 900. Una fuente variable (eje `wght`) se dibuja con ese peso; una estática usa la cara de la familia de peso más cercano (en un empate, la más pesada). Se aplica al guardar |
+| `font-weight-bold` | nombre o entero de 1 a 1000 | `bold` | Peso del texto en negrita, con los mismos valores. Si la familia no tiene una cara más pesada y no es variable, la negrita se ve como el texto normal (no hay negrita sintética). Se aplica al guardar |
 | `font-features` | lista | `calt, liga` | Características OpenType separadas por comas; el prefijo `-` desactiva (`-liga, -calt`). Se aplica al guardar |
 | `font-ligatures-cursor` | `keep` \| `break` | `keep` | Qué hace una ligadura cuando el cursor está encima: `keep` la deja entera y `break` dibuja sus caracteres sueltos, para editarlos. Rompe mientras el cursor es visible, sin mirar el parpadeo ni el foco. Se aplica al guardar |
-| `line-height` | número | `1.0` | Multiplicador de altura de línea |
-| `letter-spacing` | número | `0` | Espaciado adicional en píxeles |
+| `line-height` | número de 0.5 a 3 | `1` | Multiplica la altura de la celda; el espacio de más o de menos se reparte por igual arriba y abajo del texto. Con menos de 1 la tinta que sobresale se recorta en el borde de la celda. Cambia las filas del terminal. Se aplica al guardar |
+| `letter-spacing` | número de −10 a 50 | `0` | Ancho que se suma a cada celda, en puntos (se escala con la pantalla, como `font-size`); puede ser negativo. El texto queda centrado en la celda. Cambia las columnas del terminal. Se aplica al guardar |
 
 ### Colores y tema
 

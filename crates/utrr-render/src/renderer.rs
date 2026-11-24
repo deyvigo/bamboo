@@ -1,4 +1,4 @@
-use utrr_font::{CellMetrics, Feature, Font};
+use utrr_font::{CellMetrics, Feature, Font, Weights};
 use utrr_term::Terminal;
 
 use crate::color::Rgb;
@@ -192,6 +192,21 @@ impl Renderer {
     /// Changes the font size, in points: the font and the glyph atlas are built again.
     pub fn set_font_size(&mut self, size_pt: f32) {
         self.grid.set_font_size(&self.device, &self.queue, size_pt);
+    }
+
+    /// Changes the cell: `line_height` multiplies its height and `letter_spacing_pt` adds
+    /// points to its width. The glyph atlas is built again; the caller fits the grid to
+    /// the window again.
+    pub fn set_font_metrics(&mut self, line_height: f32, letter_spacing_pt: f32) {
+        self.grid
+            .set_font_metrics(&self.device, &self.queue, line_height, letter_spacing_pt);
+    }
+
+    /// Changes the weight of normal and bold text. Every row is drawn again; the glyph
+    /// atlas is built again only if the cell changed.
+    pub fn set_font_weights(&mut self, weights: Weights) {
+        self.grid
+            .set_font_weights(&self.device, &self.queue, weights);
     }
 
     /// Changes the OpenType features of the font (`liga`, `-calt`...). The glyph atlas

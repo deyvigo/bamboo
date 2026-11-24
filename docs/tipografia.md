@@ -12,7 +12,7 @@ La primera `font-family` es la principal; las siguientes se consultan en orden c
 
 Las familias se buscan por nombre en `/System/Library/Fonts`, `/Library/Fonts` y `~/Library/Fonts` (y sus subcarpetas); si ninguna existe se usa Menlo. Una familia de respaldo no se abre hasta que un carácter la necesita, así que una sesión de texto normal no gasta memoria en ellas. `utrr +list-fonts` lista las disponibles.
 
-> **Límites del respaldo:** la fuente que da el sistema se dibuja con CoreText, con una sola cara (sin su negrita ni su cursiva), sin ligaduras ni `font-features`, y al tamaño de la celda de la principal. Las fuentes variables se dibujan con su peso por defecto: la negrita real de una variable llega en H5.5.
+> **Límites del respaldo:** la fuente que da el sistema se dibuja con CoreText, con una sola cara (sin su negrita ni su cursiva), sin ligaduras ni `font-features`, y al tamaño de la celda de la principal. Los pesos no los cambian: solo valen para las fuentes que se abren por `font-family`.
 
 ## Ligaduras
 
@@ -49,9 +49,20 @@ Ejemplo de prueba: `echo '-> => != === >= <= |>'`.
 | Clave | Efecto |
 |---|---|
 | `font-size` | Tamaño en puntos; cambia en caliente con `increase_font_size` / `decrease_font_size` / `reset_font_size` |
-| `font-weight`, `font-weight-bold` | Pesos normal y negrita |
-| `line-height` | Multiplicador de altura de línea |
-| `letter-spacing` | Espaciado extra por celda |
+| `font-weight`, `font-weight-bold` | Pesos del texto normal y de la negrita: un nombre (`light`, `medium`, `semibold`…) o un entero de 1 a 1000. En caliente |
+| `line-height` | Multiplica la altura de la celda (0.5 a 3); el resto se reparte arriba y abajo del texto. Cambia las filas, en caliente |
+| `letter-spacing` | Puntos que se suman al ancho de la celda (−10 a 50), escalados con la pantalla; el glifo queda centrado. Cambia las columnas, en caliente |
+
+### Pesos
+
+`font-weight` es el peso del texto normal y `font-weight-bold` el de la negrita (y de la negrita cursiva); la cursiva sigue el peso normal.
+
+- **Fuente variable** (con eje `wght`, como `SF NS Mono`): se dibuja con ese eje fijado al peso pedido, recortado al rango del eje. Con los valores por defecto una variable se dibuja a 400 y 700, aunque su peso por defecto sea otro.
+- **Fuente estática**: se usa la cara de la familia, de la misma inclinación, con el peso más cercano al pedido; en un empate, la más pesada. Se tienen en cuenta todas las caras de la familia (`Light`, `Medium`, `SemiBold`…), no solo regular y negrita. Si la familia no tiene cara cursiva se usa la normal.
+- Sin una cara más pesada que la normal, la negrita se ve como el texto normal: no se engrosa el trazo con código.
+- Las familias de respaldo de `font-family` usan los mismos pesos. La fuente del sistema (CoreText) no cambia.
+- La celda no depende del peso: se mide con la cara normal, y el ancho es el de la `M`. Si un cambio de peso cambiara la celda, se reconstruye el atlas; si no, solo se vacía.
+- El shaping se hace con la instancia por defecto de la fuente variable: en una monoespaciada los glifos son los mismos en todos los pesos.
 
 ## Atlas de glifos
 
