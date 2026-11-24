@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+lz4_flex.workspace = true
 tracing.workspace = true
 unicode-width.workspace = true
 vte.workspace = true

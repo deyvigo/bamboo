@@ -4,6 +4,10 @@
 # Run it inside uTrr.
 #   scripts/scroll.sh [lines]       default 300
 #   scripts/scroll.sh 20000         more than the default history (10 000 rows)
+#                                   the history is capped by `scrollback-lines` (10 000)
+#                                   first; to try `scrollback-limit` set `scrollback-lines =
+#                                   1000000` and a low limit such as `scrollback-limit = 100KB`
+#                                   (these short lines take about 15 bytes each once packed)
 #   scripts/scroll.sh follow        keeps printing a line a second, to try reading
 #                                   history while there is new output
 #

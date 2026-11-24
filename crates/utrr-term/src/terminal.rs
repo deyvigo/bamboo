@@ -14,6 +14,9 @@ const TAB_WIDTH: usize = 8;
 /// How many rows of history a terminal keeps until it is told otherwise.
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 
+/// How many bytes of history a terminal keeps until it is told otherwise: 10 MB.
+pub const DEFAULT_SCROLLBACK_LIMIT: usize = 10 * 1024 * 1024;
+
 /// The most bytes of replies kept waiting for the application to write them to the
 /// shell. A program that asks questions without ever reading the answers cannot make
 /// the terminal grow.
@@ -255,7 +258,7 @@ impl Terminal {
             cursor_style: CursorStyle::DEFAULT,
             default_cursor_style: CursorStyle::DEFAULT,
             damaged: vec![true; rows],
-            history: History::new(DEFAULT_SCROLLBACK_LINES),
+            history: History::new(DEFAULT_SCROLLBACK_LINES, DEFAULT_SCROLLBACK_LIMIT),
             display_offset: 0,
             selection: None,
             pen: Style::default(),
@@ -367,9 +370,34 @@ impl Terminal {
     /// oldest rows at once; `0` keeps none.
     pub fn set_scrollback_lines(&mut self, lines: usize) {
         self.history.set_cap(lines);
+        self.keep_view_inside_history();
+    }
+
+    /// The most bytes of history kept.
+    pub fn scrollback_limit(&self) -> usize {
+        self.history.limit()
+    }
+
+    /// Sets the most bytes of history kept (`scrollback-limit`). Lowering it drops the
+    /// oldest rows at once; `0` keeps none. The history is compressed, so a byte is
+    /// worth several bytes of text.
+    pub fn set_scrollback_limit(&mut self, bytes: usize) {
+        self.history.set_limit(bytes);
+        self.keep_view_inside_history();
+    }
+
+    /// What the history takes, as `scrollback-limit` counts it.
+    pub fn history_bytes(&self) -> usize {
+        self.history.bytes()
+    }
+
+    fn keep_view_inside_history(&mut self) {
         if self.display_offset > self.history.len() {
             self.display_offset = self.history.len();
             self.damage_all();
+        }
+        if self.display_offset == 0 {
+            self.history.release_cache();
         }
     }
 
@@ -430,6 +458,10 @@ impl Terminal {
             return false;
         }
         self.display_offset = offset;
+        if offset == 0 {
+            // Back on the live screen nothing reads the history: the decompressed blocks go.
+            self.history.release_cache();
+        }
         self.damage_all();
         true
     }
@@ -971,6 +1003,7 @@ impl Terminal {
         // The alternate screen has no history to look at: the view goes back to the live
         // screen, and the history is as it was when the program leaves.
         self.display_offset = 0;
+        self.history.release_cache();
         self.selection = None;
         self.damage_all();
     }
@@ -4192,6 +4225,46 @@ mod tests {
         assert_eq!(terminal.history_len(), 0, "zero keeps nothing");
         assert_eq!(terminal.scrollback_lines(), 0);
         assert!(!terminal.scroll_up(1));
+    }
+
+    #[test]
+    fn the_limit_in_bytes_keeps_the_last_rows_and_zero_keeps_none() {
+        let mut terminal = numbered();
+        assert_eq!(terminal.scrollback_limit(), DEFAULT_SCROLLBACK_LIMIT);
+        let bytes = terminal.history_bytes();
+        assert!(bytes > 0 && bytes < 1000, "{bytes} bytes");
+        terminal.set_scrollback_limit(bytes / 2);
+        assert!(
+            terminal.history_len() < 7,
+            "lowering drops the oldest at once"
+        );
+        assert!(terminal.history_bytes() <= bytes / 2);
+        let kept = terminal.history_len();
+        terminal.set_scrollback_limit(DEFAULT_SCROLLBACK_LIMIT);
+        assert_eq!(terminal.history_len(), kept, "raising adds nothing");
+        terminal.set_scrollback_limit(0);
+        assert_eq!((terminal.history_len(), terminal.history_bytes()), (0, 0));
+        feed(&mut terminal, "\r\nl12\r\nl13");
+        assert_eq!(terminal.history_len(), 0, "zero keeps nothing");
+        assert!(!terminal.scroll_up(1));
+    }
+
+    #[test]
+    fn lowering_the_limit_keeps_the_view_inside_the_history() {
+        let mut terminal = numbered();
+        terminal.scroll_to_top();
+        assert!(terminal.display_offset() > 0);
+        terminal.set_scrollback_limit(0);
+        assert_eq!(terminal.display_offset(), 0);
+        assert_eq!(view(&terminal), ["l7", "l8", "l9"]);
+    }
+
+    #[test]
+    fn clearing_the_scrollback_gives_back_its_bytes() {
+        let mut terminal = numbered();
+        assert!(terminal.history_bytes() > 0);
+        feed(&mut terminal, "\x1b[3J");
+        assert_eq!(terminal.history_bytes(), 0);
     }
 
     #[test]

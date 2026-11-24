@@ -26,6 +26,8 @@ pub struct Settings {
     pub letter_spacing_pt: f32,
     /// The most rows of history kept (`scrollback-lines`).
     pub scrollback_lines: usize,
+    /// The most bytes of history kept, compressed (`scrollback-limit`).
+    pub scrollback_limit: usize,
     /// From how many lines a paste asks for confirmation; `0` never asks.
     pub paste_warn_lines: usize,
     /// The background of the selected cells (`selection-background`).
@@ -175,7 +177,8 @@ impl Settings {
             font_family: self.font_family != new.font_family,
             font_features: self.font_features != new.font_features,
             ligatures_cursor: self.break_ligatures_at_cursor != new.break_ligatures_at_cursor,
-            scrollback: self.scrollback_lines != new.scrollback_lines,
+            scrollback: self.scrollback_lines != new.scrollback_lines
+                || self.scrollback_limit != new.scrollback_limit,
             paste_warn: self.paste_warn_lines != new.paste_warn_lines,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
@@ -208,6 +211,7 @@ impl Settings {
             line_height: config.line_height,
             letter_spacing_pt: config.letter_spacing,
             scrollback_lines: config.scrollback_lines as usize,
+            scrollback_limit: usize::try_from(config.scrollback_limit).unwrap_or(usize::MAX),
             paste_warn_lines: config.paste_warn_lines as usize,
             selection: rgb(config.selection_background()),
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
@@ -394,6 +398,26 @@ mod tests {
         assert!(
             default
                 .diff(&settings("scrollback-lines = 10000\n"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_scrollback_limit_comes_from_the_file_and_is_reported_with_the_lines() {
+        let default = settings("");
+        assert_eq!(default.scrollback_limit, 10 << 20);
+        let custom = settings("scrollback-limit = 2MB\n");
+        assert_eq!(custom.scrollback_limit, 2 << 20);
+        assert_eq!(
+            default.diff(&custom),
+            Changes {
+                scrollback: true,
+                ..Changes::default()
+            }
+        );
+        assert!(
+            default
+                .diff(&settings("scrollback-limit = 10MB\n"))
                 .is_empty()
         );
     }

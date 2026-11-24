@@ -1,7 +1,7 @@
-//! The history costs what its text costs: nothing when it is empty, the cells of a row
-//! without its trailing blanks, and no more than its cap however much is written. Lives in
-//! its own test binary because `dhat` installs a global allocator and allows one profiler
-//! at a time.
+//! The history is compressed (H6.3): 10 000 rows of 200 columns take at most 8 MB, even
+//! with the text that compresses worst; it costs nothing when empty, and it never takes
+//! more than its caps however much is written. Lives in its own test binary because
+//! `dhat` installs a global allocator and allows one profiler at a time.
 
 use utrr_term::{Processor, Terminal};
 
@@ -9,69 +9,134 @@ use utrr_term::{Processor, Terminal};
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
 const COLS: usize = 200;
-/// The bytes of one cell.
-const CELL: usize = 8;
-/// What the queue of rows may take besides the cells: one 16-byte slot per row, with the
-/// room a growing queue leaves free (up to twice the rows).
-const SLOTS: usize = 2 * 16 * 10_000;
+const ROWS: usize = 10_000;
+const BUDGET: usize = 8 * 1024 * 1024;
 
-/// `lines` rows of `width` characters.
-fn text(lines: usize, width: usize) -> Vec<u8> {
-    let line = format!("{}\r\n", "x".repeat(width));
-    line.repeat(lines).into_bytes()
+/// A cheap, repeatable stream of numbers.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+/// `lines` rows that fill the screen's width, from `pick`.
+fn rows(lines: usize, mut pick: impl FnMut(&mut Rng) -> char) -> Vec<u8> {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut out = String::new();
+    for _ in 0..lines {
+        // A wide character takes two columns.
+        let mut width = 0;
+        while width < COLS {
+            let ch = pick(&mut rng);
+            width += if ch.is_ascii() { 1 } else { 2 };
+            if width <= COLS {
+                out.push(ch);
+            }
+        }
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
+fn letter(rng: &mut Rng) -> char {
+    (b'a' + (rng.next() % 26) as u8) as char
+}
+
+fn wide(rng: &mut Rng) -> char {
+    char::from_u32(0x4e00 + (rng.next() % 3000) as u32).unwrap()
 }
 
 #[test]
-fn the_history_costs_what_its_text_costs_and_never_more_than_its_cap() {
+fn the_history_is_small_empty_or_full_and_bounded_by_its_caps() {
     let _profiler = dhat::Profiler::builder().testing().build();
+    let processor = &mut Processor::new();
+    let letters = rows(ROWS + 100, letter);
+    let wides = rows(ROWS + 100, wide);
+    let long = rows(100_000, letter);
+
+    // Empty: nothing beyond the screen.
     let mut terminal = Terminal::new(24, COLS);
-    let mut processor = Processor::new();
-    let rows = text(10_000, 40);
-    let warm_up = text(3_000, 40);
-    let long = text(100_000, 40);
-    let blank_rows = text(10_000, 0);
-    // The inputs are the test's own memory, not the terminal's.
+    processor.advance(&mut terminal, b"warm up\r\n");
+    assert_eq!(terminal.history_len(), 0);
+    assert_eq!(terminal.history_bytes(), 0);
+
+    // 10 000 rows of random letters, then of random wide characters (the text that
+    // compresses worst): the heap the history holds stays inside the budget.
+    for (name, input) in [("letters", &letters), ("wide characters", &wides)] {
+        let mut terminal = Terminal::new(24, COLS);
+        processor.advance(&mut terminal, b"warm up\r\n");
+        let before = dhat::HeapStats::get().curr_bytes;
+        processor.advance(&mut terminal, input);
+        let kept = terminal.history_len();
+        assert!(kept >= ROWS, "{kept} rows kept of {name}");
+        let held = dhat::HeapStats::get().curr_bytes - before;
+        assert!(held <= BUDGET, "{kept} rows of {name} hold {held} bytes");
+        assert!(terminal.history_bytes() <= held);
+        println!("{name}: {kept} rows, {held} bytes of heap");
+    }
+
+    // Reading the history, block after block, takes memory for two blocks and gives it
+    // back on the way down; a view that stays in one place reserves nothing more.
+    let mut terminal = Terminal::new(24, COLS);
+    processor.advance(&mut terminal, &letters);
+    let live = dhat::HeapStats::get().curr_bytes;
+    terminal.scroll_to_top();
+    let reading = dhat::HeapStats::get().curr_bytes;
+    let mut total = 0;
+    for _ in 0..50 {
+        terminal.scroll_down(500);
+        total += (0..COLS)
+            .filter(|col| terminal.view_cell(0, *col).ch != ' ')
+            .count();
+    }
+    assert!(total > 0);
+    assert!(
+        dhat::HeapStats::get().curr_bytes <= reading + 2 * 128 * COLS * 8 + 64 * 1024,
+        "the cache holds two blocks"
+    );
+    terminal.scroll_to_bottom();
+    assert!(
+        dhat::HeapStats::get().curr_bytes <= live + 1024,
+        "back on the live screen the decompressed blocks are gone"
+    );
+    drop(terminal);
+
+    // Cleared, everything goes.
+    let mut terminal = Terminal::new(24, COLS);
     processor.advance(&mut terminal, b"warm up\r\n");
     let empty = dhat::HeapStats::get().curr_bytes;
-    assert_eq!(terminal.history_len(), 0);
+    processor.advance(&mut terminal, &letters);
+    processor.advance(&mut terminal, b"\x1b[3J");
+    assert_eq!(terminal.history_bytes(), 0);
+    assert!(dhat::HeapStats::get().curr_bytes <= empty + 64 * 1024);
+    drop(terminal);
 
-    // 10 000 rows of 40 characters, on a screen of 200 columns: 40 cells each, not 200.
-    processor.advance(&mut terminal, &rows);
-    let kept = terminal.history_len();
-    assert!(kept >= 9_900, "{kept} rows kept");
-    let extra = dhat::HeapStats::get().curr_bytes - empty;
-    let text_bytes = kept * 40 * CELL;
-    assert!(
-        (text_bytes..text_bytes + SLOTS).contains(&extra),
-        "{kept} rows of 40 characters took {extra} bytes, their text is {text_bytes}"
-    );
-    assert!(
-        extra < kept * COLS * CELL / 3,
-        "far from a row per screen width"
-    );
-
-    // Blank rows cost their slot in the queue and nothing else.
-    let mut blanks = Terminal::new(24, COLS);
-    processor.advance(&mut blanks, b"warm up\r\n");
-    let before = dhat::HeapStats::get().curr_bytes;
-    processor.advance(&mut blanks, &blank_rows);
-    let blank = dhat::HeapStats::get().curr_bytes - before;
-    assert!(blank < SLOTS, "10 000 blank rows took {blank} bytes");
-
-    // However much is written, the history stays inside its cap. The profiler runs one
-    // test at a time, so this goes on in the same one.
-    drop((terminal, blanks));
-    let mut terminal = Terminal::new(24, COLS);
-    terminal.set_scrollback_lines(1_000);
-    processor.advance(&mut terminal, &warm_up);
-    assert_eq!(terminal.history_len(), 1_000);
-    let before = dhat::HeapStats::get().curr_bytes;
-
-    processor.advance(&mut terminal, &long);
-    assert_eq!(terminal.history_len(), 1_000);
-    assert_eq!(
-        dhat::HeapStats::get().curr_bytes,
-        before,
-        "100 000 more lines left the live heap unchanged"
-    );
+    // However much is written, the history stays inside its caps and the heap does not
+    // grow once they are reached.
+    for limit in [None, Some(1024 * 1024)] {
+        let mut terminal = Terminal::new(24, COLS);
+        match limit {
+            Some(bytes) => terminal.set_scrollback_limit(bytes),
+            None => terminal.set_scrollback_lines(1_000),
+        }
+        processor.advance(&mut terminal, &letters);
+        let before = dhat::HeapStats::get().curr_bytes;
+        let before_len = terminal.history_len();
+        processor.advance(&mut terminal, &long);
+        if limit.is_none() {
+            assert_eq!(terminal.history_len(), 1_000);
+        } else {
+            assert!(terminal.history_bytes() <= 1024 * 1024);
+        }
+        let grown = dhat::HeapStats::get().curr_bytes.saturating_sub(before);
+        assert!(
+            grown <= 256 * 1024,
+            "100 000 more lines grew the heap by {grown} bytes ({limit:?}, was {before_len} rows)"
+        );
+    }
 }
