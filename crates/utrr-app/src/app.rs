@@ -164,6 +164,7 @@ impl Gui {
         renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
         let mut terminal = Terminal::new(rows, cols);
+        terminal.set_scrollback_lines(settings.scrollback_lines);
         terminal.set_default_cursor_style(settings.cursor_style);
         // What the terminal needs to answer the queries of the programs.
         terminal.set_default_colors(
@@ -353,6 +354,9 @@ impl Gui {
         if changes.blur {
             appearance::set_blur(&self.window, new.blur);
         }
+        if changes.scrollback {
+            lock(&self.terminal).set_scrollback_lines(new.scrollback_lines);
+        }
         if changes.cursor_style {
             lock(&self.terminal).set_default_cursor_style(new.cursor_style);
             self.restart_blink();
@@ -540,8 +544,27 @@ impl Gui {
         let Some(key) = translate_key(event, mods) else {
             return;
         };
-        let modes = pointer::key_modes(lock(&self.terminal).input_modes());
+        let (input_modes, alternate, rows) = {
+            let terminal = lock(&self.terminal);
+            (
+                terminal.input_modes(),
+                terminal.alternate_screen(),
+                terminal.rows(),
+            )
+        };
+        // The keys that move through the history are ours and do not reach the shell.
+        if let Some(action) = utrr_input::scroll_key(key, mods, alternate, rows) {
+            if pointer::apply_scroll(action, &mut lock(&self.terminal)) {
+                self.window.request_redraw();
+            }
+            return;
+        }
+        let modes = pointer::key_modes(input_modes);
         if let Some(bytes) = utrr_input::encode(key, mods, modes) {
+            // What is typed is shown where it is typed: back to the live screen.
+            if lock(&self.terminal).scroll_to_bottom() {
+                self.window.request_redraw();
+            }
             self.write_to_shell(&bytes);
         }
     }
@@ -592,13 +615,26 @@ impl Gui {
     }
 
     fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        let lines = match delta {
-            MouseScrollDelta::LineDelta(_, y) => y,
+        let (lines, notch) = match delta {
+            MouseScrollDelta::LineDelta(_, y) => (y, true),
             MouseScrollDelta::PixelDelta(position) => {
                 let height = self.renderer.cell_metrics().height.max(1);
-                (position.y / f64::from(height)) as f32
+                ((position.y / f64::from(height)) as f32, false)
             }
         };
+        let (modes, alternate) = {
+            let terminal = lock(&self.terminal);
+            (terminal.input_modes(), terminal.alternate_screen())
+        };
+        if pointer::wheel_scrolls_history(modes, alternate) {
+            let rows = self.pointer.wheel(pointer::history_rows(lines, notch));
+            if let Some(action) = pointer::wheel_action(rows)
+                && pointer::apply_scroll(action, &mut lock(&self.terminal))
+            {
+                self.window.request_redraw();
+            }
+            return;
+        }
         let lines = self.pointer.wheel(lines);
         if lines == 0 {
             return;
@@ -607,10 +643,6 @@ impl Gui {
             .cell_under_pointer()
             .or(self.pointer.cell())
             .unwrap_or((0, 0));
-        let (modes, alternate) = {
-            let terminal = lock(&self.terminal);
-            (terminal.input_modes(), terminal.alternate_screen())
-        };
         let bytes = pointer::wheel_bytes(lines, cell, self.key_modifiers(), modes, alternate);
         if !bytes.is_empty() {
             self.write_to_shell(&bytes);

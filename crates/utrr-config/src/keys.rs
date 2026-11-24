@@ -56,7 +56,6 @@ pub(crate) const PENDING: &[&str] = &[
     "shell-integration",
     "working-directory",
     "macos-option-as-alt",
-    "scrollback-lines",
     "scrollback-limit",
     "keybind",
     "keybind-sequence-timeout",
@@ -158,6 +157,9 @@ fn number(text: &str, range: std::ops::RangeInclusive<f32>) -> Result<f32, Inval
         .filter(|value: &f32| value.is_finite() && range.contains(value))
         .ok_or(Invalid)
 }
+
+/// The most rows of history `scrollback-lines` takes.
+const SCROLLBACK_MAX: u32 = 1_000_000;
 
 /// The intensity `background-blur = true` stands for, the one Ghostty uses.
 const BLUR_TRUE: u32 = 20;
@@ -311,6 +313,20 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.letter_spacing = Config::default().letter_spacing,
         show: |config| vec![config.letter_spacing.to_string()],
+    },
+    Key {
+        name: "scrollback-lines",
+        description: "How many lines of history are kept for scrolling back. The oldest go first; 0 keeps none. Lines are only stored when something is written, so a high number costs nothing until it is used.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a whole number from 0 to 1000000",
+        template: "scrollback-lines = 10000",
+        apply: |config, value| {
+            config.scrollback_lines = integer(value, SCROLLBACK_MAX)?;
+            Ok(())
+        },
+        reset: |config| config.scrollback_lines = Config::default().scrollback_lines,
+        show: |config| vec![config.scrollback_lines.to_string()],
     },
     Key {
         name: "theme",

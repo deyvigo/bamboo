@@ -43,6 +43,8 @@ Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funci
 | `alt+backspace` | `send_text:\x1b\x7f` (borra la palabra anterior en zsh) |
 | `cmd+left` / `cmd+right` | `send_text:\x01` / `send_text:\x05` (inicio y fin de la línea) |
 | `alt+left` / `alt+right` | `send_text:\x1bb` / `send_text:\x1bf` (palabra anterior y siguiente) |
+| `shift+pageup` / `shift+pagedown` | `scroll_up` / `scroll_down` (una página: las filas de la pantalla menos una) |
+| `cmd+home` / `cmd+end` | `scroll_to_top` / `scroll_to_bottom` |
 | `cmd+k` | `clear_screen` |
 | `cmd+f` | `search` |
 | `cmd+shift+up` / `cmd+shift+down` | `jump_to_prompt:-1` / `jump_to_prompt:+1` |
@@ -52,6 +54,12 @@ Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funci
 | `cmd+q` | `quit` |
 
 En Linux, `cmd` se sustituye por `ctrl+shift`.
+
+### Historial
+
+El historial de la pantalla principal se recorre con la rueda (una muesca son 3 filas), con el trackpad (una fila por cada alto de celda recorrido) y con los atajos `scroll_*` de arriba. Mientras lees, la salida nueva no mueve lo que ves; al teclear algo que va al shell, o con `cmd+end`, la vista vuelve al final. En la pantalla alternativa (`vim`, `less`) no hay historial: la rueda envía flechas y los atajos de arriba llegan a la aplicación. Con el ratón reportado, la rueda va a la aplicación.
+
+> **Hoy, los cuatro atajos de desplazamiento son fijos.** `keybind` llega con el incremento 7, y entonces `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` podrán asignarse y desactivarse como el resto.
 
 ## Acciones disponibles
 

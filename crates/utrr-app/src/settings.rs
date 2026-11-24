@@ -24,6 +24,8 @@ pub struct Settings {
     pub line_height: f32,
     /// Width added to a cell, in points (`letter-spacing`).
     pub letter_spacing_pt: f32,
+    /// The most rows of history kept (`scrollback-lines`).
+    pub scrollback_lines: usize,
     /// Horizontal and vertical window padding, in points.
     pub padding_pt: (f32, f32),
     pub background: Rgb,
@@ -128,6 +130,8 @@ pub struct Changes {
     pub font_family: bool,
     pub font_features: bool,
     pub ligatures_cursor: bool,
+    /// The size of the history.
+    pub scrollback: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -164,6 +168,7 @@ impl Settings {
             font_family: self.font_family != new.font_family,
             font_features: self.font_features != new.font_features,
             ligatures_cursor: self.break_ligatures_at_cursor != new.break_ligatures_at_cursor,
+            scrollback: self.scrollback_lines != new.scrollback_lines,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -194,6 +199,7 @@ impl Settings {
             },
             line_height: config.line_height,
             letter_spacing_pt: config.letter_spacing,
+            scrollback_lines: config.scrollback_lines as usize,
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
             foreground: rgb(config.foreground),
@@ -357,6 +363,28 @@ mod tests {
                 font_weight: true,
                 ..Changes::default()
             }
+        );
+    }
+
+    // --- scrollback (H6.1) ---
+
+    #[test]
+    fn the_scrollback_comes_from_the_file_and_is_reported_apart() {
+        let default = settings("");
+        assert_eq!(default.scrollback_lines, 10_000);
+        let custom = settings("scrollback-lines = 500\n");
+        assert_eq!(custom.scrollback_lines, 500);
+        assert_eq!(
+            default.diff(&custom),
+            Changes {
+                scrollback: true,
+                ..Changes::default()
+            }
+        );
+        assert!(
+            default
+                .diff(&settings("scrollback-lines = 10000\n"))
+                .is_empty()
         );
     }
 
@@ -639,6 +667,7 @@ mod tests {
                 font_family: false,
                 font_features: false,
                 ligatures_cursor: false,
+                scrollback: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,

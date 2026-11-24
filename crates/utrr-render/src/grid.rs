@@ -710,7 +710,7 @@ impl GridRenderer {
     /// repeats.
     fn wanted_breaks(&self, terminal: &Terminal) -> Vec<(usize, usize)> {
         let mut cells = self.external_breaks.clone();
-        if self.break_at_cursor && terminal.cursor_visible() {
+        if self.break_at_cursor && terminal.cursor_visible() && terminal.display_offset() == 0 {
             cells.push(terminal.cursor());
         }
         cells.sort_unstable();
@@ -870,7 +870,8 @@ impl GridRenderer {
             cursor_col
         };
         let cursor_row_rebuilt = self.dirty_rows.contains(&cursor_row);
-        self.cursor_visible = terminal.cursor_visible();
+        // A view scrolled back shows no cell of the live screen, so there is no cursor.
+        self.cursor_visible = terminal.cursor_visible() && terminal.display_offset() == 0;
         self.cursor_blinks = terminal.cursor_style().blinking;
         let key = CursorKey {
             row: cursor_row,
@@ -970,7 +971,7 @@ impl GridRenderer {
         let glyphs = self.shaped_row.get(col).copied().unwrap_or_default();
         let settings = &self.settings;
         let (default_fg, default_bg) = self.default_colors();
-        let cell = terminal.grid().cell(row, col);
+        let cell = terminal.view_cell(row, col);
         let mut look = CellLook::new(
             terminal.styles().get(cell.style),
             default_fg,
@@ -1050,16 +1051,12 @@ impl GridRenderer {
         self.shaped_row.resize(cols, CellGlyphs::default());
         let mut start = 0;
         while start < cols {
-            let face = face_of(
-                terminal
-                    .styles()
-                    .get(terminal.grid().cell(row, start).style),
-            );
+            let face = face_of(terminal.styles().get(terminal.view_cell(row, start).style));
             self.run_chars.clear();
             self.run_wide.clear();
             let mut end = start;
             while end < cols {
-                let cell = terminal.grid().cell(row, end);
+                let cell = terminal.view_cell(row, end);
                 let style = terminal.styles().get(cell.style);
                 if face_of(style) != face {
                     break;
@@ -3881,6 +3878,138 @@ mod gpu_tests {
             .grid
             .set_font_weights(&harness.device, &harness.queue, Weights::DEFAULT);
         assert!(harness.frame().cell(0, 0) == before);
+    }
+
+    // --- the scrolled view (H6.1) ---
+
+    /// The lines `l0` to `l9` of a screen of 3 rows, with the cursor hidden: seven are in
+    /// the history and three on the screen.
+    const LINES: &str = "\x1b[?25ll0\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8\r\nl9";
+
+    #[test]
+    fn a_scrolled_view_draws_the_history_like_the_live_screen_would() {
+        let mut harness = harness!(3, 12);
+        harness.feed(LINES);
+        let live = harness.frame();
+        assert!(harness.terminal.scroll_to_top());
+        let top = harness.frame();
+        let mut reference = harness!(3, 12);
+        let expected = reference.frame_after("\x1b[?25ll0\r\nl1\r\nl2");
+        for row in 0..3 {
+            for col in 0..12 {
+                assert!(
+                    top.cell(row, col) == expected.cell(row, col),
+                    "history row {row}, column {col}"
+                );
+            }
+        }
+        assert!(
+            (0..3).any(|row| top.cell(row, 1) != live.cell(row, 1)),
+            "it is not the live screen"
+        );
+        // Back at the bottom the live screen is drawn again, as it was.
+        assert!(harness.terminal.scroll_to_bottom());
+        let again = harness.frame();
+        for row in 0..3 {
+            for col in 0..12 {
+                assert!(
+                    again.cell(row, col) == live.cell(row, col),
+                    "live row {row}, column {col}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_view_in_the_middle_mixes_history_and_screen() {
+        let mut harness = harness!(3, 12);
+        harness.feed(LINES);
+        harness.terminal.scroll_up(1);
+        let frame = harness.frame();
+        let mut reference = harness!(3, 12);
+        let expected = reference.frame_after("\x1b[?25ll6\r\nl7\r\nl8");
+        for row in 0..3 {
+            assert!(frame.cell(row, 1) == expected.cell(row, 1), "row {row}");
+        }
+    }
+
+    #[test]
+    fn the_cursor_is_not_drawn_while_the_view_is_scrolled_back() {
+        let mut harness = harness!(3, 12);
+        harness.feed("l0\r\nl1\r\nl2\r\nl3\r\nl4");
+        let live = harness.frame();
+        let drawn: usize = (0..3)
+            .flat_map(|row| (0..12).map(move |col| (row, col)))
+            .map(|(row, col)| cursor_pixels(&live.cell(row, col)))
+            .sum();
+        assert!(drawn > 0, "the cursor is on the live screen");
+        assert!(harness.terminal.scroll_up(1));
+        let back = harness.frame();
+        for row in 0..3 {
+            for col in 0..12 {
+                assert_eq!(cursor_pixels(&back.cell(row, col)), 0, "({row}, {col})");
+            }
+        }
+        harness.terminal.scroll_to_bottom();
+        let bottom = harness.frame();
+        let drawn: usize = (0..3)
+            .flat_map(|row| (0..12).map(move |col| (row, col)))
+            .map(|(row, col)| cursor_pixels(&bottom.cell(row, col)))
+            .sum();
+        assert!(drawn > 0, "the cursor is back");
+    }
+
+    #[test]
+    fn output_while_reading_the_history_leaves_the_view_alone() {
+        let mut harness = harness!(3, 12);
+        harness.feed(LINES);
+        harness.terminal.scroll_up(3);
+        let before = harness.frame();
+        harness.feed("\r\nl10\r\nl11");
+        let after = harness.frame();
+        for row in 0..3 {
+            for col in 0..12 {
+                assert!(
+                    after.cell(row, col) == before.cell(row, col),
+                    "row {row}, column {col}"
+                );
+            }
+        }
+        // Following it again shows the new lines.
+        harness.terminal.scroll_to_bottom();
+        let live = harness.frame();
+        let mut reference = harness!(3, 12);
+        let expected = reference.frame_after("\x1b[?25ll9\r\nl10\r\nl11");
+        assert!(live.cell(2, 1) == expected.cell(2, 1));
+    }
+
+    #[test]
+    fn a_stored_row_keeps_its_colors_in_the_view() {
+        let mut harness = harness!(3, 12);
+        harness.feed("\x1b[?25l\x1b[31mred\x1b[0m\r\n\r\n\r\n\r\n");
+        harness.terminal.scroll_to_top();
+        let frame = harness.frame();
+        let mut reference = harness!(3, 12);
+        let expected = reference.frame_after("\x1b[?25l\x1b[31mred\x1b[0m\r\n\r\n");
+        assert!(frame.cell(0, 0) == expected.cell(0, 0));
+        assert!(!all_equal(&frame.cell(0, 0), BACKGROUND), "it has ink");
+    }
+
+    #[test]
+    fn scrolling_the_view_redraws_every_row_and_nothing_else_is_rebuilt() {
+        let mut harness = harness!(3, 12);
+        harness.feed(LINES);
+        let _ = harness.frame();
+        let rebuilds = harness.grid.atlas_rebuilds;
+        harness.terminal.scroll_up(1);
+        harness.grid.reset_stats();
+        let _ = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 3);
+        assert_eq!(harness.grid.atlas_rebuilds, rebuilds, "the atlas stays");
+        // Drawing the same view again rebuilds nothing.
+        harness.grid.reset_stats();
+        let _ = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
     }
 
     #[test]

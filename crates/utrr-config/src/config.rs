@@ -88,6 +88,8 @@ pub struct Config {
     pub line_height: f32,
     /// Width added to every cell, in points.
     pub letter_spacing: f32,
+    /// The most rows of history kept; `0` keeps none.
+    pub scrollback_lines: u32,
     pub background: Color,
     pub foreground: Color,
     /// `None` follows the foreground.
@@ -152,6 +154,7 @@ impl Default for Config {
             font_weight_bold: 700,
             line_height: 1.0,
             letter_spacing: 0.0,
+            scrollback_lines: 10_000,
             background: Color::from_hex(0x1a1b26),
             foreground: Color::from_hex(0xc0caf5),
             cursor_color: None,
@@ -183,6 +186,7 @@ mod tests {
         assert_eq!(config.font_size, 14.0);
         assert_eq!((config.font_weight, config.font_weight_bold), (400, 700));
         assert_eq!((config.line_height, config.letter_spacing), (1.0, 0.0));
+        assert_eq!(config.scrollback_lines, 10_000);
         assert_eq!(config.background, Color::from_hex(0x1a1b26));
         assert_eq!(config.foreground, Color::from_hex(0xc0caf5));
         assert_eq!(config.cursor_color(), Color::from_hex(0xc0caf5));
