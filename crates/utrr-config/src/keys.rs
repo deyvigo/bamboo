@@ -41,10 +41,6 @@ pub(crate) struct Key {
 /// Keys of `configuracion.md` that uTrr does not apply yet. They are accepted and ignored
 /// without a warning, so a file copied from the documentation does not fill the log.
 pub(crate) const PENDING: &[&str] = &[
-    "font-weight",
-    "font-weight-bold",
-    "line-height",
-    "letter-spacing",
     "selection-background",
     "window-save-state",
     "tab-bar-height",
@@ -121,6 +117,46 @@ fn boolean(text: &str) -> Result<bool, Invalid> {
         "false" => Ok(false),
         _ => Err(Invalid),
     }
+}
+
+/// The weight names, from the CSS scale.
+const WEIGHTS: [(&str, u16); 9] = [
+    ("thin", 100),
+    ("extralight", 200),
+    ("light", 300),
+    ("regular", 400),
+    ("medium", 500),
+    ("semibold", 600),
+    ("bold", 700),
+    ("extrabold", 800),
+    ("black", 900),
+];
+
+/// A weight: a name of [`WEIGHTS`] or a whole number from 1 to 1000.
+fn weight(text: &str) -> Result<u16, Invalid> {
+    if let Some((_, value)) = WEIGHTS.iter().find(|(name, _)| *name == text) {
+        return Ok(*value);
+    }
+    text.parse()
+        .ok()
+        .filter(|value| (1..=1000).contains(value))
+        .ok_or(Invalid)
+}
+
+/// The text that [`weight`] reads back: the name if the value has one.
+fn weight_text(value: u16) -> String {
+    WEIGHTS
+        .iter()
+        .find(|(_, weight)| *weight == value)
+        .map_or_else(|| value.to_string(), |(name, _)| (*name).to_string())
+}
+
+/// A finite number inside `range`.
+fn number(text: &str, range: std::ops::RangeInclusive<f32>) -> Result<f32, Invalid> {
+    text.parse()
+        .ok()
+        .filter(|value: &f32| value.is_finite() && range.contains(value))
+        .ok_or(Invalid)
 }
 
 /// The intensity `background-blur = true` stands for, the one Ghostty uses.
@@ -219,6 +255,62 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.font_size = Config::default().font_size,
         show: |config| vec![config.font_size.to_string()],
+    },
+    Key {
+        name: "font-weight",
+        description: "The weight of normal text: a name (thin, extralight, light, regular, medium, semibold, bold, extrabold, black) or a number. A variable font is drawn at that weight; another font uses the face of the family closest to it.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a weight name or a whole number from 1 to 1000",
+        template: "font-weight = regular",
+        apply: |config, value| {
+            config.font_weight = weight(value)?;
+            Ok(())
+        },
+        reset: |config| config.font_weight = Config::default().font_weight,
+        show: |config| vec![weight_text(config.font_weight)],
+    },
+    Key {
+        name: "font-weight-bold",
+        description: "The weight of bold text, with the same values as font-weight.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a weight name or a whole number from 1 to 1000",
+        template: "font-weight-bold = bold",
+        apply: |config, value| {
+            config.font_weight_bold = weight(value)?;
+            Ok(())
+        },
+        reset: |config| config.font_weight_bold = Config::default().font_weight_bold,
+        show: |config| vec![weight_text(config.font_weight_bold)],
+    },
+    Key {
+        name: "line-height",
+        description: "Multiplies the height of a line: 1 is the height of the font, 1.2 leaves more room between lines. The extra space is split above and below the text.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0.5 to 3",
+        template: "line-height = 1",
+        apply: |config, value| {
+            config.line_height = number(value, 0.5..=3.0)?;
+            Ok(())
+        },
+        reset: |config| config.line_height = Config::default().line_height,
+        show: |config| vec![config.line_height.to_string()],
+    },
+    Key {
+        name: "letter-spacing",
+        description: "Width added to every cell, in points. It can be negative to bring the letters closer.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from -10 to 50",
+        template: "letter-spacing = 0",
+        apply: |config, value| {
+            config.letter_spacing = number(value, -10.0..=50.0)?;
+            Ok(())
+        },
+        reset: |config| config.letter_spacing = Config::default().letter_spacing,
+        show: |config| vec![config.letter_spacing.to_string()],
     },
     Key {
         name: "theme",

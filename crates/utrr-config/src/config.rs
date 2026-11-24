@@ -80,6 +80,14 @@ pub struct Config {
     pub font_ligatures_cursor: LigaturesCursor,
     /// Font size in points.
     pub font_size: f32,
+    /// The weight of normal text, from 1 to 1000 (400 is regular).
+    pub font_weight: u16,
+    /// The weight of bold text, from 1 to 1000 (700 is bold).
+    pub font_weight_bold: u16,
+    /// Multiplies the height of a cell.
+    pub line_height: f32,
+    /// Width added to every cell, in points.
+    pub letter_spacing: f32,
     pub background: Color,
     pub foreground: Color,
     /// `None` follows the foreground.
@@ -140,6 +148,10 @@ impl Default for Config {
             font_features: default_features(),
             font_ligatures_cursor: LigaturesCursor::Keep,
             font_size: 14.0,
+            font_weight: 400,
+            font_weight_bold: 700,
+            line_height: 1.0,
+            letter_spacing: 0.0,
             background: Color::from_hex(0x1a1b26),
             foreground: Color::from_hex(0xc0caf5),
             cursor_color: None,
@@ -169,6 +181,8 @@ mod tests {
     fn the_defaults_are_what_the_application_used_before() {
         let config = Config::default();
         assert_eq!(config.font_size, 14.0);
+        assert_eq!((config.font_weight, config.font_weight_bold), (400, 700));
+        assert_eq!((config.line_height, config.letter_spacing), (1.0, 0.0));
         assert_eq!(config.background, Color::from_hex(0x1a1b26));
         assert_eq!(config.foreground, Color::from_hex(0xc0caf5));
         assert_eq!(config.cursor_color(), Color::from_hex(0xc0caf5));
