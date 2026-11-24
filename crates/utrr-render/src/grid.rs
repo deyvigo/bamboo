@@ -24,6 +24,8 @@ pub struct GridSettings {
     pub background: Rgb,
     pub foreground: Rgb,
     pub cursor: Rgb,
+    /// The background of the selected cells.
+    pub selection: Rgb,
     /// The 256 colors a program picks by index.
     pub palette: Palette,
     /// How much of the default background shows, from 0 to 1. Text, colored backgrounds
@@ -289,6 +291,13 @@ pub(crate) struct GridRenderer {
     /// Cells where a ligature breaks besides the cursor, for example the edge of a
     /// selection.
     external_breaks: Vec<(usize, usize)>,
+    /// The selected columns of each row, both included, as the rows were last built.
+    /// Empty when nothing is selected.
+    applied_selection: Vec<Option<(usize, usize)>>,
+    /// The same, as the terminal has it now; reused from frame to frame.
+    wanted_selection: Vec<Option<(usize, usize)>>,
+    /// Cells of the row being shaped that have a selection edge on their left.
+    run_edges: Vec<usize>,
     /// The cells `(row, col)` where a ligature is broken in the rows as they were last
     /// built, sorted.
     applied_breaks: Vec<(usize, usize)>,
@@ -469,6 +478,9 @@ impl GridRenderer {
             run_wide: Vec::new(),
             break_at_cursor: false,
             external_breaks: Vec::new(),
+            applied_selection: Vec::new(),
+            wanted_selection: Vec::new(),
+            run_edges: Vec::new(),
             applied_breaks: Vec::new(),
             dirty_rows: Vec::with_capacity(settings.rows),
             settings,
@@ -782,6 +794,15 @@ impl GridRenderer {
         self.write_uniforms(queue);
     }
 
+    /// Changes the background of the selected cells. Every row is rebuilt on the next
+    /// frame; the glyph atlas is not touched.
+    pub fn set_selection_color(&mut self, color: Rgb) {
+        if self.settings.selection != color {
+            self.settings.selection = color;
+            self.force_all = true;
+        }
+    }
+
     /// Tells the renderer whether the window has the keyboard focus. Without it the
     /// cursor is drawn as a hollow outline and does not blink.
     pub fn set_focused(&mut self, focused: bool) {
@@ -835,6 +856,7 @@ impl GridRenderer {
             self.write_uniforms(queue);
         }
         self.collect_dirty_rows(terminal);
+        self.collect_selection_rows(terminal);
         self.collect_break_rows(terminal);
         let mut degrade = false;
         let mut index = 0;
@@ -884,6 +906,24 @@ impl GridRenderer {
         if cursor_row_rebuilt || self.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
         }
+    }
+
+    /// Adds to the rows to rebuild the ones whose selected columns changed, and takes the
+    /// new selection as the one the rows are built with.
+    fn collect_selection_rows(&mut self, terminal: &Terminal) {
+        terminal.fill_selection_rows(&mut self.wanted_selection);
+        if self.wanted_selection.is_empty() && self.applied_selection.is_empty() {
+            return;
+        }
+        let at = |rows: &[Option<(usize, usize)>], row: usize| rows.get(row).copied().flatten();
+        for row in 0..self.settings.rows {
+            if at(&self.wanted_selection, row) != at(&self.applied_selection, row)
+                && !self.dirty_rows.contains(&row)
+            {
+                self.dirty_rows.push(row);
+            }
+        }
+        std::mem::swap(&mut self.applied_selection, &mut self.wanted_selection);
     }
 
     /// Adds to the rows to rebuild the ones where a ligature was broken and is not any
@@ -978,6 +1018,16 @@ impl GridRenderer {
             default_bg,
             &settings.palette,
         );
+        let selected = self
+            .applied_selection
+            .get(row)
+            .copied()
+            .flatten()
+            .is_some_and(|(first, last)| (first..=last).contains(&col));
+        if selected {
+            look.bg = settings.selection;
+            look.default_bg = false;
+        }
         if cursor == Some(CursorDraw::Block) && !animated {
             // The block swaps the colors of the cell with the cursor color. An animated
             // block does it in the shader, only inside the animated band.
@@ -1076,8 +1126,19 @@ impl GridRenderer {
                         .filter(|(r, c)| *r == row && (start..end).contains(c))
                         .map(|(_, c)| c - start),
                 );
+                // A ligature that crosses an edge of the selection is drawn apart.
+                self.run_edges.clear();
+                if let Some(Some((first, last))) = self.applied_selection.get(row) {
+                    self.run_edges.extend(
+                        [*first, *last + 1]
+                            .into_iter()
+                            .filter(|edge| (start + 1..end).contains(edge))
+                            .map(|edge| edge - start),
+                    );
+                }
                 let hints = ShapeHints {
                     breaks: &self.run_breaks,
+                    edges: &self.run_edges,
                     wide: &self.run_wide,
                 };
                 self.font
@@ -1342,6 +1403,7 @@ mod gpu_tests {
     const BACKGROUND: Rgb = Rgb::from_hex(0x1a1b26);
     const FOREGROUND: Rgb = Rgb::from_hex(0xc0caf5);
     const CURSOR: Rgb = Rgb::from_hex(0xff9e64);
+    const SELECTION: Rgb = Rgb::from_hex(0x33467c);
     const SCALE: f64 = 2.0;
 
     type Pixel = [u8; 4];
@@ -1409,6 +1471,7 @@ mod gpu_tests {
                 background: BACKGROUND,
                 foreground: FOREGROUND,
                 cursor: CURSOR,
+                selection: SELECTION,
                 palette: Palette::standard(),
                 opacity: 1.0,
             };
@@ -1910,6 +1973,191 @@ mod gpu_tests {
             plain.frame_after("a -> b =>\x1b[1;4H").pixels,
             breaking.frame_after("a -> b =>\x1b[1;4H").pixels
         );
+    }
+
+    // --- selection (H6.2) ---
+
+    use utrr_term::SelectionKind;
+
+    impl Harness {
+        /// Selects from `(row, col)` to `(row, col)` of the view.
+        fn select(&mut self, kind: SelectionKind, from: (usize, usize), to: (usize, usize)) {
+            self.terminal.select_start(kind, from.0, from.1);
+            self.terminal.select_update(to.0, to.1);
+        }
+    }
+
+    #[test]
+    fn selected_cells_take_the_selection_background_and_keep_their_text_color() {
+        let mut harness = harness!(4, 20);
+        let plain = harness.frame_after("hello world");
+        harness.select(SelectionKind::Simple, (0, 2), (0, 6));
+        let marked = harness.frame();
+        for col in 2..=6 {
+            let cell = marked.cell(0, col);
+            assert!(count(&cell, SELECTION) > cell.len() / 2, "col {col}");
+            // A letter still has the text color, over the other background; col 5 is
+            // a space.
+            if col != 5 {
+                assert!(count(&cell, FOREGROUND) > 0, "col {col}");
+            }
+        }
+        for col in [0, 1, 7, 8] {
+            assert_eq!(marked.cell(0, col), plain.cell(0, col), "col {col}");
+        }
+        assert_eq!(marked.cell(1, 3), plain.cell(1, 3));
+    }
+
+    #[test]
+    fn an_empty_cell_inside_the_selection_is_painted_too() {
+        let mut harness = harness!(4, 20);
+        harness.feed("ab");
+        harness.select(SelectionKind::Line, (0, 0), (1, 0));
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(0, 15), SELECTION));
+        assert!(all_equal(&frame.cell(1, 0), SELECTION));
+        assert!(all_equal(&frame.cell(2, 0), BACKGROUND));
+    }
+
+    #[test]
+    fn clearing_the_selection_draws_the_screen_as_it_was() {
+        let mut harness = harness!(4, 20);
+        let plain = harness.frame_after("hello world\r\nsecond");
+        harness.select(SelectionKind::Line, (0, 0), (1, 0));
+        assert_ne!(harness.frame().pixels, plain.pixels);
+        harness.terminal.select_clear();
+        assert_eq!(harness.frame().pixels, plain.pixels);
+    }
+
+    #[test]
+    fn changing_the_selection_draws_again_only_the_rows_whose_range_changed() {
+        let mut harness = harness!(6, 20);
+        harness.feed("a\r\nb\r\nc\r\nd");
+        harness.frame();
+        harness.grid.reset_stats();
+        harness.select(SelectionKind::Simple, (1, 0), (2, 3));
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 2, "rows 1 and 2");
+        // Growing it to row 3 draws row 2 (its end moved) and row 3.
+        harness.grid.reset_stats();
+        harness.terminal.select_update(3, 3);
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 2);
+        // Nothing changed: nothing is drawn.
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+        harness.grid.reset_stats();
+        harness.terminal.select_clear();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 3, "rows 1 to 3");
+    }
+
+    #[test]
+    fn a_selection_does_not_rebuild_the_atlas_or_add_a_draw() {
+        let mut harness = harness!(4, 20);
+        harness.feed("hello");
+        harness.frame();
+        let before = harness.grid.atlas_rebuilds;
+        harness.select(SelectionKind::Line, (0, 0), (0, 0));
+        harness.frame();
+        assert_eq!(harness.grid.atlas_rebuilds, before);
+    }
+
+    #[test]
+    fn a_new_selection_color_repaints_the_selected_cells() {
+        let mut harness = harness!(4, 20);
+        harness.feed("hello");
+        harness.select(SelectionKind::Line, (0, 0), (0, 0));
+        let first = harness.frame();
+        assert!(all_equal(&first.cell(0, 10), SELECTION));
+        let other = Rgb::from_hex(0x884400);
+        harness.grid.set_selection_color(other);
+        let second = harness.frame();
+        assert!(all_equal(&second.cell(0, 10), other));
+        assert!(all_equal(&second.cell(1, 10), BACKGROUND));
+    }
+
+    #[test]
+    fn the_selection_follows_the_view_into_the_history_and_the_cursor_stays_hidden() {
+        let mut harness = harness!(4, 20);
+        for n in 0..10 {
+            harness.feed(&format!("line {n}\r\n"));
+        }
+        harness.terminal.scroll_up(3);
+        harness.select(SelectionKind::Line, (1, 0), (1, 0));
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(1, 15), SELECTION));
+        assert!(all_equal(&frame.cell(0, 15), BACKGROUND));
+        // Back at the bottom the selected row is not on the screen.
+        harness.terminal.scroll_to_bottom();
+        let live = harness.frame();
+        for row in 0..4 {
+            assert!(all_equal(&live.cell(row, 15), BACKGROUND), "row {row}");
+        }
+    }
+
+    /// The cells of the frame between `cols` of `row`, for comparing two frames.
+    fn span(frame: &Frame, row: usize, cols: std::ops::Range<usize>) -> Vec<Vec<Pixel>> {
+        cols.map(|col| frame.cell(row, col)).collect()
+    }
+
+    #[test]
+    fn an_edge_inside_a_ligature_draws_it_apart_and_other_edges_leave_it_whole() {
+        let text = "a -> b";
+        let (Some(mut crossing), Some(mut apart)) =
+            (ligature_harness(4, 24), ligature_harness(4, 24))
+        else {
+            return;
+        };
+        let (Some(mut before), Some(mut whole), Some(mut inside)) = (
+            ligature_harness(4, 24),
+            ligature_harness(4, 24),
+            ligature_harness(4, 24),
+        ) else {
+            return;
+        };
+        apart.grid.set_font_features(&LIGATURES_OFF);
+        let whole_frame = whole.frame_after(text);
+
+        // Cells 0 to 2 are selected: the edge falls between `-` and `>`.
+        crossing.feed(text);
+        crossing.select(SelectionKind::Simple, (0, 0), (0, 2));
+        apart.feed(text);
+        apart.select(SelectionKind::Simple, (0, 0), (0, 2));
+        assert_eq!(crossing.frame().pixels, apart.frame().pixels);
+
+        // Cells 0 and 1 are selected: the edge is before the ligature, which is whole.
+        before.feed(text);
+        before.select(SelectionKind::Simple, (0, 0), (0, 1));
+        let before_frame = before.frame();
+        assert_eq!(span(&before_frame, 0, 2..4), span(&whole_frame, 0, 2..4));
+
+        // The whole ligature is selected: it stays one glyph, over the new background.
+        inside.feed(text);
+        inside.select(SelectionKind::Simple, (0, 2), (0, 3));
+        let inside_frame = inside.frame();
+        let mut other = ligature_harness(4, 24).unwrap();
+        other.grid.set_font_features(&LIGATURES_OFF);
+        other.feed(text);
+        other.select(SelectionKind::Simple, (0, 2), (0, 3));
+        assert_ne!(
+            span(&inside_frame, 0, 2..4),
+            span(&other.frame(), 0, 2..4),
+            "still a ligature"
+        );
+    }
+
+    #[test]
+    fn the_ligature_comes_back_when_the_selection_goes() {
+        let Some(mut harness) = ligature_harness(4, 24) else {
+            return;
+        };
+        let whole = harness.frame_after("a -> b");
+        harness.select(SelectionKind::Simple, (0, 0), (0, 2));
+        assert_ne!(harness.frame().pixels, whole.pixels);
+        harness.terminal.select_clear();
+        assert_eq!(harness.frame().pixels, whole.pixels);
     }
 
     // --- wide characters (H5.3) ---
