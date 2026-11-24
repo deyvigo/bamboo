@@ -4,9 +4,12 @@
 
 use utrr_input::{
     Key, KeyModes, Modifiers, MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel,
-    encode, encode_mouse,
+    ScrollAction, encode, encode_mouse,
 };
-use utrr_term::InputModes;
+use utrr_term::{InputModes, Terminal};
+
+/// How many rows of history one notch of a mouse wheel moves.
+pub const ROWS_PER_NOTCH: f32 = 3.0;
 
 /// The most lines one wheel event can send, so a runaway delta cannot flood the shell.
 const MAX_WHEEL_LINES: i32 = 32;
@@ -176,6 +179,38 @@ pub fn wheel_bytes(
         }
     }
     out
+}
+
+/// Whether the wheel moves the view through the history: on the normal screen, when the
+/// program does not listen to the mouse. Otherwise it is the program's: mouse reports, or
+/// arrow keys on the alternate screen ([`wheel_bytes`]).
+pub fn wheel_scrolls_history(modes: InputModes, alternate_screen: bool) -> bool {
+    !alternate_screen && modes.mouse_level == utrr_term::MouseLevel::None
+}
+
+/// The rows of history a wheel movement of `lines` stands for: a notch of a mouse wheel
+/// (`notch`) is [`ROWS_PER_NOTCH`] rows and a trackpad gives the rows it covers.
+pub fn history_rows(lines: f32, notch: bool) -> f32 {
+    if notch { lines * ROWS_PER_NOTCH } else { lines }
+}
+
+/// The action for `rows` whole rows of wheel (positive is up, towards older output).
+pub fn wheel_action(rows: i32) -> Option<ScrollAction> {
+    match rows {
+        0 => None,
+        rows if rows > 0 => Some(ScrollAction::Up(rows as usize)),
+        rows => Some(ScrollAction::Down(rows.unsigned_abs() as usize)),
+    }
+}
+
+/// Moves the view of `terminal` as `action` says. Says whether it moved.
+pub fn apply_scroll(action: ScrollAction, terminal: &mut Terminal) -> bool {
+    match action {
+        ScrollAction::Up(rows) => terminal.scroll_up(rows),
+        ScrollAction::Down(rows) => terminal.scroll_down(rows),
+        ScrollAction::Top => terminal.scroll_to_top(),
+        ScrollAction::Bottom => terminal.scroll_to_bottom(),
+    }
 }
 
 /// The focus report: `ESC [ I` or `ESC [ O`, only when the program asked for it.
@@ -405,5 +440,107 @@ mod tests {
         assert_eq!(focus_bytes(false, on), Some(&b"\x1b[O"[..]));
         assert_eq!(focus_bytes(true, InputModes::default()), None);
         assert_eq!(focus_bytes(false, InputModes::default()), None);
+    }
+
+    // --- the history (H6.1) ---
+
+    fn terminal_with_history() -> Terminal {
+        let mut terminal = Terminal::new(3, 10);
+        let mut processor = utrr_term::Processor::new();
+        processor.advance(
+            &mut terminal,
+            b"l0\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8\r\nl9",
+        );
+        terminal
+    }
+
+    #[test]
+    fn the_wheel_moves_the_history_only_on_the_normal_screen_without_mouse_reports() {
+        let none = modes(utrr_term::MouseLevel::None, false);
+        assert!(wheel_scrolls_history(none, false));
+        assert!(
+            !wheel_scrolls_history(none, true),
+            "arrows go to the program"
+        );
+        for level in [
+            utrr_term::MouseLevel::Click,
+            utrr_term::MouseLevel::Drag,
+            utrr_term::MouseLevel::Motion,
+        ] {
+            assert!(
+                !wheel_scrolls_history(modes(level, true), false),
+                "{level:?}"
+            );
+        }
+        // Whether `?1007` is on does not matter on the normal screen.
+        let no_scroll = InputModes {
+            alternate_scroll: false,
+            ..none
+        };
+        assert!(wheel_scrolls_history(no_scroll, false));
+    }
+
+    #[test]
+    fn a_notch_is_three_rows_and_the_trackpad_gives_its_own() {
+        assert_eq!(history_rows(1.0, true), 3.0);
+        assert_eq!(history_rows(-2.0, true), -6.0);
+        assert_eq!(history_rows(0.4, false), 0.4);
+        // A trackpad adds up its fractions into whole rows, like the arrows do.
+        let mut pointer = Pointer::default();
+        assert_eq!(pointer.wheel(history_rows(0.4, false)), 0);
+        assert_eq!(pointer.wheel(history_rows(0.4, false)), 0);
+        assert_eq!(pointer.wheel(history_rows(0.4, false)), 1);
+        // And a notch is three rows at once.
+        assert_eq!(pointer.wheel(history_rows(1.0, true)), 3);
+    }
+
+    #[test]
+    fn the_wheel_up_goes_back_and_down_comes_forward() {
+        assert_eq!(wheel_action(3), Some(ScrollAction::Up(3)));
+        assert_eq!(wheel_action(-2), Some(ScrollAction::Down(2)));
+        assert_eq!(wheel_action(0), None);
+    }
+
+    #[test]
+    fn an_action_moves_the_view_and_says_whether_it_did() {
+        let mut terminal = terminal_with_history();
+        assert!(apply_scroll(ScrollAction::Up(2), &mut terminal));
+        assert_eq!(terminal.display_offset(), 2);
+        assert!(apply_scroll(ScrollAction::Down(1), &mut terminal));
+        assert_eq!(terminal.display_offset(), 1);
+        assert!(apply_scroll(ScrollAction::Top, &mut terminal));
+        assert_eq!(terminal.display_offset(), terminal.history_len());
+        assert!(
+            !apply_scroll(ScrollAction::Up(1), &mut terminal),
+            "at the top"
+        );
+        assert!(apply_scroll(ScrollAction::Bottom, &mut terminal));
+        assert_eq!(terminal.display_offset(), 0);
+        assert!(
+            !apply_scroll(ScrollAction::Down(1), &mut terminal),
+            "at the bottom"
+        );
+    }
+
+    #[test]
+    fn a_page_up_shows_the_rows_before_the_screen_with_one_of_context() {
+        // A page is a row short of the screen: from the bottom, one page up leaves the
+        // top row of the live screen as the last one in view.
+        let mut terminal = terminal_with_history();
+        let rows = terminal.rows();
+        let key = utrr_input::scroll_key(
+            Key::PageUp,
+            Modifiers {
+                shift: true,
+                ..NONE
+            },
+            terminal.alternate_screen(),
+            rows,
+        )
+        .unwrap();
+        assert_eq!(key, ScrollAction::Up(2));
+        apply_scroll(key, &mut terminal);
+        assert_eq!(terminal.view_cell(2, 0).ch, 'l', "l7 is the last row now");
+        assert_eq!(terminal.view_cell(2, 1).ch, '7');
     }
 }

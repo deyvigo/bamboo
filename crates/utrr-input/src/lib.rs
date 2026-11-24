@@ -141,6 +141,47 @@ impl Modifiers {
     }
 }
 
+/// What the keys that move the view through the history ask for. The names are the
+/// actions `scroll_up`, `scroll_down`, `scroll_to_top` and `scroll_to_bottom`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollAction {
+    /// Towards older output, by this many rows.
+    Up(usize),
+    /// Towards the live screen, by this many rows.
+    Down(usize),
+    /// To the oldest row.
+    Top,
+    /// To the live screen.
+    Bottom,
+}
+
+/// The scroll action a key press stands for, or `None` when it is not one and goes on to
+/// [`encode`]. Until the shortcuts are configurable these four are fixed: `shift` with
+/// `PageUp` or `PageDown` moves a page (`rows` minus one, so a row of context stays) and
+/// the platform key with `Home` or `End` goes to the top or the bottom. They only exist on
+/// the normal screen: on the alternate one the keys belong to the program.
+pub fn scroll_key(
+    key: Key<'_>,
+    mods: Modifiers,
+    alternate_screen: bool,
+    rows: usize,
+) -> Option<ScrollAction> {
+    if alternate_screen {
+        return None;
+    }
+    let page = rows.saturating_sub(1).max(1);
+    let only = |shift, logo| {
+        mods.shift == shift && mods.logo == logo && !mods.alt && !mods.ctrl && !mods.meta
+    };
+    match key {
+        Key::PageUp if only(true, false) => Some(ScrollAction::Up(page)),
+        Key::PageDown if only(true, false) => Some(ScrollAction::Down(page)),
+        Key::Home if only(false, true) => Some(ScrollAction::Top),
+        Key::End if only(false, true) => Some(ScrollAction::Bottom),
+        _ => None,
+    }
+}
+
 /// Translates a key press into the bytes a terminal application expects.
 ///
 /// Returns `None` when the key produces no input, for example any combination
@@ -323,6 +364,134 @@ fn control_code(ch: char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NO_MODS: Modifiers = Modifiers {
+        shift: false,
+        alt: false,
+        ctrl: false,
+        logo: false,
+        meta: false,
+    };
+
+    #[test]
+    fn the_four_scroll_keys_give_their_actions() {
+        let shift = Modifiers {
+            shift: true,
+            ..NO_MODS
+        };
+        let cmd = Modifiers {
+            logo: true,
+            ..NO_MODS
+        };
+        assert_eq!(
+            scroll_key(Key::PageUp, shift, false, 24),
+            Some(ScrollAction::Up(23))
+        );
+        assert_eq!(
+            scroll_key(Key::PageDown, shift, false, 24),
+            Some(ScrollAction::Down(23))
+        );
+        assert_eq!(
+            scroll_key(Key::Home, cmd, false, 24),
+            Some(ScrollAction::Top)
+        );
+        assert_eq!(
+            scroll_key(Key::End, cmd, false, 24),
+            Some(ScrollAction::Bottom)
+        );
+    }
+
+    #[test]
+    fn a_page_is_a_row_short_of_the_screen_and_never_less_than_one() {
+        let shift = Modifiers {
+            shift: true,
+            ..NO_MODS
+        };
+        for (rows, page) in [(50, 49), (2, 1), (1, 1), (0, 1)] {
+            assert_eq!(
+                scroll_key(Key::PageUp, shift, false, rows),
+                Some(ScrollAction::Up(page)),
+                "{rows} rows"
+            );
+        }
+    }
+
+    #[test]
+    fn other_keys_and_other_modifiers_are_not_scroll_keys() {
+        let all = [
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::End,
+            Key::ArrowUp,
+            Key::Text("a"),
+        ];
+        // Without modifiers, or with more than the one the action takes.
+        for key in all {
+            assert_eq!(scroll_key(key, NO_MODS, false, 24), None, "{key:?}");
+        }
+        for extra in [
+            Modifiers {
+                shift: true,
+                ctrl: true,
+                ..NO_MODS
+            },
+            Modifiers {
+                shift: true,
+                alt: true,
+                ..NO_MODS
+            },
+            Modifiers {
+                shift: true,
+                logo: true,
+                ..NO_MODS
+            },
+            Modifiers {
+                logo: true,
+                alt: true,
+                ..NO_MODS
+            },
+            Modifiers {
+                logo: true,
+                ctrl: true,
+                ..NO_MODS
+            },
+        ] {
+            for key in [Key::PageUp, Key::PageDown, Key::Home, Key::End] {
+                assert_eq!(scroll_key(key, extra, false, 24), None, "{key:?} {extra:?}");
+            }
+        }
+        // `shift` goes with the pages and `cmd` with the ends, not the other way round.
+        let shift = Modifiers {
+            shift: true,
+            ..NO_MODS
+        };
+        let cmd = Modifiers {
+            logo: true,
+            ..NO_MODS
+        };
+        assert_eq!(scroll_key(Key::Home, shift, false, 24), None);
+        assert_eq!(scroll_key(Key::PageUp, cmd, false, 24), None);
+    }
+
+    #[test]
+    fn on_the_alternate_screen_the_keys_belong_to_the_program() {
+        let shift = Modifiers {
+            shift: true,
+            ..NO_MODS
+        };
+        let cmd = Modifiers {
+            logo: true,
+            ..NO_MODS
+        };
+        assert_eq!(scroll_key(Key::PageUp, shift, true, 24), None);
+        assert_eq!(scroll_key(Key::End, cmd, true, 24), None);
+        // And they still encode as they did: `shift+PageUp` reaches the program.
+        assert_eq!(
+            encode(Key::PageUp, shift, KeyModes::default()).as_deref(),
+            Some(&b"\x1b[5;2~"[..])
+        );
+    }
 
     const NONE: Modifiers = Modifiers {
         shift: false,
