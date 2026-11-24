@@ -1,7 +1,10 @@
 mod app;
 mod appearance;
 mod blink;
+mod clipboard;
 mod commands;
+mod dialog;
+mod paste;
 mod pointer;
 mod settings;
 mod watcher;

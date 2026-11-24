@@ -2,17 +2,22 @@
 //! motion is worth reporting, how the wheel adds up, and where each event goes (the
 //! program as mouse reports, the program as arrow keys, or nowhere).
 
+use std::time::{Duration, Instant};
+
 use utrr_input::{
     Key, KeyModes, Modifiers, MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel,
     ScrollAction, encode, encode_mouse,
 };
-use utrr_term::{InputModes, Terminal};
+use utrr_term::{InputModes, SelectionKind, Terminal};
 
 /// How many rows of history one notch of a mouse wheel moves.
 pub const ROWS_PER_NOTCH: f32 = 3.0;
 
 /// The most lines one wheel event can send, so a runaway delta cannot flood the shell.
 const MAX_WHEEL_LINES: i32 = 32;
+
+/// The longest between two clicks for the second to be a double click.
+pub const MULTI_CLICK: Duration = Duration::from_millis(400);
 
 /// The key modes the terminal asked for, in the terms of `utrr-input`.
 pub fn key_modes(modes: InputModes) -> KeyModes {
@@ -55,6 +60,100 @@ pub fn cell_at(
     let col = (x / f64::from(cell.0)) as usize;
     let row = (y / f64::from(cell.1)) as usize;
     (row < grid.0 && col < grid.1).then_some((row, col))
+}
+
+/// Where a dragged pointer is in relation to the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Inside,
+    /// Over the top margin or above the window.
+    Above,
+    /// Under the last row.
+    Below,
+}
+
+/// The cell nearest to `position` physical pixels, and whether the pointer is above or
+/// below the text. Sideways it is the first or last column.
+pub fn drag_target(
+    position: (f64, f64),
+    cell: (u32, u32),
+    padding: (u32, u32),
+    grid: (usize, usize),
+) -> ((usize, usize), Edge) {
+    if cell.0 == 0 || cell.1 == 0 || grid.0 == 0 || grid.1 == 0 {
+        return ((0, 0), Edge::Inside);
+    }
+    let x = ((position.0 - f64::from(padding.0)) / f64::from(cell.0)).floor();
+    let y = ((position.1 - f64::from(padding.1)) / f64::from(cell.1)).floor();
+    let col = x.clamp(0.0, (grid.1 - 1) as f64) as usize;
+    if y < 0.0 {
+        ((0, col), Edge::Above)
+    } else if y >= grid.0 as f64 {
+        ((grid.0 - 1, col), Edge::Below)
+    } else {
+        ((y as usize, col), Edge::Inside)
+    }
+}
+
+/// Whether the left button selects text instead of going to the program: when the program
+/// does not listen to the mouse, or `shift` is held (H3.4 R10).
+pub fn selects(modes: InputModes, shift: bool) -> bool {
+    shift || modes.mouse_level == utrr_term::MouseLevel::None
+}
+
+/// The state of a selection gesture: how many clicks in a row and whether the button is
+/// being dragged.
+#[derive(Debug, Default)]
+pub struct Selector {
+    /// When and where the last press was, and how many in a row it makes (1 to 3).
+    last: Option<(Instant, (usize, usize), u8)>,
+    dragging: bool,
+}
+
+impl Selector {
+    /// The left button went down on `cell` at `now`: what to select. The second press on
+    /// the same cell within [`MULTI_CLICK`] is a word, the third a row, and the fourth
+    /// starts over.
+    pub fn press(&mut self, cell: (usize, usize), now: Instant) -> SelectionKind {
+        let count = match self.last {
+            Some((at, last, count))
+                if last == cell && now.saturating_duration_since(at) <= MULTI_CLICK =>
+            {
+                if count >= 3 { 1 } else { count + 1 }
+            }
+            _ => 1,
+        };
+        self.last = Some((now, cell, count));
+        self.dragging = true;
+        match count {
+            1 => SelectionKind::Simple,
+            2 => SelectionKind::Word,
+            _ => SelectionKind::Line,
+        }
+    }
+
+    /// Whether the button is down after a press that selects.
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// The button went up.
+    pub fn release(&mut self) {
+        self.dragging = false;
+    }
+}
+
+/// Moves the free end of the selection to `cell`. Above or below the text it also moves
+/// the view one row towards the older or the newer output (nothing on the alternate
+/// screen, which has no history). Says whether anything changed.
+pub fn drag_selection(terminal: &mut Terminal, cell: (usize, usize), edge: Edge) -> bool {
+    let scrolled = match edge {
+        Edge::Inside => false,
+        Edge::Above => terminal.scroll_up(1),
+        Edge::Below => terminal.scroll_down(1),
+    };
+    let moved = terminal.select_update(cell.0, cell.1);
+    scrolled || moved
 }
 
 /// The pointer's state between events.
@@ -542,5 +641,129 @@ mod tests {
         apply_scroll(key, &mut terminal);
         assert_eq!(terminal.view_cell(2, 0).ch, 'l', "l7 is the last row now");
         assert_eq!(terminal.view_cell(2, 1).ch, '7');
+    }
+
+    // --- selecting (H6.2) ---
+
+    #[test]
+    fn clicks_in_a_row_on_the_same_cell_go_from_a_point_to_a_word_to_a_row_and_start_over() {
+        let mut selector = Selector::default();
+        let t0 = Instant::now();
+        let step = Duration::from_millis(100);
+        let kinds: Vec<_> = (0..5)
+            .map(|n| selector.press((2, 3), t0 + step * n))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                SelectionKind::Simple,
+                SelectionKind::Word,
+                SelectionKind::Line,
+                SelectionKind::Simple,
+                SelectionKind::Word
+            ]
+        );
+    }
+
+    #[test]
+    fn another_cell_or_a_pause_starts_the_count_again() {
+        let mut selector = Selector::default();
+        let t0 = Instant::now();
+        selector.press((0, 0), t0);
+        assert_eq!(
+            selector.press((0, 1), t0 + Duration::from_millis(50)),
+            SelectionKind::Simple
+        );
+        assert_eq!(
+            selector.press((0, 1), t0 + Duration::from_millis(50) + MULTI_CLICK),
+            SelectionKind::Word,
+            "exactly the limit still counts"
+        );
+        assert_eq!(
+            selector.press((0, 1), t0 + Duration::from_millis(51) + MULTI_CLICK * 2),
+            SelectionKind::Simple
+        );
+    }
+
+    #[test]
+    fn the_drag_lasts_from_the_press_to_the_release() {
+        let mut selector = Selector::default();
+        assert!(!selector.dragging());
+        selector.press((0, 0), Instant::now());
+        assert!(selector.dragging());
+        selector.release();
+        assert!(!selector.dragging());
+    }
+
+    #[test]
+    fn the_left_button_selects_unless_the_program_listens_and_shift_is_not_held() {
+        let none = modes(utrr_term::MouseLevel::None, false);
+        let click = modes(utrr_term::MouseLevel::Click, true);
+        assert!(selects(none, false));
+        assert!(selects(none, true));
+        assert!(!selects(click, false));
+        assert!(selects(click, true), "shift keeps it for selecting");
+    }
+
+    #[test]
+    fn dragging_outside_the_text_gives_the_nearest_cell_and_the_side() {
+        // Cells of 10 x 20, padding 5 x 4, 3 rows and 4 columns.
+        let at = |x, y| drag_target((x, y), (10, 20), (5, 4), (3, 4));
+        assert_eq!(at(20.0, 30.0), ((1, 1), Edge::Inside));
+        assert_eq!(
+            at(-50.0, 30.0),
+            ((1, 0), Edge::Inside),
+            "left of the window"
+        );
+        assert_eq!(at(500.0, 30.0), ((1, 3), Edge::Inside), "right of it");
+        assert_eq!(at(20.0, 2.0), ((0, 1), Edge::Above), "in the margin");
+        assert_eq!(at(20.0, -30.0), ((0, 1), Edge::Above));
+        assert_eq!(at(20.0, 64.0), ((2, 1), Edge::Below));
+        assert_eq!(at(900.0, 900.0), ((2, 3), Edge::Below));
+    }
+
+    fn history_terminal() -> Terminal {
+        let mut terminal = Terminal::new(4, 20);
+        utrr_term::Processor::new().advance(
+            &mut terminal,
+            (0..12)
+                .map(|n| format!("l{n}\r\n"))
+                .collect::<String>()
+                .as_bytes(),
+        );
+        terminal
+    }
+
+    #[test]
+    fn dragging_above_the_text_moves_the_view_back_a_row_and_extends_the_selection() {
+        let mut terminal = history_terminal();
+        terminal.select_start(SelectionKind::Line, 0, 0);
+        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above));
+        assert_eq!(terminal.display_offset(), 1);
+        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above));
+        assert_eq!(terminal.display_offset(), 2);
+        let text = terminal.selection_text().unwrap();
+        assert_eq!(text.lines().count(), 3, "{text:?}");
+        // Below it comes back.
+        assert!(drag_selection(&mut terminal, (3, 0), Edge::Below));
+        assert_eq!(terminal.display_offset(), 1);
+    }
+
+    #[test]
+    fn dragging_inside_changes_only_when_the_selection_does() {
+        let mut terminal = history_terminal();
+        terminal.select_start(SelectionKind::Simple, 0, 0);
+        assert!(drag_selection(&mut terminal, (0, 1), Edge::Inside));
+        assert!(!drag_selection(&mut terminal, (0, 1), Edge::Inside));
+        assert_eq!(terminal.display_offset(), 0);
+    }
+
+    #[test]
+    fn dragging_outside_on_the_alternate_screen_does_not_scroll() {
+        let mut terminal = history_terminal();
+        utrr_term::Processor::new().advance(&mut terminal, b"\x1b[?1049h");
+        terminal.select_start(SelectionKind::Line, 1, 0);
+        drag_selection(&mut terminal, (0, 0), Edge::Above);
+        assert_eq!(terminal.display_offset(), 0);
     }
 }

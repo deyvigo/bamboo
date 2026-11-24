@@ -61,6 +61,41 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 > **Hoy, los cuatro atajos de desplazamiento son fijos.** `keybind` llega con el incremento 7, y entonces `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` podrán asignarse y desactivarse como el resto.
 
+### Selección y portapapeles
+
+**Ratón** (el botón izquierdo, en la pantalla principal y en la alternativa):
+
+| Gesto | Qué selecciona |
+|---|---|
+| Arrastrar | Celda a celda, en orden de lectura |
+| Doble clic (y arrastrar) | Una palabra; arrastrar crece por palabras |
+| Triple clic (y arrastrar) | Una línea; arrastrar crece por líneas |
+| Clic sin arrastrar | Nada: borra la selección |
+
+- Los clics deben ir en la misma celda y a menos de 400 ms uno del otro; el cuarto vuelve a empezar.
+- Una palabra son letras, dígitos y `_-.~/:@%+#`, así que una ruta, una URL corta o un `--flag` se seleccionan de un doble clic.
+- Arrastrar por encima o por debajo del texto desplaza la vista una fila por cada movimiento del ratón (solo en la pantalla principal), y la selección sigue creciendo. La selección está anclada a las líneas, no a la pantalla: sigue sobre su texto aunque llegue salida nueva o te desplaces por el historial.
+- Con el ratón reportado (`vim` con `mouse=a`, `htop`), el arrastre va a la aplicación; con `shift` pulsado selecciona uTrr.
+
+**Teclado:**
+
+| Atajo | Qué hace |
+|---|---|
+| `cmd+c` | Copia la selección (no hace nada sin selección; `ctrl+c` sigue siendo `^C`) |
+| `cmd+v` | Pega el portapapeles |
+| `shift+←` `→` `↑` `↓` | Con una selección hecha, mueve el extremo libre una celda o una fila; sin selección, la tecla va a la aplicación |
+
+- Una selección de palabra o de línea pasa a simple al crecer con el teclado. Cruzar el ancla da la vuelta a la selección, y la vista se desplaza para mantener visible el extremo.
+- Teclear algo que va al shell borra la selección.
+
+**Qué se copia.** El texto tal como se ve, sin los blancos del final de cada fila y con un `\n` entre filas. Las filas que el terminal partió por el ancho de la pantalla (una línea larga, una URL) se unen sin `\n` y sin recortar nada, así que se pegan como se escribieron; un salto de línea real sí lleva `\n`. Solo se copia texto plano.
+
+**Qué se pega.** Si la aplicación pidió el pegado entre corchetes (`?2004`, lo que hacen `zsh` y `vim`), el texto va entre `ESC [ 200 ~` y `ESC [ 201 ~` tal cual. Si no, cada salto de línea llega como `Enter` (`\r`). En los dos casos se quitan los caracteres de control (salvo tabulador y saltos de línea) y la secuencia `ESC [ 201 ~`, para que un texto pegado no pueda cerrarse a sí mismo. Pegar vuelve la vista al final.
+
+**Aviso de varias líneas.** Si el texto tiene al menos `paste-warn-lines` líneas (defecto `2`) y la aplicación **no** pidió el pegado entre corchetes, un diálogo pregunta antes de pegar, porque el shell ejecutaría cada línea al recibirla. Con el pegado entre corchetes no se pregunta, porque la aplicación distingue un pegado de lo que se teclea. `paste-warn-lines = 0` lo desactiva. El color de la selección es `selection-background` ([configuración](configuracion.md)).
+
+> **Hoy, `cmd+c`, `cmd+v` y `shift`+flechas son fijos.** Con `keybind` (incremento 7) `copy` y `paste` podrán reasignarse; `select_all` y crecer por palabras no existen aún.
+
 ## Acciones disponibles
 
 | Grupo | Acciones |

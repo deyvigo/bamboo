@@ -245,6 +245,12 @@ impl Renderer {
             .set_colors(&self.queue, background, foreground, cursor, palette);
     }
 
+    /// Changes the background of the selected cells. Every row is rebuilt on the next
+    /// frame; the glyph atlas is not touched.
+    pub fn set_selection_color(&mut self, color: Rgb) {
+        self.grid.set_selection_color(color);
+    }
+
     /// Changes the opacity of the default background, from 0 to 1. Every row is rebuilt on
     /// the next frame; the glyph atlas is not touched. Crossing 1 switches the surface
     /// between opaque and transparent.

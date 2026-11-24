@@ -83,6 +83,10 @@ pub const DEFAULT_FEATURES: [Feature; 2] = [
 pub struct ShapeHints<'a> {
     /// Cells where a ligature must not be.
     pub breaks: &'a [usize],
+    /// Cells with an edge on their left (the edge of a selection): a ligature that
+    /// covers the cell and the one before it is broken, and one that does not cross the
+    /// edge is left whole.
+    pub edges: &'a [usize],
     /// Cells that are the left half of a wide character, sorted. The ink of their glyph
     /// is shared between that cell and the next one, which holds the right half.
     pub wide: &'a [usize],
@@ -734,7 +738,7 @@ impl Font {
         out: &mut Vec<CellGlyphs>,
     ) {
         self.shape_with(set, chars, style, features, hints.wide, out);
-        if !hints.breaks.is_empty() {
+        if !hints.breaks.is_empty() || !hints.edges.is_empty() {
             self.break_groups(set, chars, style, hints, features, out);
         }
     }
@@ -752,7 +756,8 @@ impl Font {
         let assigned = std::mem::take(&mut self.assigned);
         out.clear();
         out.resize(chars.len(), CellGlyphs::default());
-        let (mut breaks, mut wide, mut stretch) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut breaks, mut edges, mut wide, mut stretch) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut start = 0;
         while start < chars.len() {
             let set = assigned[start];
@@ -771,9 +776,13 @@ impl Font {
                 );
             };
             within(hints.breaks, &mut breaks);
+            // An edge at the start of a stretch is between two fonts: nothing to break.
+            within(hints.edges, &mut edges);
+            edges.retain(|cell| *cell > 0);
             within(hints.wide, &mut wide);
             let local = ShapeHints {
                 breaks: &breaks,
+                edges: &edges,
                 wide: &wide,
             };
             self.shape_run(
@@ -1013,7 +1022,13 @@ impl Font {
             .groups
             .iter()
             .copied()
-            .filter(|(first, last)| breaks.iter().any(|cell| (*first..=*last).contains(cell)))
+            .filter(|(first, last)| {
+                breaks.iter().any(|cell| (*first..=*last).contains(cell))
+                    || hints
+                        .edges
+                        .iter()
+                        .any(|edge| (*first + 1..=*last).contains(edge))
+            })
             .collect();
         if ranges.is_empty() {
             return;
@@ -1664,7 +1679,10 @@ mod tests {
     fn shaped_breaking(font: &mut Font, text: &str, breaks: &[usize]) -> Vec<CellGlyphs> {
         let chars: Vec<char> = text.chars().collect();
         let mut out = Vec::new();
-        let hints = ShapeHints { breaks, wide: &[] };
+        let hints = ShapeHints {
+            breaks,
+            ..ShapeHints::default()
+        };
         font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
         out
     }
@@ -1964,6 +1982,37 @@ mod tests {
         assert!(broken.iter().all(|cell| !cell.is_spanning()));
     }
 
+    fn shaped_with_edges(font: &mut Font, text: &str, edges: &[usize]) -> Vec<CellGlyphs> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let hints = ShapeHints {
+            edges,
+            ..ShapeHints::default()
+        };
+        font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
+        out
+    }
+
+    #[test]
+    fn an_edge_inside_a_ligature_breaks_it_and_one_outside_does_not() {
+        let mut font = ligature_font();
+        let text = "a -> b";
+        let whole = shaped(&mut font, text);
+        assert!(whole.iter().any(|cell| cell.is_spanning()));
+        // The edge is on the left of cell 3: between `-` and `>`.
+        let inside = shaped_with_edges(&mut font, text, &[3]);
+        assert!(inside.iter().all(|cell| !cell.is_spanning()));
+        assert_eq!(inside, shaped_breaking(&mut font, text, &[2]));
+        // Edges before the ligature, after it and with none leave it whole.
+        for edges in [&[][..], &[2], &[4], &[1], &[5]] {
+            assert_eq!(
+                shaped_with_edges(&mut font, text, edges),
+                whole,
+                "{edges:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_break_without_ligatures_changes_nothing() {
         let mut font = font(1.0);
@@ -1992,7 +2041,10 @@ mod tests {
     fn shaped_wide(font: &mut Font, text: &str, wide: &[usize]) -> Vec<CellGlyphs> {
         let chars: Vec<char> = text.chars().collect();
         let mut out = Vec::new();
-        let hints = ShapeHints { breaks: &[], wide };
+        let hints = ShapeHints {
+            wide,
+            ..ShapeHints::default()
+        };
         font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
         out
     }
@@ -2068,6 +2120,7 @@ mod tests {
         let hints = ShapeHints {
             breaks: &[0],
             wide: &[1],
+            ..ShapeHints::default()
         };
         font.shape(&chars, FaceStyle::REGULAR, hints, &mut out);
         let whole = shaped_wide(&mut font, "a漢 ", &[1]);
@@ -2193,13 +2246,14 @@ mod tests {
         let (mut whole, mut apart) = (Vec::new(), Vec::new());
         let wide = [0];
         let hints = ShapeHints {
-            breaks: &[],
             wide: &wide,
+            ..ShapeHints::default()
         };
         font.shape(&chars, FaceStyle::REGULAR, hints, &mut whole);
         let hints = ShapeHints {
             breaks: &[3],
             wide: &wide,
+            ..ShapeHints::default()
         };
         font.shape(&chars, FaceStyle::REGULAR, hints, &mut apart);
         assert!(whole[2].is_spanning() || whole[3].is_spanning());

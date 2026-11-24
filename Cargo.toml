@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+arboard = { version = "3.7", default-features = false }
 dhat = "0.3"
 harfrust = "0.16"
 memmap2 = "0.9"
