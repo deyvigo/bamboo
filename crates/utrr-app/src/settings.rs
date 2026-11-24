@@ -26,6 +26,10 @@ pub struct Settings {
     pub letter_spacing_pt: f32,
     /// The most rows of history kept (`scrollback-lines`).
     pub scrollback_lines: usize,
+    /// From how many lines a paste asks for confirmation; `0` never asks.
+    pub paste_warn_lines: usize,
+    /// The background of the selected cells (`selection-background`).
+    pub selection: Rgb,
     /// Horizontal and vertical window padding, in points.
     pub padding_pt: (f32, f32),
     pub background: Rgb,
@@ -132,6 +136,8 @@ pub struct Changes {
     pub ligatures_cursor: bool,
     /// The size of the history.
     pub scrollback: bool,
+    /// The size of a paste that asks for confirmation.
+    pub paste_warn: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -159,6 +165,7 @@ impl Settings {
             colors: self.background != new.background
                 || self.foreground != new.foreground
                 || self.cursor != new.cursor
+                || self.selection != new.selection
                 || self.palette != new.palette,
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
@@ -169,6 +176,7 @@ impl Settings {
             font_features: self.font_features != new.font_features,
             ligatures_cursor: self.break_ligatures_at_cursor != new.break_ligatures_at_cursor,
             scrollback: self.scrollback_lines != new.scrollback_lines,
+            paste_warn: self.paste_warn_lines != new.paste_warn_lines,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -200,6 +208,8 @@ impl Settings {
             line_height: config.line_height,
             letter_spacing_pt: config.letter_spacing,
             scrollback_lines: config.scrollback_lines as usize,
+            paste_warn_lines: config.paste_warn_lines as usize,
+            selection: rgb(config.selection_background()),
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
             foreground: rgb(config.foreground),
@@ -386,6 +396,34 @@ mod tests {
                 .diff(&settings("scrollback-lines = 10000\n"))
                 .is_empty()
         );
+    }
+
+    // --- selection and paste (H6.2) ---
+
+    #[test]
+    fn the_selection_color_and_the_paste_warning_come_from_the_file() {
+        let default = settings("");
+        assert_eq!(default.paste_warn_lines, 2);
+        // The foreground 0xc0caf5 at 30 % over the background 0x1a1b26.
+        assert_eq!(default.selection, Rgb::from_hex(0x4c5064));
+        let custom = settings("selection-background = #112233\npaste-warn-lines = 0\n");
+        assert_eq!(custom.selection, Rgb::from_hex(0x112233));
+        assert_eq!(custom.paste_warn_lines, 0);
+        assert_eq!(
+            default.diff(&custom),
+            Changes {
+                colors: true,
+                paste_warn: true,
+                ..Changes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_default_selection_follows_the_text_and_background_colors() {
+        let changes = settings("").diff(&settings("background = #000000\n"));
+        assert!(changes.colors);
+        assert!(!changes.paste_warn);
     }
 
     // --- ligatures (H5.1) ---
@@ -668,6 +706,7 @@ mod tests {
                 font_features: false,
                 ligatures_cursor: false,
                 scrollback: false,
+                paste_warn: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,

@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use utrr_font::Font;
-use utrr_input::{Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta};
+use utrr_input::{
+    ClipboardAction, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta,
+};
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding,
 };
-use utrr_term::{Processor, Terminal};
+use utrr_term::{Processor, SelectionMove, Terminal};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -24,7 +26,10 @@ use winit::{
 
 use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
-use crate::pointer::{self, Pointer};
+use crate::clipboard::{self, SystemClipboard};
+use crate::dialog;
+use crate::paste;
+use crate::pointer::{self, Pointer, Selector};
 use crate::settings::{Changes, Settings, missing_before_main, window_title_with_fonts};
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
@@ -98,6 +103,9 @@ struct Gui {
     /// The mouse pointer's position in physical pixels, and what it has done.
     position: (f64, f64),
     pointer: Pointer,
+    /// The state of the selection gesture of the left button.
+    selector: Selector,
+    clipboard: SystemClipboard,
 }
 
 impl Gui {
@@ -151,6 +159,7 @@ impl Gui {
                 background: settings.background,
                 foreground: settings.foreground,
                 cursor: settings.cursor,
+                selection: settings.selection,
                 palette: settings.palette.clone(),
                 opacity: settings.opacity,
             },
@@ -210,6 +219,8 @@ impl Gui {
             cursor_level: 1.0,
             position: (0.0, 0.0),
             pointer: Pointer::default(),
+            selector: Selector::default(),
+            clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
         Ok(gui)
@@ -336,6 +347,7 @@ impl Gui {
                 new.cursor,
                 new.palette.clone(),
             );
+            self.renderer.set_selection_color(new.selection);
             lock(&self.terminal)
                 .set_default_colors(color_bytes(new.foreground), color_bytes(new.background));
         }
@@ -539,8 +551,21 @@ impl Gui {
         }
     }
 
-    fn handle_key(&self, event: &KeyEvent) {
+    fn handle_key(&mut self, event: &KeyEvent) {
         let mods = self.key_modifiers();
+        // The clipboard keys are ours too. The logical key is used because the text of a
+        // key pressed with the platform key held is not reliable.
+        if let WinitKey::Character(text) = &event.logical_key
+            && let Some(action) = utrr_input::clipboard_key(Key::Text(text.as_str()), mods)
+        {
+            match action {
+                ClipboardAction::Copy => {
+                    clipboard::copy_selection(&lock(&self.terminal), &mut self.clipboard);
+                }
+                ClipboardAction::Paste => self.paste_clipboard(),
+            }
+            return;
+        }
         let Some(key) = translate_key(event, mods) else {
             return;
         };
@@ -552,6 +577,17 @@ impl Gui {
                 terminal.rows(),
             )
         };
+        // With something selected, `shift` and an arrow grow the selection instead of
+        // going to the program.
+        if let Some(action) = utrr_input::extend_key(key, mods) {
+            let mut terminal = lock(&self.terminal);
+            if terminal.has_selection() {
+                if terminal.select_extend(extend_move(action)) {
+                    self.window.request_redraw();
+                }
+                return;
+            }
+        }
         // The keys that move through the history are ours and do not reach the shell.
         if let Some(action) = utrr_input::scroll_key(key, mods, alternate, rows) {
             if pointer::apply_scroll(action, &mut lock(&self.terminal)) {
@@ -561,10 +597,34 @@ impl Gui {
         }
         let modes = pointer::key_modes(input_modes);
         if let Some(bytes) = utrr_input::encode(key, mods, modes) {
-            // What is typed is shown where it is typed: back to the live screen.
-            if lock(&self.terminal).scroll_to_bottom() {
-                self.window.request_redraw();
-            }
+            self.show_what_is_typed();
+            self.write_to_shell(&bytes);
+        }
+    }
+
+    /// What is typed is shown where it is typed: back to the live screen, and what was
+    /// selected is not any more.
+    fn show_what_is_typed(&self) {
+        let mut terminal = lock(&self.terminal);
+        let scrolled = terminal.scroll_to_bottom();
+        let cleared = terminal.select_clear();
+        if scrolled || cleared {
+            self.window.request_redraw();
+        }
+    }
+
+    /// Pastes the clipboard into the shell, asking first when it has several lines and
+    /// the program did not ask for bracketed paste.
+    fn paste_clipboard(&mut self) {
+        let bracketed = lock(&self.terminal).input_modes().bracketed_paste;
+        let bytes = paste::paste(
+            &mut self.clipboard,
+            bracketed,
+            self.settings.paste_warn_lines,
+            &mut dialog::confirm_paste,
+        );
+        if let Some(bytes) = bytes {
+            self.show_what_is_typed();
             self.write_to_shell(&bytes);
         }
     }
@@ -591,6 +651,18 @@ impl Gui {
 
     fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.position = (position.x, position.y);
+        if self.selector.dragging() {
+            let metrics = self.renderer.cell_metrics();
+            let (cell, edge) = pointer::drag_target(
+                self.position,
+                (metrics.width, metrics.height),
+                self.renderer.padding(),
+                self.grid,
+            );
+            if pointer::drag_selection(&mut lock(&self.terminal), cell, edge) {
+                self.window.request_redraw();
+            }
+        }
         if let Some(cell) = self.cell_under_pointer()
             && let Some(event) = self.pointer.moved(cell)
         {
@@ -605,12 +677,35 @@ impl Gui {
             winit::event::MouseButton::Right => MouseButton::Right,
             _ => return,
         };
+        if button == MouseButton::Left {
+            self.select_with_left(state);
+        }
         let event = match state {
             ElementState::Pressed => self.pointer.pressed(button, self.cell_under_pointer()),
             ElementState::Released => self.pointer.released(button),
         };
         if let Some(event) = event {
             self.send_mouse(event);
+        }
+    }
+
+    /// The left button went down or up: starts or ends a selection when the button is not
+    /// the program's.
+    fn select_with_left(&mut self, state: ElementState) {
+        match state {
+            ElementState::Pressed => {
+                let modes = lock(&self.terminal).input_modes();
+                if !pointer::selects(modes, self.key_modifiers().shift) {
+                    return;
+                }
+                let Some(cell) = self.cell_under_pointer() else {
+                    return;
+                };
+                let kind = self.selector.press(cell, Instant::now());
+                lock(&self.terminal).select_start(kind, cell.0, cell.1);
+                self.window.request_redraw();
+            }
+            ElementState::Released => self.selector.release(),
         }
     }
 
@@ -825,6 +920,15 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
         WinitKey::Character(_) => Key::Text(event.text.as_deref()?),
         _ => return None,
     })
+}
+
+fn extend_move(action: ExtendAction) -> SelectionMove {
+    match action {
+        ExtendAction::Left => SelectionMove::Left,
+        ExtendAction::Right => SelectionMove::Right,
+        ExtendAction::Up => SelectionMove::Up,
+        ExtendAction::Down => SelectionMove::Down,
+    }
 }
 
 /// What the watcher follows: the places the main file may be, so that creating it counts,

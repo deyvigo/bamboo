@@ -182,6 +182,92 @@ pub fn scroll_key(
     }
 }
 
+/// What the clipboard keys ask for. The names are the actions `copy` and `paste`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardAction {
+    Copy,
+    Paste,
+}
+
+/// The clipboard action a key press stands for: the platform key with `c` or `v`, and no
+/// other modifier. Until the shortcuts are configurable these two are fixed. `ctrl`+`c`
+/// is not one: it is still `^C` for the program.
+pub fn clipboard_key(key: Key<'_>, mods: Modifiers) -> Option<ClipboardAction> {
+    let Key::Text(text) = key else {
+        return None;
+    };
+    if !mods.logo || mods.shift || mods.alt || mods.ctrl || mods.meta {
+        return None;
+    }
+    match text {
+        "c" | "C" => Some(ClipboardAction::Copy),
+        "v" | "V" => Some(ClipboardAction::Paste),
+        _ => None,
+    }
+}
+
+/// How a key moves the free end of the selection: one cell sideways or one row up or
+/// down. The terminal has its own type for the move; this one has no dependency on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtendAction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The way an arrow key with `shift` alone grows the selection. The caller uses it only
+/// when there is one: without it the key goes on to [`encode`].
+pub fn extend_key(key: Key<'_>, mods: Modifiers) -> Option<ExtendAction> {
+    if !mods.shift || mods.alt || mods.ctrl || mods.logo || mods.meta {
+        return None;
+    }
+    match key {
+        Key::ArrowLeft => Some(ExtendAction::Left),
+        Key::ArrowRight => Some(ExtendAction::Right),
+        Key::ArrowUp => Some(ExtendAction::Up),
+        Key::ArrowDown => Some(ExtendAction::Down),
+        _ => None,
+    }
+}
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
+
+/// The bytes that paste `text`. Controls are dropped, except tab, line feed and carriage
+/// return, and so is `ESC [ 201 ~`: a paste cannot close itself. With bracketed paste
+/// the text goes between `ESC [ 200 ~` and `ESC [ 201 ~` as it is; without it, a line
+/// break becomes `\r`, which is what `Enter` sends.
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace(PASTE_END, "");
+    let mut out = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        out.extend_from_slice(PASTE_START);
+    }
+    let mut chars = text.chars().peekable();
+    let mut buffer = [0u8; 4];
+    while let Some(ch) = chars.next() {
+        let ch = match ch {
+            '\r' | '\n' if bracketed => ch,
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                '\r'
+            }
+            '\n' => '\r',
+            '\t' => ch,
+            ch if ch.is_control() && (ch as u32) < 0x20 || ch == '\x7f' => continue,
+            ch => ch,
+        };
+        out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
+    }
+    if bracketed {
+        out.extend_from_slice(PASTE_END.as_bytes());
+    }
+    out
+}
+
 /// Translates a key press into the bytes a terminal application expects.
 ///
 /// Returns `None` when the key produces no input, for example any combination
@@ -364,6 +450,125 @@ fn control_code(ch: char) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_with_an_arrow_grows_the_selection() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        for (key, action) in [
+            (Key::ArrowLeft, ExtendAction::Left),
+            (Key::ArrowRight, ExtendAction::Right),
+            (Key::ArrowUp, ExtendAction::Up),
+            (Key::ArrowDown, ExtendAction::Down),
+        ] {
+            assert_eq!(extend_key(key, shift), Some(action), "{key:?}");
+            assert_eq!(extend_key(key, Modifiers::default()), None, "{key:?}");
+            for extra in [
+                Modifiers { alt: true, ..shift },
+                Modifiers {
+                    ctrl: true,
+                    ..shift
+                },
+                Modifiers {
+                    logo: true,
+                    ..shift
+                },
+                Modifiers {
+                    meta: true,
+                    ..shift
+                },
+            ] {
+                assert_eq!(extend_key(key, extra), None, "{key:?} {extra:?}");
+            }
+        }
+        assert_eq!(extend_key(Key::Home, shift), None);
+        assert_eq!(extend_key(Key::Text("a"), shift), None);
+    }
+
+    #[test]
+    fn the_platform_key_with_c_or_v_is_the_clipboard() {
+        let cmd = Modifiers {
+            logo: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            clipboard_key(Key::Text("c"), cmd),
+            Some(ClipboardAction::Copy)
+        );
+        assert_eq!(
+            clipboard_key(Key::Text("v"), cmd),
+            Some(ClipboardAction::Paste)
+        );
+        assert_eq!(
+            clipboard_key(Key::Text("V"), cmd),
+            Some(ClipboardAction::Paste)
+        );
+    }
+
+    #[test]
+    fn ctrl_c_and_the_other_combinations_are_not_the_clipboard() {
+        let with = |f: fn(&mut Modifiers)| {
+            let mut mods = Modifiers::default();
+            f(&mut mods);
+            mods
+        };
+        assert_eq!(clipboard_key(Key::Text("c"), Modifiers::default()), None);
+        assert_eq!(clipboard_key(Key::Text("c"), with(|m| m.ctrl = true)), None);
+        for extra in [
+            with(|m| m.shift = true),
+            with(|m| m.alt = true),
+            with(|m| m.ctrl = true),
+            with(|m| m.meta = true),
+        ] {
+            let mods = Modifiers {
+                logo: true,
+                ..extra
+            };
+            assert_eq!(clipboard_key(Key::Text("c"), mods), None, "{mods:?}");
+        }
+        let cmd = with(|m| m.logo = true);
+        assert_eq!(clipboard_key(Key::Text("x"), cmd), None);
+        assert_eq!(clipboard_key(Key::Text("cc"), cmd), None);
+        assert_eq!(clipboard_key(Key::Enter, cmd), None);
+    }
+
+    #[test]
+    fn a_bracketed_paste_is_wrapped_and_keeps_its_line_breaks() {
+        assert_eq!(
+            paste_bytes("ls\nrm x\r\n", true),
+            b"\x1b[200~ls\nrm x\r\n\x1b[201~"
+        );
+        assert_eq!(paste_bytes("", true), b"\x1b[200~\x1b[201~");
+    }
+
+    #[test]
+    fn a_plain_paste_turns_line_breaks_into_returns() {
+        assert_eq!(paste_bytes("a\nb\r\nc\rd", false), b"a\rb\rc\rd");
+        assert_eq!(paste_bytes("tab\there", false), b"tab\there");
+        assert_eq!(
+            paste_bytes("\u{e1}\u{4e2d}", false),
+            "\u{e1}\u{4e2d}".as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_paste_loses_its_controls_in_both_modes() {
+        assert_eq!(paste_bytes("a\x1bb\x07c\x00d\x7fe", false), b"abcde");
+        assert_eq!(
+            paste_bytes("a\x1bb\x07c\x00d\x7fe", true),
+            b"\x1b[200~abcde\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn a_paste_cannot_close_its_own_brackets() {
+        let out = paste_bytes("a\x1b[201~b\x1b[201\x1b[201~~c", true);
+        // The closing sequence is dropped, and what is left of a second one has no ESC.
+        assert_eq!(out, b"\x1b[200~ab[201~c\x1b[201~");
+        assert_eq!(out.iter().filter(|b| **b == 0x1b).count(), 2);
+    }
 
     const NO_MODS: Modifiers = Modifiers {
         shift: false,
