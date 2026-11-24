@@ -14,7 +14,7 @@ Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no exist
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -103,7 +103,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
-| `scrollback-lines` | entero | `10000` | Líneas de historial |
+| `scrollback-lines` | entero de 0 a 1 000 000 | `10000` | Líneas de historial de la pantalla principal; las más antiguas se descartan primero y `0` no guarda ninguna. Solo se guarda lo que se escribe: un número alto no reserva memoria. Bajarlo descarta de inmediato las más antiguas que sobran. Se aplica al guardar |
 | `scrollback-limit` | tamaño | `10MB` | Tope en bytes por sesión |
 
 ### Atajos
