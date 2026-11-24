@@ -1,6 +1,10 @@
 use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
+mod selection;
+
+pub use selection::{SelectionKind, SelectionMove};
+
 use crate::history::History;
 use crate::{Attrs, Cell, Color, CursorStyle, Grid, Style, StyleTable, Underline};
 
@@ -66,6 +70,8 @@ pub struct InputModes {
     pub keypad: bool,
     /// `?1004`: report when the window gains or loses the focus.
     pub focus_reporting: bool,
+    /// `?2004`: a paste is sent between `ESC [ 200 ~` and `ESC [ 201 ~`.
+    pub bracketed_paste: bool,
     /// LNM (`CSI 20 h`): a line feed also returns the carriage, and Enter sends `CR LF`.
     pub newline: bool,
     /// `?1007`: on the alternate screen, the wheel sends arrow keys.
@@ -80,6 +86,7 @@ impl Default for InputModes {
             cursor_keys: false,
             keypad: false,
             focus_reporting: false,
+            bracketed_paste: false,
             newline: false,
             alternate_scroll: true,
             mouse_level: MouseLevel::None,
@@ -210,6 +217,8 @@ pub struct Terminal {
     history: History,
     /// How many rows the view is scrolled back from the live screen: `0` follows it.
     display_offset: usize,
+    /// The text selected with the mouse, if any.
+    selection: Option<selection::Selection>,
     /// The style given to the next characters, set by SGR.
     pen: Style,
     /// The interned index of `pen`, filled in the first time it is needed.
@@ -248,6 +257,7 @@ impl Terminal {
             damaged: vec![true; rows],
             history: History::new(DEFAULT_SCROLLBACK_LINES),
             display_offset: 0,
+            selection: None,
             pen: Style::default(),
             pen_index: Some(0),
             styles: StyleTable::new(),
@@ -436,8 +446,18 @@ impl Terminal {
         }
     }
 
+    /// Marks the last cell of `row` as the one the text wrapped from, with `extra` flags.
+    /// Nothing is drawn differently.
+    fn mark_wrapped(&mut self, row: usize, extra: u16) {
+        let col = self.cols() - 1;
+        let mut cell = self.grid.cell(row, col);
+        cell.flags |= Cell::WRAPLINE | extra;
+        self.grid.set(row, col, cell);
+    }
+
     fn clear_history(&mut self) {
         self.history.clear();
+        self.selection = None;
         if self.display_offset != 0 {
             self.display_offset = 0;
             self.damage_all();
@@ -504,6 +524,7 @@ impl Terminal {
         }
         self.damaged = vec![true; rows];
         self.display_offset = self.display_offset.min(self.history.len());
+        self.selection = None;
     }
 
     /// The style index of the current pen, interning it if needed.
@@ -950,6 +971,7 @@ impl Terminal {
         // The alternate screen has no history to look at: the view goes back to the live
         // screen, and the history is as it was when the program leaves.
         self.display_offset = 0;
+        self.selection = None;
         self.damage_all();
     }
 
@@ -962,6 +984,7 @@ impl Terminal {
         // Assigning drops the alternate grid, which frees its memory.
         self.grid = inactive.grid;
         self.saved = inactive.saved;
+        self.selection = None;
         self.reset_screen_modes();
         if restore_cursor {
             self.restore_cursor();
@@ -1116,6 +1139,7 @@ impl Terminal {
                 1002 => self.set_mouse_level(MouseLevel::Drag, enable),
                 1003 => self.set_mouse_level(MouseLevel::Motion, enable),
                 1004 => self.input_modes.focus_reporting = enable,
+                2004 => self.input_modes.bracketed_paste = enable,
                 1006 => {
                     self.input_modes.mouse_format = if enable {
                         MouseFormat::Sgr
@@ -1229,6 +1253,7 @@ fn mode(params: &Params) -> usize {
 impl Perform for Terminal {
     fn print(&mut self, c: char) {
         if self.pending_wrap {
+            self.mark_wrapped(self.cursor.row, 0);
             self.move_cursor(self.cursor.row, 0);
             self.line_feed();
         }
@@ -1249,6 +1274,7 @@ impl Perform for Terminal {
             let blank = self.blank();
             self.grid.set(row, col, blank);
             self.damage_row(row);
+            self.mark_wrapped(row, Cell::WRAP_PAD);
             self.move_cursor(row, 0);
             self.line_feed();
         }
@@ -3866,7 +3892,10 @@ mod tests {
     fn a_wide_character_in_the_last_column_wraps_leaving_it_blank() {
         let terminal = small(10, "123456789日b");
         assert_eq!(text(&terminal, 0), "123456789");
-        assert_eq!(terminal.grid().cell(0, 9), Cell::BLANK);
+        // Blank, but marked as the end of a wrapped row that copying skips.
+        let pad = terminal.grid().cell(0, 9);
+        assert_eq!((pad.ch, pad.style), (' ', 0));
+        assert_eq!(pad.flags, Cell::WRAPLINE | Cell::WRAP_PAD);
         assert_eq!(halves(&terminal, 1), "LR........");
         assert_eq!(text(&terminal, 1), "日b");
         assert_eq!(terminal.cursor(), (1, 3));
@@ -4360,5 +4389,23 @@ mod tests {
         terminal.scroll_up(3);
         terminal.resize(5, 10);
         assert!(terminal.display_offset() <= terminal.history_len());
+    }
+
+    #[test]
+    fn bracketed_paste_is_a_mode_that_esc_c_resets_and_screens_leave_alone() {
+        let mut terminal = Terminal::new(4, 20);
+        assert!(!terminal.input_modes().bracketed_paste);
+        feed(&mut terminal, "\x1b[?2004h");
+        assert!(terminal.input_modes().bracketed_paste);
+        feed(&mut terminal, "\x1b[?1049h");
+        assert!(terminal.input_modes().bracketed_paste);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert!(terminal.input_modes().bracketed_paste);
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[?2004l");
+        assert!(!terminal.input_modes().bracketed_paste);
+        assert_eq!(terminal.damaged_rows().count(), 0);
+        feed(&mut terminal, "\x1b[?2004h\x1bc");
+        assert!(!terminal.input_modes().bracketed_paste);
     }
 }

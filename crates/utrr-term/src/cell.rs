@@ -22,6 +22,13 @@ impl Cell {
     /// character, which always follows a [`Cell::WIDE`].
     pub const SPACER: u16 = 4;
 
+    /// The last cell of a row whose line goes on in the next one: the text wrapped at the
+    /// end of the row, it was not a line break. It tells copying to join the two rows.
+    pub const WRAPLINE: u16 = 8;
+    /// A blank left at the end of a row by a wide character that did not fit and went
+    /// to the next one. It is not text: copying skips it.
+    pub const WRAP_PAD: u16 = 16;
+
     /// An empty cell: a space with the default style.
     pub const BLANK: Self = Self {
         ch: ' ',

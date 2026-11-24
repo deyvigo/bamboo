@@ -12,6 +12,10 @@ pub(crate) struct History {
     rows: VecDeque<Box<[Cell]>>,
     /// The most rows kept; the oldest go first. `0` keeps none.
     cap: usize,
+    /// How many rows left the top of the screen and are no longer here: dropped by the
+    /// cap, by a clear, or never kept because the cap is `0`. With the rows kept, it gives
+    /// each row a number (its absolute line) that does not change while the row exists.
+    discarded: u64,
 }
 
 impl History {
@@ -19,7 +23,14 @@ impl History {
         Self {
             rows: VecDeque::new(),
             cap,
+            discarded: 0,
         }
+    }
+
+    /// The absolute line of the oldest row kept, which is the screen's first row when
+    /// nothing is kept.
+    pub(crate) fn discarded(&self) -> u64 {
+        self.discarded
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -34,6 +45,7 @@ impl History {
     /// the row was kept.
     pub(crate) fn push(&mut self, row: &[Cell]) -> bool {
         if self.cap == 0 {
+            self.discarded += 1;
             return false;
         }
         let used = row
@@ -42,6 +54,7 @@ impl History {
             .map_or(0, |last| last + 1);
         if self.rows.len() == self.cap {
             self.rows.pop_front();
+            self.discarded += 1;
         }
         self.rows.push_back(row[..used].into());
         true
@@ -52,9 +65,11 @@ impl History {
         self.cap = cap;
         let extra = self.rows.len().saturating_sub(cap);
         self.rows.drain(..extra);
+        self.discarded += extra as u64;
     }
 
     pub(crate) fn clear(&mut self) {
+        self.discarded += self.rows.len() as u64;
         self.rows = VecDeque::new();
     }
 
