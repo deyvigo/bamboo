@@ -2,7 +2,7 @@
 
 Historia: [incremento-06-historial.md](../../historias/incremento-06-historial.md#h61-desplazamiento)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Las líneas que salen por arriba de la pantalla principal se guardan en un historial y el usuario puede recorrerlo con la rueda, el trackpad y el teclado. Hoy el terminal descarta esas líneas. Esta historia pone el almacén más sencillo que sirve (una lista de filas recortadas con un tope de líneas), la vista desplazada, las cuatro acciones `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom`, y la regla de qué hace la vista cuando llega salida nueva. Cómo se guarda el historial para gastar poca memoria es de la [H6.3](../../historias/incremento-06-historial.md#h63-historial-de-bajo-consumo), y el reacomodo al cambiar el ancho es de la H6.5.
@@ -66,7 +66,7 @@ Las líneas que salen por arriba de la pantalla principal se guardan en un histo
 | Memoria | R16 | Test de `dhat` en `utrr-term`: historial vacío sin asignaciones, y 10 000 filas de 40 caracteres dentro de lo calculado; `footprint` registrado en [memoria.md](../../memoria.md) | Pasa (test de `dhat`: las filas cuestan sus celdas, las vacías su hueco y nada crece sobre el tope; `footprint` medido por el usuario: 36 MB en la lectura baja y 78 MB en la alta, pico 124 MB; una sola ronda) |
 | Se ve en la ventana real | R6–R13 | Manual con `scripts/scroll.sh`, `cat` de un archivo largo y `vim`/`less` (pantalla alternativa): rueda, trackpad, los cuatro atajos, quedarse leyendo con salida nueva y volver al teclear | Pasa (probado por el usuario con `scripts/scroll.sh`: rueda, trackpad, `shift`+`fn`+flecha arriba y abajo como `PageUp` y `PageDown`, y `scripts/scroll.sh follow` leyendo atrás con salida nueva; `vim` y `less` no se anotaron por separado) |
 | Documentación | R17 | `configuracion.md`, `atajos.md` y `scripts/scroll.sh` | Pasa (`configuracion.md`, `atajos.md` y `scripts/scroll.sh`) |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace` en local y CI en verde) |
 
 ## Decisiones que necesito que apruebes
 1. **Un almacén sencillo ahora y el de bajo consumo en la H6.3.** Una lista de filas recortadas de las celdas en blanco del final, con un tope en líneas. Es lo mínimo para poder recorrer el historial y probarlo, y la H6.3 lo sustituye por el anillo con LZ4 y `scrollback-limit` sin cambiar la API de la vista. Coste: hasta la H6.3 el peor caso (10 000 filas llenas de 200 columnas) son unos 16 MB, el doble del presupuesto de 8 MB; con texto normal es mucho menos (R16). Recortar los blancos del final es un adelanto de un criterio de la H6.3, porque sin él casi todo el historial serían celdas vacías.

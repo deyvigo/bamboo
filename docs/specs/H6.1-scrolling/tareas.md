@@ -24,4 +24,4 @@
 - [x] Documentación (`configuracion.md`, `atajos.md`) (R17)
 - [x] `footprint` (R16)
 - [x] Comprobación manual con `scripts/scroll.sh`
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] fmt, clippy, test y CI en verde de cada fase
