@@ -52,6 +52,7 @@ App
 
 - **Session**: un proceso shell + su PTY + su `Terminal`. Un hilo lector por PTY parsea bytes y avisa al hilo principal mediante `EventLoopProxy`.
 - **Terminal**: aplica las acciones de `vte::Perform` sobre el grid. Mantiene pantalla principal y alternativa, scrollback (bloques de filas comprimidos con LZ4, ver [memoria.md](memoria.md)), atributos SGR y modos (DECCKM, bracketed paste, ratón, foco…).
+- **Reflow**: al cambiar el número de columnas, `Terminal::resize` re-envuelve la pantalla principal y su historial (`utrr-term/src/reflow.rs`): une las filas marcadas con `WRAPLINE` en líneas lógicas, las parte al nuevo ancho sin partir los caracteres anchos y recoloca los cursores y la vista sobre su carácter. La pantalla alternativa no se re-envuelve. Va en el hilo que llama a `resize`, que es el principal ([H6.5](specs/H6.5-reflow/spec.md)).
 - **Render**: solo dibuja si hay *damage*. Construye instancias de celdas (fondo + glifo) en un buffer reutilizable y dibuja en 2-3 draw calls. La UI (pestañas, barra lateral) usa el mismo pipeline.
 
 ## Flujo de un frame

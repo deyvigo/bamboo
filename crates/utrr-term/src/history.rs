@@ -315,6 +315,28 @@ impl History {
             .unwrap_or(Cell::BLANK)
     }
 
+    /// Calls `f` with every kept row, oldest first. Each block is decompressed once and
+    /// not cached, so the cache a view relies on is left alone.
+    pub(crate) fn for_each_row(&self, mut f: impl FnMut(&[Cell])) {
+        let mut skip = self.skip;
+        for packed in &self.sealed {
+            let rows = unpack(packed);
+            for index in skip..rows.len() {
+                f(rows.row(index));
+            }
+            skip = 0;
+        }
+        for index in skip..self.open.len() {
+            f(self.open.row(index));
+        }
+    }
+
+    /// Sets how many rows left the top of the screen before the ones kept, for a history
+    /// rebuilt from this one.
+    pub(crate) fn set_discarded(&mut self, discarded: u64) {
+        self.discarded = discarded;
+    }
+
     /// How many blocks are decompressed in the cache, for the tests.
     #[cfg(test)]
     fn cached_blocks(&self) -> usize {

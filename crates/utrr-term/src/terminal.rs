@@ -504,11 +504,19 @@ impl Terminal {
         self.damaged.fill(true);
     }
 
-    /// Resizes the screen without reflowing the text.
+    /// Resizes the screen.
     ///
-    /// When there are fewer rows, the top rows are discarded only as far as needed to
-    /// keep the cursor visible, since there is no scrollback to move them to. Columns
-    /// are truncated or padded. The cursors are clamped, a deferred wrap is resolved
+    /// When the number of columns changes, the text of the normal screen and of its
+    /// history is re-wrapped: the lines that wrapped are joined and cut again at the new
+    /// width, and the cursors and the scrolled view follow their characters. The
+    /// alternate screen is never re-wrapped: its columns are truncated or padded.
+    ///
+    /// When there are more rows and the history is not empty, the screen is laid out the
+    /// same way, so a full screen gets its rows back from the history and stays anchored at
+    /// the bottom.
+    ///
+    /// When there are fewer rows, the top rows go to the history only as far as needed to
+    /// keep the cursor visible. The cursors are clamped, a deferred wrap is resolved
     /// when the width changes, and everything is damaged.
     ///
     /// # Panics
@@ -518,45 +526,109 @@ impl Terminal {
         if (rows, cols) == (self.rows(), self.cols()) {
             return;
         }
-        let drop_top = (self.cursor.row + 1).saturating_sub(rows);
         let old_cols = self.cols();
-        if self.inactive.is_none() {
-            self.push_to_history(0..drop_top);
+        let reflow = cols != old_cols;
+        // Taller with history behind: the rows come back from it, as the text re-wraps.
+        let rewrap = reflow || (rows > self.rows() && self.history.len() > 0);
+        if self.inactive.is_none() && rewrap {
+            self.reflow_normal(rows, cols);
+        } else {
+            let drop_top = (self.cursor.row + 1).saturating_sub(rows);
+            if self.inactive.is_none() {
+                self.push_to_history(0..drop_top);
+            }
+            self.grid.resize(rows, cols, drop_top);
+            self.cursor.row -= drop_top;
+            if self.pending_wrap && reflow {
+                // The cursor was logically past the last column: keep it right after the
+                // last written character instead of on top of it.
+                self.cursor.col = old_cols;
+                self.pending_wrap = false;
+            }
+            self.saved.cursor.row = self.saved.cursor.row.saturating_sub(drop_top);
+            for cursor in [&mut self.cursor, &mut self.saved.cursor] {
+                cursor.row = cursor.row.min(rows - 1);
+                cursor.col = cursor.col.min(cols - 1);
+            }
         }
-        self.grid.resize(rows, cols, drop_top);
+        if self.inactive.is_some() {
+            if rewrap {
+                self.reflow_normal(rows, cols);
+            } else if let Some(inactive) = &mut self.inactive {
+                // The normal screen is resized too, keeping the row its saved cursor is on.
+                let drop = (inactive.saved.cursor.row + 1).saturating_sub(rows);
+                for row in 0..drop {
+                    self.history.push(inactive.grid.row(row));
+                }
+                inactive.grid.resize(rows, cols, drop);
+                let cursor = &mut inactive.saved.cursor;
+                cursor.row = (cursor.row - drop).min(rows - 1);
+                cursor.col = cursor.col.min(cols - 1);
+            }
+        }
         // New columns get the default stops; the ones already set stay.
         self.tab_stops.truncate(cols);
         for col in self.tab_stops.len()..cols {
             self.tab_stops.push(col % TAB_WIDTH == 0);
         }
-        self.cursor.row -= drop_top;
-        if self.pending_wrap && cols != old_cols {
-            // The cursor was logically past the last column: keep it right after the
-            // last written character instead of on top of it.
-            self.cursor.col = old_cols;
-            self.pending_wrap = false;
-        }
         self.scroll_top = 0;
         self.scroll_bottom = rows - 1;
-        self.saved.cursor.row = self.saved.cursor.row.saturating_sub(drop_top);
-        for cursor in [&mut self.cursor, &mut self.saved.cursor] {
-            cursor.row = cursor.row.min(rows - 1);
-            cursor.col = cursor.col.min(cols - 1);
-        }
-        if let Some(inactive) = &mut self.inactive {
-            // The normal screen is resized too, keeping the row its saved cursor is on.
-            let drop = (inactive.saved.cursor.row + 1).saturating_sub(rows);
-            for row in 0..drop {
-                self.history.push(inactive.grid.row(row));
-            }
-            inactive.grid.resize(rows, cols, drop);
-            let cursor = &mut inactive.saved.cursor;
-            cursor.row = (cursor.row - drop).min(rows - 1);
-            cursor.col = cursor.col.min(cols - 1);
-        }
         self.damaged = vec![true; rows];
         self.display_offset = self.display_offset.min(self.history.len());
+        if self.display_offset == 0 {
+            self.history.release_cache();
+        }
         self.selection = None;
+    }
+
+    /// Re-wraps the normal screen, which is the active one or the one put aside, and the
+    /// history to `cols` columns and `rows` rows.
+    fn reflow_normal(&mut self, rows: usize, cols: usize) {
+        let old_cols = self.cols();
+        // With the same width a deferred wrap is still pending afterwards.
+        let widths_differ = cols != old_cols;
+        let at = |cursor: Cursor, pending: bool| {
+            let col = if pending && widths_differ {
+                old_cols
+            } else {
+                cursor.col
+            };
+            (cursor.row, col)
+        };
+        let anchors: Vec<(usize, usize)> = match &self.inactive {
+            None => vec![
+                at(self.cursor, self.pending_wrap),
+                at(self.saved.cursor, self.saved.pending_wrap),
+            ],
+            Some(inactive) => vec![at(inactive.saved.cursor, inactive.saved.pending_wrap)],
+        };
+        let view_top = (self.display_offset > 0).then(|| self.history.len() - self.display_offset);
+        let grid = match &self.inactive {
+            None => &self.grid,
+            Some(inactive) => &inactive.grid,
+        };
+        let out = crate::reflow::reflow(&self.history, grid, &anchors, view_top, rows, cols);
+        self.history = out.history;
+        self.display_offset = out.view_offset;
+        let cursor_at = |(row, col): (usize, usize)| Cursor { row, col };
+        match &mut self.inactive {
+            None => {
+                self.grid = out.grid;
+                self.cursor = cursor_at(out.anchors[0]);
+                self.saved.cursor = cursor_at(out.anchors[1]);
+                if widths_differ {
+                    self.pending_wrap = false;
+                    self.saved.pending_wrap = false;
+                }
+            }
+            Some(inactive) => {
+                inactive.grid = out.grid;
+                inactive.saved.cursor = cursor_at(out.anchors[0]);
+                if widths_differ {
+                    inactive.saved.pending_wrap = false;
+                }
+            }
+        }
     }
 
     /// The style index of the current pen, interning it if needed.
@@ -1903,11 +1975,12 @@ mod tests {
     }
 
     #[test]
-    fn shrinking_columns_truncates_and_clamps_the_cursor() {
+    fn shrinking_columns_wraps_the_line_and_the_cursor_follows_it() {
         let mut terminal = term("abcdefgh");
         terminal.resize(24, 4);
         assert_eq!(terminal.grid().row_text(0), "abcd");
-        assert_eq!(terminal.cursor(), (0, 3));
+        assert_eq!(terminal.grid().row_text(1), "efgh");
+        assert_eq!(terminal.cursor(), (2, 0));
     }
 
     #[test]
@@ -1921,12 +1994,13 @@ mod tests {
     }
 
     #[test]
-    fn resizing_clamps_the_saved_cursor() {
+    fn resizing_keeps_the_saved_cursor_inside_the_screen() {
         let mut terminal = Terminal::new(10, 10);
         feed(&mut terminal, "\x1b[9;9H\x1b7");
         terminal.resize(4, 4);
         feed(&mut terminal, "\x1b8");
-        assert_eq!(terminal.cursor(), (3, 3));
+        let (row, col) = terminal.cursor();
+        assert!(row < 4 && col < 4);
     }
 
     #[test]
@@ -4074,10 +4148,14 @@ mod tests {
     fn shrinking_the_width_through_a_pair_blanks_the_left_half() {
         let mut terminal = small(10, "12345678日");
         terminal.resize(4, 9);
+        // The pair does not fit in the last column: it goes whole to the next row.
         assert_eq!(text(&terminal, 0), "12345678");
         assert_eq!(halves(&terminal, 0), ".........");
+        assert_eq!(text(&terminal, 1), "日");
+        assert_eq!(halves(&terminal, 1), "LR.......");
         terminal.resize(4, 10);
-        assert_eq!(halves(&terminal, 0), "..........");
+        assert_eq!(text(&terminal, 0), "12345678日");
+        assert_eq!(halves(&terminal, 0), "........LR");
     }
 
     #[test]
@@ -4329,19 +4407,20 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_row_is_cut_at_the_width_of_the_screen() {
+    fn a_stored_row_is_wrapped_at_the_width_of_the_screen() {
         let mut terminal = Terminal::new(3, 10);
         feed(&mut terminal, "0123456789\r\n\r\n\r\n\r\n");
         terminal.resize(3, 4);
         terminal.scroll_to_top();
         assert_eq!(view_text(&terminal, 0), "0123");
-        // A wide character cut in two by the new width is not shown.
+        // A wide character that does not fit goes whole to the next row.
         let mut terminal = Terminal::new(2, 6);
         feed(&mut terminal, "abcd\u{6f22}\r\nx\r\ny");
         terminal.resize(2, 5);
         terminal.scroll_to_top();
         assert_eq!(terminal.view_cell(0, 3).ch, 'd');
-        assert_eq!(terminal.view_cell(0, 4), Cell::BLANK);
+        assert_ne!(terminal.view_cell(0, 4).flags & Cell::WRAP_PAD, 0);
+        assert_eq!(terminal.view_cell(1, 0).ch, '\u{6f22}');
     }
 
     #[test]
