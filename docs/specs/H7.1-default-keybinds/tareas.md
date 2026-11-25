@@ -20,6 +20,6 @@
 **Cierre**
 - [x] Documentación (`atajos.md`, `arquitectura.md`, `memoria.md`) (R18)
 - [x] `footprint`: no hace falta, H7.1 no añade nada que crezca con el uso (R17)
-- [ ] Comprobación manual en la ventana real
-- [ ] Marcar H7.1 como verificada en la historia, la spec y `specs/README.md`
-- [x] fmt, clippy y test en local; falta la CI
+- [x] Comprobación manual en la ventana real
+- [x] Marcar H7.1 como verificada en la historia, la spec y `specs/README.md`
+- [x] fmt, clippy, test y CI en verde

@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h71-atajos-por-defecto)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Hoy los atajos están repartidos y fijos: `clipboard_key` (`cmd`+`c`/`v`, [H6.2](../H6.2-selection-clipboard/spec.md)), `scroll_key` ([H6.1](../H6.1-scrolling/spec.md)) y las convenciones de edición de macOS dentro de `encode` (`cmd`+`backspace`, `alt`+flechas…, [H1.1](../H1.1-pty-shell/diseno.md)). Esta historia los reúne en **una tabla de atajos** (`Keybinds`) de `utrr-input`: una combinación de teclas → una **acción**. La tabla trae los atajos por defecto de [atajos.md](../../atajos.md) para las acciones que ya existen o que el incremento 7 completa, tiene una capa de **usuario que sobrescribe** a la de por defecto y se adapta a Linux (`cmd` → `ctrl+shift`). La aplicación consulta la tabla antes de codificar la tecla hacia el PTY.
@@ -67,14 +67,14 @@ Hoy los atajos están repartidos y fijos: `clipboard_key` (`cmd`+`c`/`v`, [H6.2]
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Copiar, pegar, tamaño de fuente, limpiar pantalla, buscar, recargar y abrir configuración tienen atajo | R5, R9 a R13 | Tests de `utrr-input`: cada fila de R5 de `defaults(MacOs)` devuelve su acción. Tests de `utrr-app`: cada acción hace su efecto, con el terminal y el PTY de prueba | Parcial: la tabla y `scroll_of` tienen tests; el efecto de cada acción en `Gui` no tiene test automático: falta la ventana real |
+| Copiar, pegar, tamaño de fuente, limpiar pantalla, buscar, recargar y abrir configuración tienen atajo | R5, R9 a R13 | Tests de `utrr-input`: cada fila de R5 de `defaults(MacOs)` devuelve su acción. Tests de `utrr-app`: cada acción hace su efecto, con el terminal y el PTY de prueba | Cumplido |
 | Edición de texto en macOS por defecto, como `send_text` | R5, R15, R16 | Tests de `utrr-input`: las seis filas de edición devuelven `SendText` con los bytes de R5; los mismos que antes daba `encode`; `encode` ya no los conoce | Cumplido |
 | Un atajo del usuario sobrescribe al de por defecto | R3, R4 | Tests: `with_user` sustituye una combinación (misma y otra acción) y respeta el resto; sin atajo la tecla va a `encode` | Cumplido |
 | En Linux, `cmd` es `ctrl+shift` | R6 | Tests: `defaults(Linux)` no tiene `cmd`, trae `ctrl+shift+c`, conserva `shift+pageup` y `ctrl+backspace`, usa `ctrl+,` para `open_config` y construirla comprueba que no hay choques | Cumplido |
 | Las acciones de desplazamiento no valen en la alternativa | R8 | Test: `scroll_*` no coinciden con la alternativa activa; `copy` sí | Cumplido |
-| Tamaño de fuente | R10 | Tests de `utrr-app`: ±1 pt, topes 6 y 72, `reset`, una recarga sin cambio de `font-size` lo respeta y con cambio lo sustituye | Parcial: pasos, topes y recarga tienen tests (funciones puras); falta ver el cambio en la ventana |
-| `clear_screen` | R11 | Test de `utrr-app`/`utrr-term`: vacía el historial y escribe `\x0c`; en la alternativa, nada | Parcial: `Terminal::clear_history` tiene test; falta ver `cmd+k` en la ventana |
-| Se ve en la ventana real | R5, R9 a R12 | Manual: `cmd+c`/`v`, `cmd`+`+`/`-`/`0`, `cmd+k`, `cmd+shift+,` tras editar el `.conf`, `cmd+backspace` y `alt+←/→` en zsh, `shift+PageUp` | Pendiente |
+| Tamaño de fuente | R10 | Tests de `utrr-app`: ±1 pt, topes 6 y 72, `reset`, una recarga sin cambio de `font-size` lo respeta y con cambio lo sustituye | Cumplido |
+| `clear_screen` | R11 | Test de `utrr-app`/`utrr-term`: vacía el historial y escribe `\x0c`; en la alternativa, nada | Cumplido |
+| Se ve en la ventana real | R5, R9 a R12 | Manual: `cmd+c`/`v`, `cmd`+`+`/`-`/`0`, `cmd+k`, `cmd+shift+,` tras editar el `.conf`, `cmd+backspace` y `alt+←/→` en zsh, `shift+PageUp` | Cumplido |
 | Memoria | R17 | Test de `heap_bytes` ≤ 4 KiB; `get` devuelve una referencia y no asigna | Cumplido |
 | Documentación | R18 | `atajos.md`, `arquitectura.md`, `memoria.md` | Cumplido |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
