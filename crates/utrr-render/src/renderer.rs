@@ -92,10 +92,8 @@ impl Renderer {
             .find(|format| !format.is_srgb())
             .or_else(|| caps.formats.first().copied())
             .ok_or(RendererError::UnsupportedSurface)?;
-        let present_mode = *caps
-            .present_modes
-            .first()
-            .ok_or(RendererError::UnsupportedSurface)?;
+        let present_mode =
+            choose_present_mode(&caps.present_modes).ok_or(RendererError::UnsupportedSurface)?;
         let alpha_mode = alpha_mode_for(settings.opacity, &caps.alpha_modes)
             .ok_or(RendererError::UnsupportedSurface)?;
         tracing::info!(?format, ?present_mode, "surface format selected");
@@ -359,5 +357,35 @@ mod tests {
     #[test]
     fn extent_keeps_valid_sizes() {
         assert_eq!(surface_extent(1920, 1080), Some((1920, 1080)));
+    }
+}
+
+/// Vsync (`Fifo`) caps the drawing at one frame per display refresh, so a dump of output
+/// does not spend the GPU on frames nobody sees. Every surface must offer it; if one
+/// does not, the first mode it lists is used.
+fn choose_present_mode(modes: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
+    if modes.contains(&wgpu::PresentMode::Fifo) {
+        Some(wgpu::PresentMode::Fifo)
+    } else {
+        let first = modes.first().copied();
+        tracing::warn!(?first, "the surface has no vsync mode");
+        first
+    }
+}
+
+#[cfg(test)]
+mod present_mode_tests {
+    use super::*;
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+
+    #[test]
+    fn vsync_is_chosen_even_when_it_is_not_first() {
+        assert_eq!(choose_present_mode(&[Immediate, Mailbox, Fifo]), Some(Fifo));
+    }
+
+    #[test]
+    fn without_vsync_the_first_mode_is_used() {
+        assert_eq!(choose_present_mode(&[Mailbox, Immediate]), Some(Mailbox));
+        assert_eq!(choose_present_mode(&[]), None);
     }
 }
