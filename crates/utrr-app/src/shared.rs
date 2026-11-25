@@ -100,32 +100,47 @@ mod tests {
         assert_eq!(shared.lock().history_len(), whole.history_len());
     }
 
+    /// The property is "the reader does not take the lock again while the interface
+    /// waits", not a duration: a time bound depends on how loaded the machine is.
     #[test]
     fn the_interface_waits_only_for_a_slice() {
-        let data = text(300_000);
-        let shared = Arc::new(Shared::new(Terminal::new(50, 200)));
+        const SAMPLES: usize = 50;
+        let shared = Arc::new(Shared::new(0u64));
         let done = Arc::new(AtomicBool::new(false));
         let reader = {
             let (shared, done) = (Arc::clone(&shared), Arc::clone(&done));
             std::thread::spawn(move || {
-                let mut processor = Processor::new();
-                for chunk in data.chunks(64 * 1024) {
-                    parse(&shared, &mut processor, chunk);
+                // Holds taken back to back while the interface was already waiting.
+                let (mut streak, mut worst) = (0u32, 0u32);
+                while !done.load(Ordering::Acquire) {
+                    let mut guard = shared.lock_for_parser();
+                    if shared.ui_waiting.load(Ordering::Acquire) > 0 {
+                        streak += 1;
+                        worst = worst.max(streak);
+                    } else {
+                        streak = 0;
+                    }
+                    *guard += 1;
+                    let start = Instant::now();
+                    while start.elapsed() < Duration::from_micros(200) {
+                        std::hint::spin_loop();
+                    }
                 }
-                done.store(true, Ordering::Release);
+                worst
             })
         };
-        let mut worst = Duration::ZERO;
-        let mut asked = 0;
-        while !done.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(16));
-            let start = Instant::now();
+        for _ in 0..SAMPLES {
+            std::thread::sleep(Duration::from_millis(1));
             drop(shared.lock());
-            worst = worst.max(start.elapsed());
-            asked += 1;
         }
-        reader.join().unwrap();
-        assert!(asked > 5, "the dump ended too soon to measure ({asked})");
-        assert!(worst < Duration::from_millis(5), "waited {worst:?}");
+        done.store(true, Ordering::Release);
+        let worst = reader.join().unwrap();
+        // One hold may slip in between the reader's check and the interface announcing
+        // itself; a second one in a row would mean the reader is not giving way.
+        assert!(
+            worst <= 1,
+            "the reader took the lock {worst} times while waited on"
+        );
+        assert!(*shared.lock() > 0, "the reader never ran");
     }
 }
