@@ -57,8 +57,8 @@ App
 ## Flujo de un frame
 
 1. Eventos de winit (teclado, ratón, resize) → `utrr-input` → acción interna o bytes al PTY.
-2. Bytes del PTY → `vte::Parser` → `Terminal` → marca *damage*.
-3. `RedrawRequested` → `utrr-ui` calcula el layout → `utrr-font` shapea las líneas dañadas → `utrr-render` dibuja.
+2. Bytes del PTY → `vte::Parser` (en trozos de 8 KB; el lector cede el `Terminal` a la interfaz entre trozos) → `Terminal` → marca *damage*.
+3. `RedrawRequested` (como mucho uno por vsync: la presentación es `Fifo`) → `utrr-ui` calcula el layout → `utrr-font` shapea las líneas dañadas → `utrr-render` dibuja.
 
 ## Principios
 
