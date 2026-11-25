@@ -3,6 +3,7 @@
 mod cell;
 mod grid;
 mod history;
+mod reflow;
 mod style;
 mod terminal;
 
