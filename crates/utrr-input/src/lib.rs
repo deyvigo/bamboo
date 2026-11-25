@@ -2,7 +2,10 @@
 
 use std::borrow::Cow;
 
+mod keybinds;
 mod mouse;
+
+pub use keybinds::{Action, BindKey, BindMods, Keybinds, Platform, Trigger};
 
 pub use mouse::{MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel, encode_mouse};
 
@@ -141,8 +144,9 @@ impl Modifiers {
     }
 }
 
-/// What the keys that move the view through the history ask for. The names are the
-/// actions `scroll_up`, `scroll_down`, `scroll_to_top` and `scroll_to_bottom`.
+/// How the view moves through the history. The keybindings ask for it with the actions
+/// `scroll_up`, `scroll_down`, `scroll_to_top` and `scroll_to_bottom`; the wheel asks for
+/// a few rows at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollAction {
     /// Towards older output, by this many rows.
@@ -153,57 +157,6 @@ pub enum ScrollAction {
     Top,
     /// To the live screen.
     Bottom,
-}
-
-/// The scroll action a key press stands for, or `None` when it is not one and goes on to
-/// [`encode`]. Until the shortcuts are configurable these four are fixed: `shift` with
-/// `PageUp` or `PageDown` moves a page (`rows` minus one, so a row of context stays) and
-/// the platform key with `Home` or `End` goes to the top or the bottom. They only exist on
-/// the normal screen: on the alternate one the keys belong to the program.
-pub fn scroll_key(
-    key: Key<'_>,
-    mods: Modifiers,
-    alternate_screen: bool,
-    rows: usize,
-) -> Option<ScrollAction> {
-    if alternate_screen {
-        return None;
-    }
-    let page = rows.saturating_sub(1).max(1);
-    let only = |shift, logo| {
-        mods.shift == shift && mods.logo == logo && !mods.alt && !mods.ctrl && !mods.meta
-    };
-    match key {
-        Key::PageUp if only(true, false) => Some(ScrollAction::Up(page)),
-        Key::PageDown if only(true, false) => Some(ScrollAction::Down(page)),
-        Key::Home if only(false, true) => Some(ScrollAction::Top),
-        Key::End if only(false, true) => Some(ScrollAction::Bottom),
-        _ => None,
-    }
-}
-
-/// What the clipboard keys ask for. The names are the actions `copy` and `paste`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipboardAction {
-    Copy,
-    Paste,
-}
-
-/// The clipboard action a key press stands for: the platform key with `c` or `v`, and no
-/// other modifier. Until the shortcuts are configurable these two are fixed. `ctrl`+`c`
-/// is not one: it is still `^C` for the program.
-pub fn clipboard_key(key: Key<'_>, mods: Modifiers) -> Option<ClipboardAction> {
-    let Key::Text(text) = key else {
-        return None;
-    };
-    if !mods.logo || mods.shift || mods.alt || mods.ctrl || mods.meta {
-        return None;
-    }
-    match text {
-        "c" | "C" => Some(ClipboardAction::Copy),
-        "v" | "V" => Some(ClipboardAction::Paste),
-        _ => None,
-    }
 }
 
 /// How a key moves the free end of the selection: one cell sideways or one row up or
@@ -271,12 +224,11 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
 /// Translates a key press into the bytes a terminal application expects.
 ///
 /// Returns `None` when the key produces no input, for example any combination
-/// with the platform key, which is reserved for shortcuts. The exceptions are the
-/// text-editing keys: `Backspace` (see [`backspace`]) and the left and right arrows
-/// (see [`arrow`]).
+/// with the platform key, which is reserved for shortcuts. The macOS editing
+/// conventions (`cmd+backspace`, `alt+left`…) are not here: they are default keybindings
+/// (see [`Keybinds`]), so a user can remove them.
 pub fn encode<'a>(key: Key<'a>, mods: Modifiers, modes: KeyModes) -> Option<Cow<'a, [u8]>> {
-    let editing_key = matches!(key, Key::Backspace | Key::ArrowLeft | Key::ArrowRight);
-    if mods.logo && !editing_key {
+    if mods.logo {
         return None;
     }
     match key {
@@ -366,33 +318,14 @@ fn modified(number: u8, letter: u8, mods: Modifiers) -> Cow<'static, [u8]> {
     Cow::Owned(format!("\x1b[{number};{}{}", mods.xterm_param(), letter as char).into_bytes())
 }
 
-/// The bytes for `Backspace`, following the usual macOS terminal conventions:
-/// `cmd` deletes to the start of the line (`Ctrl+U`), `ctrl` deletes the previous
-/// word (`Ctrl+W`) and `alt` sends `ESC DEL`, which zsh binds to `backward-kill-word`.
+/// The bytes for `Backspace`: `DEL`, and `ESC DEL` with `alt`, as xterm does.
 fn backspace(mods: Modifiers) -> &'static [u8] {
-    if mods.logo {
-        b"\x15"
-    } else if mods.ctrl {
-        b"\x17"
-    } else if mods.alt {
-        b"\x1b\x7f"
-    } else {
-        b"\x7f"
-    }
+    if mods.alt { b"\x1b\x7f" } else { b"\x7f" }
 }
 
-/// The bytes for an arrow key, following the usual macOS terminal conventions:
-/// `cmd` moves to the start (`Ctrl+A`) or end (`Ctrl+E`) of the line, and `alt` alone
-/// moves by word (`ESC b` / `ESC f`). Other modifiers use the xterm sequence. With
-/// DECCKM, an arrow with no modifiers is `ESC O` and the letter.
+/// The bytes for an arrow key: the xterm sequence with the modifier parameter, and with
+/// DECCKM an arrow with no modifiers is `ESC O` and the letter.
 fn arrow(letter: u8, mods: Modifiers, modes: KeyModes) -> Cow<'static, [u8]> {
-    match (letter, mods.logo, mods.alt && !mods.ctrl && !mods.shift) {
-        (b'D', true, _) => return Cow::Borrowed(b"\x01"),
-        (b'C', true, _) => return Cow::Borrowed(b"\x05"),
-        (b'D', false, true) => return Cow::Borrowed(b"\x1bb"),
-        (b'C', false, true) => return Cow::Borrowed(b"\x1bf"),
-        _ => {}
-    }
     if mods.any_xterm() {
         Cow::Owned(vec![
             0x1b,
@@ -488,53 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn the_platform_key_with_c_or_v_is_the_clipboard() {
-        let cmd = Modifiers {
-            logo: true,
-            ..Modifiers::default()
-        };
-        assert_eq!(
-            clipboard_key(Key::Text("c"), cmd),
-            Some(ClipboardAction::Copy)
-        );
-        assert_eq!(
-            clipboard_key(Key::Text("v"), cmd),
-            Some(ClipboardAction::Paste)
-        );
-        assert_eq!(
-            clipboard_key(Key::Text("V"), cmd),
-            Some(ClipboardAction::Paste)
-        );
-    }
-
-    #[test]
-    fn ctrl_c_and_the_other_combinations_are_not_the_clipboard() {
-        let with = |f: fn(&mut Modifiers)| {
-            let mut mods = Modifiers::default();
-            f(&mut mods);
-            mods
-        };
-        assert_eq!(clipboard_key(Key::Text("c"), Modifiers::default()), None);
-        assert_eq!(clipboard_key(Key::Text("c"), with(|m| m.ctrl = true)), None);
-        for extra in [
-            with(|m| m.shift = true),
-            with(|m| m.alt = true),
-            with(|m| m.ctrl = true),
-            with(|m| m.meta = true),
-        ] {
-            let mods = Modifiers {
-                logo: true,
-                ..extra
-            };
-            assert_eq!(clipboard_key(Key::Text("c"), mods), None, "{mods:?}");
-        }
-        let cmd = with(|m| m.logo = true);
-        assert_eq!(clipboard_key(Key::Text("x"), cmd), None);
-        assert_eq!(clipboard_key(Key::Text("cc"), cmd), None);
-        assert_eq!(clipboard_key(Key::Enter, cmd), None);
-    }
-
-    #[test]
     fn a_bracketed_paste_is_wrapped_and_keeps_its_line_breaks() {
         assert_eq!(
             paste_bytes("ls\nrm x\r\n", true),
@@ -568,134 +454,6 @@ mod tests {
         // The closing sequence is dropped, and what is left of a second one has no ESC.
         assert_eq!(out, b"\x1b[200~ab[201~c\x1b[201~");
         assert_eq!(out.iter().filter(|b| **b == 0x1b).count(), 2);
-    }
-
-    const NO_MODS: Modifiers = Modifiers {
-        shift: false,
-        alt: false,
-        ctrl: false,
-        logo: false,
-        meta: false,
-    };
-
-    #[test]
-    fn the_four_scroll_keys_give_their_actions() {
-        let shift = Modifiers {
-            shift: true,
-            ..NO_MODS
-        };
-        let cmd = Modifiers {
-            logo: true,
-            ..NO_MODS
-        };
-        assert_eq!(
-            scroll_key(Key::PageUp, shift, false, 24),
-            Some(ScrollAction::Up(23))
-        );
-        assert_eq!(
-            scroll_key(Key::PageDown, shift, false, 24),
-            Some(ScrollAction::Down(23))
-        );
-        assert_eq!(
-            scroll_key(Key::Home, cmd, false, 24),
-            Some(ScrollAction::Top)
-        );
-        assert_eq!(
-            scroll_key(Key::End, cmd, false, 24),
-            Some(ScrollAction::Bottom)
-        );
-    }
-
-    #[test]
-    fn a_page_is_a_row_short_of_the_screen_and_never_less_than_one() {
-        let shift = Modifiers {
-            shift: true,
-            ..NO_MODS
-        };
-        for (rows, page) in [(50, 49), (2, 1), (1, 1), (0, 1)] {
-            assert_eq!(
-                scroll_key(Key::PageUp, shift, false, rows),
-                Some(ScrollAction::Up(page)),
-                "{rows} rows"
-            );
-        }
-    }
-
-    #[test]
-    fn other_keys_and_other_modifiers_are_not_scroll_keys() {
-        let all = [
-            Key::PageUp,
-            Key::PageDown,
-            Key::Home,
-            Key::End,
-            Key::ArrowUp,
-            Key::Text("a"),
-        ];
-        // Without modifiers, or with more than the one the action takes.
-        for key in all {
-            assert_eq!(scroll_key(key, NO_MODS, false, 24), None, "{key:?}");
-        }
-        for extra in [
-            Modifiers {
-                shift: true,
-                ctrl: true,
-                ..NO_MODS
-            },
-            Modifiers {
-                shift: true,
-                alt: true,
-                ..NO_MODS
-            },
-            Modifiers {
-                shift: true,
-                logo: true,
-                ..NO_MODS
-            },
-            Modifiers {
-                logo: true,
-                alt: true,
-                ..NO_MODS
-            },
-            Modifiers {
-                logo: true,
-                ctrl: true,
-                ..NO_MODS
-            },
-        ] {
-            for key in [Key::PageUp, Key::PageDown, Key::Home, Key::End] {
-                assert_eq!(scroll_key(key, extra, false, 24), None, "{key:?} {extra:?}");
-            }
-        }
-        // `shift` goes with the pages and `cmd` with the ends, not the other way round.
-        let shift = Modifiers {
-            shift: true,
-            ..NO_MODS
-        };
-        let cmd = Modifiers {
-            logo: true,
-            ..NO_MODS
-        };
-        assert_eq!(scroll_key(Key::Home, shift, false, 24), None);
-        assert_eq!(scroll_key(Key::PageUp, cmd, false, 24), None);
-    }
-
-    #[test]
-    fn on_the_alternate_screen_the_keys_belong_to_the_program() {
-        let shift = Modifiers {
-            shift: true,
-            ..NO_MODS
-        };
-        let cmd = Modifiers {
-            logo: true,
-            ..NO_MODS
-        };
-        assert_eq!(scroll_key(Key::PageUp, shift, true, 24), None);
-        assert_eq!(scroll_key(Key::End, cmd, true, 24), None);
-        // And they still encode as they did: `shift+PageUp` reaches the program.
-        assert_eq!(
-            encode(Key::PageUp, shift, KeyModes::default()).as_deref(),
-            Some(&b"\x1b[5;2~"[..])
-        );
     }
 
     const NONE: Modifiers = Modifiers {
@@ -801,20 +559,23 @@ mod tests {
     }
 
     #[test]
-    fn cmd_left_and_right_move_to_the_line_ends() {
+    fn cmd_with_an_arrow_is_reserved() {
         let logo = Modifiers { logo: true, ..NONE };
-        assert_eq!(bytes(Key::ArrowLeft, logo), Some(vec![0x01]));
-        assert_eq!(bytes(Key::ArrowRight, logo), Some(vec![0x05]));
-        // Up and down stay reserved for shortcuts.
-        assert_eq!(bytes(Key::ArrowUp, logo), None);
-        assert_eq!(bytes(Key::ArrowDown, logo), None);
+        for key in [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowDown,
+        ] {
+            assert_eq!(bytes(key, logo), None, "{key:?}");
+        }
     }
 
     #[test]
-    fn alt_left_and_right_move_by_word() {
+    fn alt_with_an_arrow_is_the_xterm_sequence() {
         let alt = Modifiers { alt: true, ..NONE };
-        assert_eq!(bytes(Key::ArrowLeft, alt), Some(b"\x1bb".to_vec()));
-        assert_eq!(bytes(Key::ArrowRight, alt), Some(b"\x1bf".to_vec()));
+        assert_eq!(bytes(Key::ArrowLeft, alt), Some(b"\x1b[1;3D".to_vec()));
+        assert_eq!(bytes(Key::ArrowRight, alt), Some(b"\x1b[1;3C".to_vec()));
     }
 
     #[test]
@@ -848,37 +609,18 @@ mod tests {
     }
 
     #[test]
-    fn cmd_backspace_deletes_to_line_start() {
-        let logo = Modifiers { logo: true, ..NONE };
-        assert_eq!(bytes(Key::Backspace, logo), Some(vec![0x15]));
-    }
-
-    #[test]
-    fn ctrl_backspace_deletes_the_previous_word() {
-        assert_eq!(bytes(Key::Backspace, CTRL), Some(vec![0x17]));
-    }
-
-    #[test]
-    fn alt_backspace_sends_escape_delete() {
+    fn backspace_is_del_and_with_alt_escape_del() {
+        assert_eq!(bytes(Key::Backspace, NONE), Some(vec![0x7f]));
+        assert_eq!(bytes(Key::Backspace, CTRL), Some(vec![0x7f]));
         let alt = Modifiers { alt: true, ..NONE };
         assert_eq!(bytes(Key::Backspace, alt), Some(vec![0x1b, 0x7f]));
-    }
-
-    #[test]
-    fn backspace_modifier_priority() {
-        let all = Modifiers {
-            shift: true,
-            alt: true,
-            ctrl: true,
-            logo: true,
-            meta: false,
-        };
-        assert_eq!(bytes(Key::Backspace, all), Some(vec![0x15]));
         let shift = Modifiers {
             shift: true,
             ..NONE
         };
         assert_eq!(bytes(Key::Backspace, shift), Some(vec![0x7f]));
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(bytes(Key::Backspace, logo), None);
     }
 
     const META: Modifiers = Modifiers {
@@ -965,7 +707,7 @@ mod tests {
         assert_eq!(bytes(Key::Enter, META), Some(b"\r".to_vec()));
         assert_eq!(bytes(Key::Tab, META), Some(b"\t".to_vec()));
         assert_eq!(bytes(Key::Escape, META), Some(vec![0x1b]));
-        assert_eq!(bytes(Key::ArrowLeft, META), Some(b"\x1bb".to_vec()));
+        assert_eq!(bytes(Key::ArrowLeft, META), Some(b"\x1b[1;3D".to_vec()));
         assert_eq!(bytes(Key::Backspace, META), Some(vec![0x1b, 0x7f]));
     }
 
@@ -994,13 +736,10 @@ mod tests {
         let alt = Modifiers { alt: true, ..NONE };
         assert_eq!(
             bytes_in(Key::ArrowLeft, alt, APP_CURSOR),
-            Some(b"\x1bb".to_vec())
+            Some(b"\x1b[1;3D".to_vec())
         );
         let logo = Modifiers { logo: true, ..NONE };
-        assert_eq!(
-            bytes_in(Key::ArrowLeft, logo, APP_CURSOR),
-            Some(b"\x01".to_vec())
-        );
+        assert_eq!(bytes_in(Key::ArrowLeft, logo, APP_CURSOR), None);
         assert_eq!(bytes_in(Key::ArrowUp, logo, APP_CURSOR), None);
     }
 

@@ -59,7 +59,7 @@ En Linux, `cmd` se sustituye por `ctrl+shift`.
 
 El historial de la pantalla principal se recorre con la rueda (una muesca son 3 filas), con el trackpad (una fila por cada alto de celda recorrido) y con los atajos `scroll_*` de arriba. Mientras lees, la salida nueva no mueve lo que ves; al teclear algo que va al shell, o con `cmd+end`, la vista vuelve al final. En la pantalla alternativa (`vim`, `less`) no hay historial: la rueda envía flechas y los atajos de arriba llegan a la aplicación. Con el ratón reportado, la rueda va a la aplicación.
 
-> **Hoy, los cuatro atajos de desplazamiento son fijos.** `keybind` llega con el incremento 7, y entonces `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` podrán asignarse y desactivarse como el resto.
+> **Hoy los atajos de desplazamiento son los de la tabla por defecto**, y ya no son fijos en el código: `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` están en la tabla de atajos. `keybind =` para redefinirlos llega con H7.2. Solo valen en la pantalla principal.
 
 ### Selección y portapapeles
 
@@ -94,7 +94,18 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 **Aviso de varias líneas.** Si el texto tiene al menos `paste-warn-lines` líneas (defecto `2`) y la aplicación **no** pidió el pegado entre corchetes, un diálogo pregunta antes de pegar, porque el shell ejecutaría cada línea al recibirla. Con el pegado entre corchetes no se pregunta, porque la aplicación distingue un pegado de lo que se teclea. `paste-warn-lines = 0` lo desactiva. El color de la selección es `selection-background` ([configuración](configuracion.md)).
 
-> **Hoy, `cmd+c`, `cmd+v` y `shift`+flechas son fijos.** Con `keybind` (incremento 7) `copy` y `paste` podrán reasignarse; `select_all` y crecer por palabras no existen aún.
+> **`cmd+c` y `cmd+v` son atajos por defecto** (`copy` y `paste`); redefinirlos con `keybind =` llega con H7.2. `shift`+flechas para crecer la selección sigue fijo, porque solo vale con una selección hecha; `select_all` y crecer por palabras no existen aún.
+
+### Notas de los atajos por defecto
+
+- La tabla trae los atajos de las acciones que ya existen. Los de pestañas, ventanas, barra lateral, `quit` y `jump_to_prompt` entran con su incremento, y `toggle_fullscreen` con H7.7.
+- Una combinación debe coincidir **exactamente** con los modificadores. La tecla es la que se pulsa sin `shift` ni `option`: `cmd+shift+,` es la tecla `,` con `shift`, en cualquier teclado.
+- `cmd+plus`, `cmd+equal` y `cmd+shift+equal` suben la fuente. El tamaño elegido con los atajos es de la sesión (entre 6 y 72 pt, de 1 en 1): no se escribe en el `.conf` y una recarga lo respeta salvo que `font-size` cambie en el archivo; `cmd+0` vuelve al del archivo.
+- `cmd+k` (`clear_screen`) vacía el historial y envía `^L` al shell, que borra la pantalla y pinta el prompt arriba. En la pantalla alternativa no hace nada.
+- `cmd+shift+,` (`reload_config`) recarga la configuración ya, como `SIGUSR2`.
+- **Todavía sin efecto**: `cmd+f` (`search`, incremento 11) y `cmd+,` (`open_config`, H7.6) consumen la tecla pero no hacen nada.
+- En Linux `cmd` es `ctrl+shift`, salvo `open_config`, que es `ctrl+,`: `cmd+,` y `cmd+shift+,` coincidirían en `ctrl+shift+,`.
+- Sin atajo, `cmd+backspace` no envía nada, `alt+backspace` envía `ESC DEL` y `alt+←` la secuencia xterm: las convenciones de macOS viven solo en la tabla.
 
 ## Acciones disponibles
 
