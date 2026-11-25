@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::shared::{self, Shared};
 use utrr_font::Font;
 use utrr_input::{
     ClipboardAction, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta,
@@ -61,11 +62,10 @@ pub enum UserEvent {
     ReloadConfig,
 }
 
-type SharedTerminal = Arc<Mutex<Terminal>>;
+type SharedTerminal = Arc<Shared>;
 
 fn lock(terminal: &SharedTerminal) -> MutexGuard<'_, Terminal> {
-    // A poisoned lock only means another thread panicked; the grid is still usable.
-    terminal.lock().unwrap_or_else(PoisonError::into_inner)
+    terminal.lock()
 }
 
 struct Gui {
@@ -183,7 +183,7 @@ impl Gui {
         );
         let cell = renderer.cell_metrics();
         terminal.set_cell_pixels(cell.width, cell.height);
-        let terminal: SharedTerminal = Arc::new(Mutex::new(terminal));
+        let terminal: SharedTerminal = Arc::new(Shared::new(terminal));
         let output_pending = Arc::new(AtomicBool::new(false));
         let pty = spawn_shell(&terminal, &output_pending, proxy.clone(), (rows, cols))?;
         let config_pending = Arc::new(AtomicBool::new(false));
@@ -836,7 +836,7 @@ fn spawn_shell(
     let pty = Pty::spawn(
         &options,
         move |bytes| {
-            processor.advance(&mut lock(&terminal), bytes);
+            shared::parse(&terminal, &mut processor, bytes);
             if !pending.swap(true, Ordering::AcqRel) {
                 // The event loop may already be gone when the window was closed first.
                 let _ = data_proxy.send_event(UserEvent::Output);

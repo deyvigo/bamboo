@@ -55,6 +55,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H6.1 Desplazamiento | [H6.1-scrolling](H6.1-scrolling/spec.md) | Verificada |
 | H6.2 Selección y portapapeles | [H6.2-selection-clipboard](H6.2-selection-clipboard/spec.md) | Verificada |
 | H6.3 Historial de bajo consumo | [H6.3-low-memory-history](H6.3-low-memory-history/spec.md) | Verificada |
+| H6.4 Volcados enormes | [H6.4-huge-dumps](H6.4-huge-dumps/spec.md) | Verificada |
 
 ### Estados
 

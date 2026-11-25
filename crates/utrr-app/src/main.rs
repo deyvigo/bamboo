@@ -7,6 +7,7 @@ mod dialog;
 mod paste;
 mod pointer;
 mod settings;
+mod shared;
 mod watcher;
 
 use winit::event_loop::{ControlFlow, EventLoop};
