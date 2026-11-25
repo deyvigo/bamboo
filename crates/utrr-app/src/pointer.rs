@@ -5,8 +5,8 @@
 use std::time::{Duration, Instant};
 
 use utrr_input::{
-    Key, KeyModes, Modifiers, MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel,
-    ScrollAction, encode, encode_mouse,
+    Action, Key, KeyModes, Modifiers, MouseAction, MouseButton, MouseEvent, MouseFormat,
+    MouseLevel, ScrollAction, encode, encode_mouse,
 };
 use utrr_term::{InputModes, SelectionKind, Terminal};
 
@@ -299,6 +299,19 @@ pub fn wheel_action(rows: i32) -> Option<ScrollAction> {
         0 => None,
         rows if rows > 0 => Some(ScrollAction::Up(rows as usize)),
         rows => Some(ScrollAction::Down(rows.unsigned_abs() as usize)),
+    }
+}
+
+/// The move of the view an action of the keybindings stands for, or `None` when it is not
+/// a scroll one. A page is the rows of the screen minus one, so a row of context stays.
+pub fn scroll_of(action: &Action, rows: usize) -> Option<ScrollAction> {
+    let page = rows.saturating_sub(1).max(1);
+    match action {
+        Action::ScrollUp => Some(ScrollAction::Up(page)),
+        Action::ScrollDown => Some(ScrollAction::Down(page)),
+        Action::ScrollToTop => Some(ScrollAction::Top),
+        Action::ScrollToBottom => Some(ScrollAction::Bottom),
+        _ => None,
     }
 }
 
@@ -622,21 +635,32 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_a_row_short_of_the_screen_and_never_less_than_one() {
+        for (rows, page) in [(24, 23), (2, 1), (1, 1), (0, 1)] {
+            assert_eq!(
+                scroll_of(&Action::ScrollUp, rows),
+                Some(ScrollAction::Up(page))
+            );
+            assert_eq!(
+                scroll_of(&Action::ScrollDown, rows),
+                Some(ScrollAction::Down(page))
+            );
+        }
+        assert_eq!(scroll_of(&Action::ScrollToTop, 24), Some(ScrollAction::Top));
+        assert_eq!(
+            scroll_of(&Action::ScrollToBottom, 24),
+            Some(ScrollAction::Bottom)
+        );
+        assert_eq!(scroll_of(&Action::Copy, 24), None);
+    }
+
+    #[test]
     fn a_page_up_shows_the_rows_before_the_screen_with_one_of_context() {
         // A page is a row short of the screen: from the bottom, one page up leaves the
         // top row of the live screen as the last one in view.
         let mut terminal = terminal_with_history();
         let rows = terminal.rows();
-        let key = utrr_input::scroll_key(
-            Key::PageUp,
-            Modifiers {
-                shift: true,
-                ..NONE
-            },
-            terminal.alternate_screen(),
-            rows,
-        )
-        .unwrap();
+        let key = scroll_of(&Action::ScrollUp, rows).unwrap();
         assert_eq!(key, ScrollAction::Up(2));
         apply_scroll(key, &mut terminal);
         assert_eq!(terminal.view_cell(2, 0).ch, 'l', "l7 is the last row now");

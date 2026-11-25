@@ -487,7 +487,9 @@ impl Terminal {
         self.grid.set(row, col, cell);
     }
 
-    fn clear_history(&mut self) {
+    /// Forgets the history and what is selected, and goes back to the live screen
+    /// (`CSI 3 J`).
+    pub fn clear_history(&mut self) {
         self.history.clear();
         self.selection = None;
         if self.display_offset != 0 {
@@ -4220,6 +4222,18 @@ mod tests {
         let lines: Vec<String> = (0..10).map(|n| format!("l{n}")).collect();
         feed(&mut terminal, &lines.join("\r\n"));
         terminal
+    }
+
+    #[test]
+    fn clearing_the_history_keeps_the_screen_and_goes_back_to_the_live_view() {
+        let mut terminal = numbered();
+        terminal.scroll_to_top();
+        assert!(terminal.display_offset() > 0);
+        terminal.clear_history();
+        assert_eq!(terminal.history_len(), 0);
+        assert_eq!(terminal.display_offset(), 0);
+        assert_eq!(terminal.view_cell(0, 0).ch, 'l');
+        assert_eq!(terminal.view_cell(0, 1).ch, '7');
     }
 
     #[test]

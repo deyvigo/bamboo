@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use crate::shared::{self, Shared};
 use utrr_font::Font;
 use utrr_input::{
-    ClipboardAction, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta,
+    Action, ExtendAction, Key, Keybinds, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Platform,
+    Trigger,
 };
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
@@ -31,7 +32,10 @@ use crate::clipboard::{self, SystemClipboard};
 use crate::dialog;
 use crate::paste;
 use crate::pointer::{self, Pointer, Selector};
-use crate::settings::{Changes, Settings, missing_before_main, window_title_with_fonts};
+use crate::settings::{
+    Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
+    window_title_with_fonts,
+};
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -82,8 +86,13 @@ struct Gui {
     /// Set while an `Output` event is queued, so output bursts wake the loop once.
     output_pending: Arc<AtomicBool>,
     pty: Pty,
-    /// What the configuration gave, to see what a reload changes.
+    /// What the configuration gave, to see what a reload changes. Its `font_size_pt` is
+    /// the size in use, which the font keybindings can change.
     settings: Settings,
+    /// The `font-size` of the configuration file, which `reset_font_size` goes back to.
+    config_font_size: f32,
+    /// The keybindings, built once.
+    keybinds: Arc<Keybinds>,
     /// Keeps the watch on the configuration file alive; `None` when it could not start.
     config_watcher: Option<ConfigWatcher>,
     /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
@@ -203,6 +212,8 @@ impl Gui {
             output_pending,
             pty,
             settings: settings.clone(),
+            config_font_size: settings.font_size_pt,
+            keybinds: Arc::new(Keybinds::defaults(Platform::current())),
             config_watcher,
             config_pending,
             config_debounce: Debounce::new(CONFIG_QUIET),
@@ -254,7 +265,12 @@ impl Gui {
         };
         self.show_config_errors(&loaded.warnings, loaded.path.as_deref());
         self.follow_config_files(&loaded.files);
-        let changes = self.apply_settings(Settings::from_config(&config));
+        let mut new = Settings::from_config(&config);
+        let file_size = new.font_size_pt;
+        new.font_size_pt =
+            size_after_reload(self.config_font_size, file_size, self.settings.font_size_pt);
+        self.config_font_size = file_size;
+        let changes = self.apply_settings(new);
         if changes.is_empty() {
             tracing::info!("configuration reloaded: nothing changed");
         } else {
@@ -556,22 +572,10 @@ impl Gui {
 
     fn handle_key(&mut self, event: &KeyEvent) {
         let mods = self.key_modifiers();
-        // The clipboard keys are ours too. The logical key is used because the text of a
-        // key pressed with the platform key held is not reliable.
-        if let WinitKey::Character(text) = &event.logical_key
-            && let Some(action) = utrr_input::clipboard_key(Key::Text(text.as_str()), mods)
-        {
-            match action {
-                ClipboardAction::Copy => {
-                    clipboard::copy_selection(&lock(&self.terminal), &mut self.clipboard);
-                }
-                ClipboardAction::Paste => self.paste_clipboard(),
-            }
-            return;
-        }
-        let Some(key) = translate_key(event, mods) else {
-            return;
-        };
+        // The combination comes from the event, not from `translate_key`: with the
+        // platform key held the event has no text, and the shortcuts must still work.
+        let trigger = trigger_of(event, mods);
+        let key = translate_key(event, mods);
         let (input_modes, alternate, rows) = {
             let terminal = lock(&self.terminal);
             (
@@ -582,7 +586,9 @@ impl Gui {
         };
         // With something selected, `shift` and an arrow grow the selection instead of
         // going to the program.
-        if let Some(action) = utrr_input::extend_key(key, mods) {
+        if let Some(key) = key
+            && let Some(action) = utrr_input::extend_key(key, mods)
+        {
             let mut terminal = lock(&self.terminal);
             if terminal.has_selection() {
                 if terminal.select_extend(extend_move(action)) {
@@ -591,18 +597,79 @@ impl Gui {
                 return;
             }
         }
-        // The keys that move through the history are ours and do not reach the shell.
-        if let Some(action) = utrr_input::scroll_key(key, mods, alternate, rows) {
-            if pointer::apply_scroll(action, &mut lock(&self.terminal)) {
-                self.window.request_redraw();
-            }
+        // The keybindings come before the encoding of the key.
+        if let Some(trigger) = trigger
+            && let Some(action) = self.keybinds.get(&trigger, alternate).cloned()
+        {
+            self.apply_action(&action, rows);
             return;
         }
+        let Some(key) = key else {
+            return;
+        };
         let modes = pointer::key_modes(input_modes);
         if let Some(bytes) = utrr_input::encode(key, mods, modes) {
             self.show_what_is_typed();
             self.write_to_shell(&bytes);
         }
+    }
+
+    /// Does what a keybinding asks for. `rows` is the height of the screen, for a page.
+    fn apply_action(&mut self, action: &Action, rows: usize) {
+        if let Some(scroll) = pointer::scroll_of(action, rows) {
+            if pointer::apply_scroll(scroll, &mut lock(&self.terminal)) {
+                self.window.request_redraw();
+            }
+            return;
+        }
+        match action {
+            Action::Copy => {
+                clipboard::copy_selection(&lock(&self.terminal), &mut self.clipboard);
+            }
+            Action::Paste => self.paste_clipboard(),
+            Action::SendText(bytes) => {
+                self.show_what_is_typed();
+                self.write_to_shell(bytes);
+            }
+            Action::IncreaseFontSize => self.step_font_size(1),
+            Action::DecreaseFontSize => self.step_font_size(-1),
+            Action::ResetFontSize => self.set_font_size(self.config_font_size),
+            Action::ClearScreen => self.clear_screen(),
+            Action::ReloadConfig => self.reload_config(),
+            Action::Search | Action::OpenConfig => {
+                tracing::debug!(?action, "action not implemented yet");
+            }
+            Action::ScrollUp
+            | Action::ScrollDown
+            | Action::ScrollToTop
+            | Action::ScrollToBottom => {}
+        }
+    }
+
+    /// Changes the font size by `steps` points, within the limits.
+    fn step_font_size(&mut self, steps: i32) {
+        self.set_font_size(stepped_font_size(self.settings.font_size_pt, steps));
+    }
+
+    /// Uses `size_pt` as the font size until the configuration file changes the setting.
+    fn set_font_size(&mut self, size_pt: f32) {
+        let mut settings = self.settings.clone();
+        settings.font_size_pt = size_pt;
+        self.apply_settings(settings);
+    }
+
+    /// Forgets the history and asks the shell to clear the screen and draw its prompt
+    /// again. The alternate screen has no history and belongs to the program.
+    fn clear_screen(&mut self) {
+        {
+            let mut terminal = lock(&self.terminal);
+            if terminal.alternate_screen() {
+                return;
+            }
+            terminal.clear_history();
+        }
+        self.write_to_shell(b"\x0c");
+        self.window.request_redraw();
     }
 
     /// What is typed is shown where it is typed: back to the live screen, and what was
@@ -923,6 +990,26 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
         WinitKey::Character(_) => Key::Text(event.text.as_deref()?),
         _ => return None,
     })
+}
+
+/// The combination a key press stands for. The key is the one without the effect of
+/// `shift` or `option`, so `cmd+shift+,` is the same on every keyboard. The numeric keypad
+/// has no keybindings.
+fn trigger_of(event: &KeyEvent, mods: Modifiers) -> Option<Trigger> {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    if event.location == KeyLocation::Numpad {
+        return None;
+    }
+    if let WinitKey::Character(_) = &event.logical_key {
+        return match event.key_without_modifiers() {
+            WinitKey::Character(text) => Some(Trigger::new(
+                utrr_input::BindKey::from_text(text.as_str())?,
+                mods.into(),
+            )),
+            _ => None,
+        };
+    }
+    Trigger::from_key(translate_key(event, mods)?, mods)
 }
 
 fn extend_move(action: ExtendAction) -> SelectionMove {

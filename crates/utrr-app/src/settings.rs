@@ -121,6 +121,26 @@ pub fn window_title_with_fonts(
     }
 }
 
+/// The smallest and the largest size the font keybindings reach, in points.
+pub const MIN_FONT_SIZE_PT: f32 = 6.0;
+pub const MAX_FONT_SIZE_PT: f32 = 72.0;
+
+/// The size one step of `increase_font_size` (`+1`) or `decrease_font_size` (`-1`) gives.
+pub fn stepped_font_size(current: f32, steps: i32) -> f32 {
+    (current + steps as f32).clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT)
+}
+
+/// The size to use after a reload. `file_before` and `file_now` are the `font-size` the
+/// configuration gave before and now, and `current` is the size in use, which the
+/// keybindings may have changed: it stays unless the file changed the setting.
+pub fn size_after_reload(file_before: f32, file_now: f32, current: f32) -> f32 {
+    if file_now == file_before {
+        current
+    } else {
+        file_now
+    }
+}
+
 /// What differs between two [`Settings`], so a reload touches only that.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -874,5 +894,25 @@ mod tests {
             ),
             "uTrr: 2 configuration errors (run utrr +validate-config)"
         );
+    }
+
+    // --- the font size keybindings (H7.1: R10) ---
+
+    #[test]
+    fn the_font_size_steps_by_a_point_between_the_limits() {
+        assert_eq!(stepped_font_size(14.0, 1), 15.0);
+        assert_eq!(stepped_font_size(14.0, -1), 13.0);
+        assert_eq!(stepped_font_size(MAX_FONT_SIZE_PT, 1), MAX_FONT_SIZE_PT);
+        assert_eq!(stepped_font_size(MIN_FONT_SIZE_PT, -1), MIN_FONT_SIZE_PT);
+        assert_eq!(stepped_font_size(6.5, -1), MIN_FONT_SIZE_PT);
+        // A file with a size outside the limits comes back inside with the first step.
+        assert_eq!(stepped_font_size(100.0, -1), MAX_FONT_SIZE_PT);
+    }
+
+    #[test]
+    fn a_reload_keeps_the_chosen_size_unless_the_file_changed_it() {
+        assert_eq!(size_after_reload(14.0, 14.0, 18.0), 18.0);
+        assert_eq!(size_after_reload(14.0, 20.0, 18.0), 20.0);
+        assert_eq!(size_after_reload(14.0, 14.0, 14.0), 14.0);
     }
 }
