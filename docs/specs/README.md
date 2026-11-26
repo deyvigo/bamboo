@@ -58,6 +58,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H6.4 Volcados enormes | [H6.4-huge-dumps](H6.4-huge-dumps/spec.md) | Verificada |
 | H6.5 Reflow | [H6.5-reflow](H6.5-reflow/spec.md) | Verificada |
 | H7.1 Atajos por defecto | [H7.1-default-keybinds](H7.1-default-keybinds/spec.md) | Verificada |
+| H7.2 Redefinición | [H7.2-keybind-config](H7.2-keybind-config/spec.md) | Verificada |
 
 ### Estados
 

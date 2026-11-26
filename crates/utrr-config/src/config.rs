@@ -1,4 +1,5 @@
 use crate::Color;
+use utrr_input::KeybindEntry;
 
 /// The shape of the cursor at startup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,6 +112,9 @@ pub struct Config {
     pub background_opacity: f32,
     /// The blur intensity behind the window, from 0 (none) to 100.
     pub background_blur: u32,
+    /// The lines of `keybind`, in the order they were read, to apply over the default
+    /// keybindings.
+    pub keybinds: Vec<KeybindEntry>,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -174,6 +178,7 @@ impl Default for Config {
             cursor_blink_style: BlinkStyle::Blink,
             background_opacity: 1.0,
             background_blur: 0,
+            keybinds: Vec::new(),
         }
     }
 }

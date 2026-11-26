@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Key, Modifiers};
+use crate::{Directive, Key, KeybindEntry, Modifiers};
 
 /// What a keybinding does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,10 +274,21 @@ impl Keybinds {
         Self { map }
     }
 
-    /// `base` with the user's bindings on top: a binding for a combination that `base` has
-    /// replaces it, and a later binding of `user` replaces an earlier one.
-    pub fn with_user(mut base: Self, user: impl IntoIterator<Item = (Trigger, Action)>) -> Self {
-        base.map.extend(user);
+    /// `base` with the lines of `keybind` applied in order: `clear` empties the table,
+    /// a bind puts its action on a combination (replacing the one it had) and `unbind`
+    /// takes the combination out.
+    pub fn with_directives(mut base: Self, entries: &[KeybindEntry]) -> Self {
+        for entry in entries {
+            match entry {
+                KeybindEntry::Clear => base.map.clear(),
+                KeybindEntry::Directive(Directive::Bind(trigger, action)) => {
+                    base.map.insert(*trigger, action.clone());
+                }
+                KeybindEntry::Directive(Directive::Unbind(trigger)) => {
+                    base.map.remove(trigger);
+                }
+            }
+        }
         base
     }
 
@@ -398,17 +409,25 @@ mod tests {
         assert_eq!(get(&binds, Char('x'), BindMods::CMD), None);
     }
 
+    fn bind(trigger: Trigger, action: Action) -> KeybindEntry {
+        KeybindEntry::Directive(Directive::Bind(trigger, action))
+    }
+
+    fn unbind(trigger: Trigger) -> KeybindEntry {
+        KeybindEntry::Directive(Directive::Unbind(trigger))
+    }
+
     #[test]
     fn a_user_binding_replaces_the_default_for_the_same_combination() {
         let user = [
-            (Trigger::new(Char('c'), BindMods::CMD), Action::Paste),
-            (
+            bind(Trigger::new(Char('c'), BindMods::CMD), Action::Paste),
+            bind(
                 Trigger::new(Backspace, BindMods::CMD),
                 Action::SendText(b"\x17".as_slice().into()),
             ),
-            (Trigger::new(Char('j'), BindMods::CMD), Action::Copy),
+            bind(Trigger::new(Char('j'), BindMods::CMD), Action::Copy),
         ];
-        let binds = Keybinds::with_user(mac(), user);
+        let binds = Keybinds::with_directives(mac(), &user);
         assert_eq!(get(&binds, Char('c'), BindMods::CMD), Some(Action::Paste));
         assert_eq!(get(&binds, Backspace, BindMods::CMD), text(b"\x17"));
         assert_eq!(get(&binds, Char('j'), BindMods::CMD), Some(Action::Copy));
@@ -418,13 +437,56 @@ mod tests {
     }
 
     #[test]
-    fn a_later_user_binding_wins_over_an_earlier_one() {
+    fn a_later_line_wins_over_an_earlier_one() {
         let trigger = Trigger::new(Char('j'), BindMods::CMD);
-        let binds = Keybinds::with_user(
+        let binds = Keybinds::with_directives(
             mac(),
-            [(trigger, Action::Copy), (trigger, Action::ClearScreen)],
+            &[
+                bind(trigger, Action::Copy),
+                bind(trigger, Action::ClearScreen),
+            ],
         );
         assert_eq!(binds.get(&trigger, false), Some(&Action::ClearScreen));
+    }
+
+    #[test]
+    fn unbind_takes_out_a_default_and_a_user_binding() {
+        let k = Trigger::new(Char('k'), BindMods::CMD);
+        let j = Trigger::new(Char('j'), BindMods::CMD);
+        let binds = Keybinds::with_directives(
+            mac(),
+            &[unbind(k), bind(j, Action::Copy), unbind(j), unbind(j)],
+        );
+        assert_eq!(binds.get(&k, false), None);
+        assert_eq!(binds.get(&j, false), None, "unbind of a user binding");
+        assert_eq!(binds.len(), mac().len() - 1);
+        // An unbind of a combination that is not there does nothing.
+        let none = Trigger::new(Char('q'), BindMods::CMD);
+        assert_eq!(Keybinds::with_directives(mac(), &[unbind(none)]), mac());
+    }
+
+    #[test]
+    fn clear_empties_the_table_and_what_comes_after_applies() {
+        let j = Trigger::new(Char('j'), BindMods::CMD);
+        let c = Trigger::new(Char('c'), BindMods::CMD);
+        let binds = Keybinds::with_directives(mac(), &[KeybindEntry::Clear]);
+        assert!(binds.is_empty());
+        let binds = Keybinds::with_directives(
+            mac(),
+            &[
+                bind(j, Action::Paste),
+                KeybindEntry::Clear,
+                bind(c, Action::Copy),
+            ],
+        );
+        assert_eq!(binds.len(), 1, "what came before the clear is gone too");
+        assert_eq!(binds.get(&c, false), Some(&Action::Copy));
+        assert_eq!(binds.get(&j, false), None);
+    }
+
+    #[test]
+    fn no_lines_is_the_defaults() {
+        assert_eq!(Keybinds::with_directives(mac(), &[]), mac());
     }
 
     #[test]

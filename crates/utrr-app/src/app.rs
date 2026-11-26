@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 use crate::shared::{self, Shared};
 use utrr_font::Font;
 use utrr_input::{
-    Action, ExtendAction, Key, Keybinds, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Platform,
-    Trigger,
+    Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Trigger,
 };
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
@@ -91,8 +90,6 @@ struct Gui {
     settings: Settings,
     /// The `font-size` of the configuration file, which `reset_font_size` goes back to.
     config_font_size: f32,
-    /// The keybindings, built once.
-    keybinds: Arc<Keybinds>,
     /// Keeps the watch on the configuration file alive; `None` when it could not start.
     config_watcher: Option<ConfigWatcher>,
     /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
@@ -213,7 +210,6 @@ impl Gui {
             pty,
             settings: settings.clone(),
             config_font_size: settings.font_size_pt,
-            keybinds: Arc::new(Keybinds::defaults(Platform::current())),
             config_watcher,
             config_pending,
             config_debounce: Debounce::new(CONFIG_QUIET),
@@ -599,7 +595,7 @@ impl Gui {
         }
         // The keybindings come before the encoding of the key.
         if let Some(trigger) = trigger
-            && let Some(action) = self.keybinds.get(&trigger, alternate).cloned()
+            && let Some(action) = self.settings.keybinds.get(&trigger, alternate).cloned()
         {
             self.apply_action(&action, rows);
             return;

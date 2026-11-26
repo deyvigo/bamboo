@@ -6,14 +6,25 @@
 keybind = <modificadores>+<tecla>=<acción>[:argumento]
 ```
 
-- **Modificadores**: `cmd` / `super`, `ctrl`, `alt` / `opt`, `shift`.
-- **Teclas**: letras, dígitos, `enter`, `tab`, `backspace`, `left`, `right`, `up`, `down`, `f1`…`f12`, `plus`, `minus`, `comma`, etc.
+- **Modificadores**: `cmd` / `super`, `ctrl` / `control`, `alt` / `opt` / `option`, `shift`. No se pueden repetir. En el `.conf`, `cmd` es siempre la tecla del sistema (⌘ o Super), también en Linux: allí se escribe `ctrl+shift+c`.
+- **Teclas**: una letra, un dígito o un signo suelto (`,` `.` `/` `[` `]` `;` `'` `` ` `` `\` `-`); `enter` (`return`), `tab`, `backspace`, `escape` (`esc`), `space`, `up`, `down`, `left`, `right`, `home`, `end`, `insert`, `delete`, `pageup`, `pagedown`, `f1`…`f12`. Los signos `+` y `=` se escriben `plus` y `equal`, porque la sintaxis los usa; también valen `minus`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `grave`, `bracket_left` y `bracket_right`. No distingue mayúsculas y la tecla es la que se pulsa sin `shift`: `cmd+shift+,` es la tecla `,` con `shift`. Los modificadores deben coincidir exactamente.
 - **Secuencias tipo leader**: `keybind = ctrl+a>c=new_tab` (pulsar `ctrl+a`, después `c`). La espera máxima es `keybind-sequence-timeout`. Mientras hay una secuencia pendiente se muestra un indicador.
-- **Desactivar uno**: `keybind = cmd+w=unbind`.
-- **Quitar todos los defaults**: `keybind = clear`.
+- **Redefinir uno**: `keybind = cmd+j=copy` pone `copy` en `cmd+j`; si esa combinación ya tenía una acción (por defecto o tuya), la sustituye.
+- **Desactivar uno**: `keybind = cmd+k=unbind`. La tecla vuelve a llegar al programa como si no hubiera atajo.
+- **Quitar todos**: `keybind = clear` quita todos los atajos por defecto **y los que escribiste antes**; lo que escribas después se aplica sobre la tabla vacía. `keybind =` (sin valor) borra tus líneas y vuelven los de por defecto.
+- Las líneas se aplican **en orden**, también a través de `include`, y valen al guardar el archivo (recarga en caliente) y con `reload_config`.
 - **Argumentos**: `goto_tab:3`, `send_text:\x1b[A`, `resize_sidebar:+20`, `move_sidebar:left`.
 
-Los conflictos (dos acciones para el mismo atajo) se reportan como aviso y prevalece la última definición.
+Los errores y los conflictos se avisan como el resto de la configuración (en el título de la ventana y en el log), en la línea del archivo, y el resto de líneas se aplica:
+
+```
+keybind = cmd+foo=copy     →  `keybind`: unknown key `foo` in `cmd+foo=copy`
+keybind = cmd+j=copi       →  `keybind`: unknown action `copi`; did you mean `copy`? in `cmd+j=copi`
+keybind = cmd+j=copy
+keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at utrr.conf:12; `paste` replaces it
+```
+
+Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt`, `toggle_fullscreen` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Tampoco se leen aún las secuencias (`ctrl+a>c`, H7.3) ni `send_text:` (H7.4, avisa «not available yet»).
 
 ## Prioridad
 
@@ -59,7 +70,7 @@ En Linux, `cmd` se sustituye por `ctrl+shift`.
 
 El historial de la pantalla principal se recorre con la rueda (una muesca son 3 filas), con el trackpad (una fila por cada alto de celda recorrido) y con los atajos `scroll_*` de arriba. Mientras lees, la salida nueva no mueve lo que ves; al teclear algo que va al shell, o con `cmd+end`, la vista vuelve al final. En la pantalla alternativa (`vim`, `less`) no hay historial: la rueda envía flechas y los atajos de arriba llegan a la aplicación. Con el ratón reportado, la rueda va a la aplicación.
 
-> **Hoy los atajos de desplazamiento son los de la tabla por defecto**, y ya no son fijos en el código: `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` están en la tabla de atajos. `keybind =` para redefinirlos llega con H7.2. Solo valen en la pantalla principal.
+> **Hoy los atajos de desplazamiento son los de la tabla por defecto**, y ya no son fijos en el código: `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` están en la tabla de atajos. Se redefinen con `keybind =`. Solo valen en la pantalla principal.
 
 ### Selección y portapapeles
 
@@ -94,7 +105,7 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 **Aviso de varias líneas.** Si el texto tiene al menos `paste-warn-lines` líneas (defecto `2`) y la aplicación **no** pidió el pegado entre corchetes, un diálogo pregunta antes de pegar, porque el shell ejecutaría cada línea al recibirla. Con el pegado entre corchetes no se pregunta, porque la aplicación distingue un pegado de lo que se teclea. `paste-warn-lines = 0` lo desactiva. El color de la selección es `selection-background` ([configuración](configuracion.md)).
 
-> **`cmd+c` y `cmd+v` son atajos por defecto** (`copy` y `paste`); redefinirlos con `keybind =` llega con H7.2. `shift`+flechas para crecer la selección sigue fijo, porque solo vale con una selección hecha; `select_all` y crecer por palabras no existen aún.
+> **`cmd+c` y `cmd+v` son atajos por defecto** (`copy` y `paste`); se redefinen con `keybind =`. `shift`+flechas para crecer la selección sigue fijo, porque solo vale con una selección hecha; `select_all` y crecer por palabras no existen aún.
 
 ### Notas de los atajos por defecto
 

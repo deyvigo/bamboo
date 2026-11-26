@@ -1,7 +1,10 @@
 //! Reads a configuration file and the files it brings in with `include` and `theme`.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+
+use utrr_input::{Action, Directive, KeybindEntry, Trigger, parse_keybind};
 
 use crate::keys::{PENDING, find, suggest, suggest_among};
 use crate::themes;
@@ -96,6 +99,9 @@ pub(crate) struct Loader<'a> {
     stack: Vec<PathBuf>,
     /// Every file the configuration asked for, read or not, in order.
     pub files: Vec<PathBuf>,
+    /// What the lines of `keybind` since the last `clear` bound, and where, to tell when
+    /// a later line binds the same shortcut to another action.
+    keybinds: HashMap<Trigger, (Option<PathBuf>, usize, Action)>,
 }
 
 impl<'a> Loader<'a> {
@@ -108,6 +114,7 @@ impl<'a> Loader<'a> {
             warnings: Vec::new(),
             stack: Vec::new(),
             files: Vec::new(),
+            keybinds: HashMap::new(),
         }
     }
 
@@ -122,6 +129,7 @@ impl<'a> Loader<'a> {
             warnings: Vec::new(),
             stack: Vec::new(),
             files: Vec::new(),
+            keybinds: HashMap::new(),
         }
     }
 
@@ -211,6 +219,13 @@ impl<'a> Loader<'a> {
                 }
                 continue;
             };
+            if name == "keybind" {
+                if value.is_empty() {
+                    self.keybinds.clear();
+                } else if !self.check_keybind(value, file, number) {
+                    continue;
+                }
+            }
             if value.is_empty() {
                 (key.reset)(config);
             } else if (key.apply)(config, value).is_err() {
@@ -221,6 +236,44 @@ impl<'a> Loader<'a> {
                 );
             }
         }
+    }
+
+    /// Looks at a line of `keybind` before it is applied. Says whether it can be applied:
+    /// a value that is not understood warns with the reason and says no. A shortcut that
+    /// an earlier line bound to another action warns too, and the line still applies: the
+    /// last one wins.
+    fn check_keybind(&mut self, value: &str, file: Option<&Path>, number: usize) -> bool {
+        let entry = match parse_keybind(value) {
+            Ok(entry) => entry,
+            Err(error) => {
+                self.warn(file, number, format!("`keybind`: {error} in `{value}`"));
+                return false;
+            }
+        };
+        match entry {
+            Some(KeybindEntry::Clear) => self.keybinds.clear(),
+            Some(KeybindEntry::Directive(Directive::Unbind(trigger))) => {
+                self.keybinds.remove(&trigger);
+            }
+            Some(KeybindEntry::Directive(Directive::Bind(trigger, action))) => {
+                if let Some((old_file, old_line, old)) = self.keybinds.get(&trigger)
+                    && *old != action
+                {
+                    let place = match old_file {
+                        Some(file) => format!("{}:{old_line}", file.display()),
+                        None => format!("line {old_line}"),
+                    };
+                    let message = format!(
+                        "`keybind`: `{trigger}` is already bound to `{old}` at {place}; `{action}` replaces it"
+                    );
+                    self.warn(file, number, message);
+                }
+                self.keybinds
+                    .insert(trigger, (file.map(Path::to_path_buf), number, action));
+            }
+            None => {}
+        }
+        true
     }
 
     /// `theme = value`: a theme that comes with uTrr, or the file at a path.
