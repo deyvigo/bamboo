@@ -153,8 +153,7 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
         color = unpack(frag.bg) * bg_alpha * (1.0 - picture.a) + picture.rgb;
         alpha = picture.a + bg_alpha * (1.0 - picture.a);
     } else {
-        // The blank slot is not read: the quads of the tab bar's background are taller
-        // than a slot and would read the one below.
+        // The blank slot is not read: it has no ink.
         if index != 0u {
             coverage = textureLoad(atlas, texel, 0).r;
         }

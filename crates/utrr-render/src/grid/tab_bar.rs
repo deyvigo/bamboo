@@ -1,14 +1,18 @@
-//! The tab bar above the grid: one quad as tall as the bar for each column, in the color
-//! of what is there, and the cells of the titles centered over them. It is drawn with the
-//! shader of the grid, from the uniform blocks of [`Layer::BarBackground`] and
-//! [`Layer::BarText`].
+//! The tab bar above the grid, drawn in pixels with a pipeline of its own (`bar.wgsl`):
+//! tabs with rounded corners, the active one with a border, and the glyphs of their titles
+//! anywhere, cut to the part of each tab that shows.
+//!
+//! The bar is a list of shapes from back to front ([`bar_scene`], which needs no GPU),
+//! turned into instances when something changed.
+
+use std::time::{Duration, Instant};
 
 use utrr_font::{CellGlyphs, FaceStyle, ShapeHints};
-use utrr_ui::{Span, StripOptions, TabStrip};
+use utrr_ui::{BAR_INSET_PT, Range, StripBar, StripOptions, TabStrip};
 
 use super::{
-    CellInstance, GridRenderer, INSTANCE_SIZE, Layer, alpha_byte, fit_cells, pack_color,
-    pack_color_alpha, veil_alpha,
+    GridRenderer, activity_line_height, alpha_byte, fit_cells, pack_color, pack_color_alpha,
+    veil_alpha,
 };
 use crate::Rgb;
 use crate::atlas::BLANK_SLOT;
@@ -19,8 +23,37 @@ const BAR_TINT: u32 = 20;
 /// Share of the text color mixed into the background for the titles of the tabs that are
 /// not active, out of 256 (60 %).
 const INACTIVE_TEXT: u32 = 154;
-/// What separates two tabs that are not active.
-const SEPARATOR: char = '│';
+/// Share of the text color mixed into the background for the border of the active tab,
+/// out of 256 (40 %).
+const BORDER_TINT: u32 = 102;
+/// The room between two tabs, in points.
+const TAB_GAP_PT: f32 = 2.0;
+/// The width of the border of the active tab, in points.
+const BORDER_PT: f32 = 1.0;
+/// The button that closes a tab, shown while the pointer is over it.
+/// How big the text of the bar is, against the text of the terminal.
+const TEXT_SCALE: f32 = 0.85;
+/// The ring around the `×` under the pointer, against the side of the `×`.
+const CLOSE_RING: f32 = 2.0;
+/// The side of the cross that closes a tab, in cells, and its stroke, in points.
+const CLOSE_CELLS: f32 = 0.9;
+const CLOSE_STROKE_PT: f32 = 1.3;
+/// The side of the `+` against its circle.
+const PLUS_SIZE: f32 = 0.5;
+/// How long a tab takes to open, close or move to its place.
+pub(crate) const TAB_TRANSITION: Duration = Duration::from_millis(180);
+/// The room between the modifiers of a shortcut and its key, in cells.
+const SHORTCUT_GAP_CELLS: f32 = 0.4;
+/// The side of the `⌘` drawn as a shape, in cells of the terminal, and its stroke, in
+/// points.
+const COMMAND_CELLS: f32 = 1.1;
+const COMMAND_STROKE_PT: f32 = 1.1;
+/// Below this many cells for the title, a tab does not show its shortcut.
+const MIN_TITLE_CELLS: usize = 4;
+/// Bytes of one instance of the bar: rectangle, clip, colors, radius and glyph.
+pub(crate) const BAR_INSTANCE_SIZE: usize = 40;
+/// Bytes of the uniform block of the bar, see `Uniforms` in `bar.wgsl`.
+const BAR_UNIFORM_SIZE: usize = 80;
 
 /// The name of a tab being edited in the bar: the text of its label, with a cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,34 +66,39 @@ pub struct TabEdit {
     pub selected: bool,
 }
 
-/// What the bar shows and the GPU buffers it is drawn from, which exist once there is a
-/// bar to draw.
+/// What the bar shows.
 #[derive(Debug, Default)]
 pub(super) struct TabBar {
     labels: Vec<String>,
     active: usize,
     edit: Option<TabEdit>,
-    /// The narrowest a tab gets and the first one shown when they do not all fit.
+    /// The narrowest a tab gets and how far the row of tabs is scrolled.
     strip: StripOptions,
-    dirty: bool,
-    /// One instance per column of the bar.
-    pub(super) background: Option<wgpu::Buffer>,
-    /// One instance per cell with a glyph.
-    pub(super) text: Option<wgpu::Buffer>,
-    /// Instances each buffer holds.
-    pub(super) capacity: usize,
-    pub(super) background_instances: u32,
-    pub(super) text_instances: u32,
+    /// The tab under the pointer, which shows its `×`.
+    hover: Option<TabHover>,
+    /// What the configuration sets of the bar.
+    style: TabBarStyle,
+    /// The shortcut of each tab, in the order of the labels.
+    shortcuts: Vec<Option<String>>,
     /// Which tabs have the line of activity, and its color.
     activity: Vec<bool>,
     activity_color: Option<Rgb>,
-    /// One instance per column with the line, created with the first line.
-    pub(super) line: Option<wgpu::Buffer>,
-    pub(super) line_capacity: usize,
-    pub(super) line_instances: u32,
+    /// What identifies each tab across changes, to animate the ones that come, go or
+    /// move. Empty: the tabs are told apart by their index and nothing animates.
+    ids: Vec<u64>,
+    /// Where each tab was last drawn, from where a transition starts.
+    drawn: Vec<Drawn>,
+    /// A change of the tabs being animated: where they were and since when.
+    transition: Option<(Vec<Drawn>, Instant)>,
+    dirty: bool,
 }
 
 impl TabBar {
+    /// Whether a tab is still coming, going or moving to its place.
+    pub fn animating(&self) -> bool {
+        self.transition.is_some()
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }
@@ -70,46 +108,397 @@ impl TabBar {
     }
 }
 
+/// The pipelines of the bar and what they draw from. The bind group is created again
+/// whenever the atlases change.
+pub(super) struct BarGpu {
+    /// Paints the whole bar, replacing what is there.
+    background: wgpu::RenderPipeline,
+    /// Draws the shapes over it.
+    over: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    uniforms: wgpu::Buffer,
+    pub(super) bind_group: Option<wgpu::BindGroup>,
+    pub(super) instances: Option<wgpu::Buffer>,
+    /// Instances the buffer holds.
+    pub(super) capacity: usize,
+    /// Instances to draw: the background first, then the shapes.
+    pub(super) count: u32,
+}
+
+impl BarGpu {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tab bar bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(BAR_UNIFORM_SIZE as u64),
+                    },
+                    count: None,
+                },
+                texture(1),
+                texture(2),
+            ],
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tab bar uniforms"),
+            size: BAR_UNIFORM_SIZE as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tab bar shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("bar.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tab bar pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |label, entry, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: BAR_INSTANCE_SIZE as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x4,
+                            1 => Float32x2,
+                            2 => Uint32,
+                            3 => Uint32,
+                            4 => Float32,
+                            5 => Uint32,
+                        ],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            // Like the cells of the grid, the background replaces the color the frame was
+            // cleared with: the active tab is as translucent as the terminal.
+            background: pipeline("tab bar background", "fs_background", None),
+            over: pipeline(
+                "tab bar shapes",
+                "fs_main",
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            ),
+            layout,
+            uniforms,
+            bind_group: None,
+            instances: None,
+            capacity: 0,
+            count: 0,
+        }
+    }
+}
+
+/// The opacity of the bar for a terminal of `opacity`: half as transparent.
+pub(crate) fn bar_opacity(opacity: f32) -> f32 {
+    let opacity = opacity.clamp(0.0, 1.0);
+    1.0 - (1.0 - opacity) * 0.5
+}
+
 /// The colors of the bar, packed for the instances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BarColors {
-    /// The bar, the tabs that are not active and the `+`.
+    /// The bar, and so the tabs that are not active.
     pub bar: u32,
-    /// The active tab: the background of the terminal, as translucent as its empty cells.
+    /// The active tab: the background of the terminal, as opaque as the bar.
     pub active: u32,
-    /// The title of the active tab and the `+`.
+    /// The title of the active tab, the `×` and the `+`.
     pub text: u32,
-    /// The titles of the other tabs and the separators.
+    /// The titles of the other tabs and the shortcuts.
     pub dim: u32,
     /// Text over `text` or `dim`: the cursor and the selection of a name being edited.
     pub inverse: u32,
+    /// The border of the active tab.
+    pub border: u32,
+    /// Around the zone of the tabs: the terminal, as translucent as its empty cells.
+    pub outside: u32,
+}
+
+/// What the configuration sets of the bar; `None` follows the theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TabBarStyle {
+    /// The zone of the tabs (`tab-bar-background`).
+    pub background: Option<Rgb>,
+    /// The border of the active tab and the ring of the `×` (`tab-bar-border`).
+    pub border: Option<Rgb>,
+    /// How opaque the zone of the tabs is, from 0 to 1 (`tab-bar-opacity`).
+    pub opacity: Option<f32>,
+}
+
+/// The tab under the pointer, and whether the pointer is on its `×`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabHover {
+    pub index: usize,
+    pub close: bool,
 }
 
 impl BarColors {
     /// The colors for a terminal of `background` and `foreground` with `opacity`. They do
     /// not follow a reversed screen: the bar belongs to the window, not to the program.
-    pub fn new(background: Rgb, foreground: Rgb, opacity: f32) -> Self {
+    ///
+    /// In a translucent window the zone of the tabs, the active tab included, is more
+    /// opaque than the terminal: unless `style` says how opaque, it hides half of what
+    /// the terminal lets through, and the active tab as much as the rest, so its round
+    /// ends blend with the zone. In an opaque window, the opacity of `style` lays the
+    /// zone over the color of the terminal.
+    pub fn new(background: Rgb, foreground: Rgb, opacity: f32, style: TabBarStyle) -> Self {
+        let zone = style
+            .background
+            .unwrap_or_else(|| palette::mix(background, foreground, BAR_TINT));
+        let (bar, active) = if opacity < 1.0 {
+            let alpha = alpha_byte(style.opacity.unwrap_or_else(|| bar_opacity(opacity)));
+            (
+                pack_color_alpha(zone, alpha),
+                pack_color_alpha(background, alpha),
+            )
+        } else {
+            let over = (style.opacity.unwrap_or(1.0) * 256.0).round() as u32;
+            (
+                pack_color(palette::mix(background, zone, over)),
+                pack_color(background),
+            )
+        };
         Self {
-            bar: pack_color_alpha(
-                palette::mix(background, foreground, BAR_TINT),
-                alpha_byte(opacity),
-            ),
-            active: pack_color_alpha(background, veil_alpha(opacity, false)),
+            bar,
+            active,
             text: pack_color(foreground),
             dim: pack_color(palette::mix(background, foreground, INACTIVE_TEXT)),
             inverse: pack_color(background),
+            border: pack_color(
+                style
+                    .border
+                    .unwrap_or_else(|| palette::mix(background, foreground, BORDER_TINT)),
+            ),
+            outside: pack_color_alpha(background, veil_alpha(opacity, false)),
         }
     }
 }
 
-/// Cells of text that start at a column of the bar.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The size of the bar and of its cells, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BarSize {
+    pub width: f32,
+    pub height: f32,
+    pub cell: (f32, f32),
+    /// From the top of a cell to the baseline of its text.
+    pub baseline: f32,
+    pub scale: f32,
+}
+
+/// A rectangle with rounded corners: its fill, and its border if not transparent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RectShape {
+    /// x, y, width and height.
+    pub rect: [f32; 4],
+    pub clip: Range,
+    pub fill: u32,
+    pub border: u32,
+    pub radius: f32,
+}
+
+/// Cells of text from the pixel `x`, on the row of text of the bar.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextRun {
-    pub start: usize,
+    pub x: f32,
     pub chars: Vec<char>,
     /// The cells of `chars` that start a wide character.
     pub wide: Vec<usize>,
     pub fg: u32,
+    pub clip: Range,
+    /// Drawn at the size of the terminal (the shortcut and the `+`) instead of the
+    /// smaller text of the bar.
+    pub big: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shape {
+    Rect(RectShape),
+    Text(TextRun),
+    /// The cross that closes a tab: from corner to corner of `rect`, `stroke` thick.
+    Cross {
+        rect: [f32; 4],
+        clip: Range,
+        color: u32,
+        stroke: f32,
+    },
+    /// The `+` that opens a tab, from side to side of `rect`, `stroke` thick.
+    Plus {
+        rect: [f32; 4],
+        clip: Range,
+        color: u32,
+        stroke: f32,
+    },
+    /// The `⌘` of a shortcut, drawn as a shape so that no font cuts it: a square with a
+    /// loop at each corner, filling `rect`, `stroke` thick.
+    Command {
+        rect: [f32; 4],
+        clip: Range,
+        color: u32,
+        stroke: f32,
+    },
+}
+
+/// What the bar draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct BarScene {
+    /// The rectangle of the active tab and its radius, painted with the background.
+    pub hole: Option<([f32; 4], f32)>,
+    /// The zone of the tabs, a pill in the color of the bar, and its radius.
+    pub zone: ([f32; 4], f32),
+    /// The top of the row of text.
+    pub text_y: f32,
+    /// The cell of the text of the bar, smaller than the one of the terminal.
+    pub text_cell: (f32, f32),
+    /// The top of the row of the text at the size of the terminal.
+    pub big_y: f32,
+    /// From back to front.
+    pub shapes: Vec<Shape>,
+    /// Where each tab was drawn.
+    pub drawn: Vec<Drawn>,
+}
+
+/// What the tabs show, in the order of the labels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BarContent<'a> {
+    pub labels: &'a [String],
+    pub active: usize,
+    pub edit: Option<TabEdit>,
+    pub hover: Option<TabHover>,
+    pub shortcuts: &'a [Option<String>],
+    pub activity: &'a [bool],
+    pub activity_color: u32,
+    /// What identifies each tab; empty to use the index.
+    pub ids: &'a [u64],
+}
+
+/// Where a tab is drawn: its place in the layout, moved along a transition.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    pub id: u64,
+    /// Its index now; `None` for a tab that is closing.
+    pub index: Option<usize>,
+    pub x: f32,
+    pub width: f32,
+    pub visible: Range,
+    /// The width its content is laid out at: the one it has, or had, in the layout. The
+    /// content stays centered in the tab while it grows or shrinks.
+    pub content_width: f32,
+    pub label: String,
+    /// How much of its text shows, from 0 to 1.
+    pub fade: f32,
+}
+
+/// The part of the way from `from` to `to` at `progress`.
+fn lerp(from: f32, to: f32, progress: f32) -> f32 {
+    from + (to - from) * progress
+}
+
+/// A color with its alpha times `fade`.
+fn faded(color: u32, fade: f32) -> u32 {
+    if fade >= 1.0 {
+        return color;
+    }
+    let alpha = ((color >> 24) as f32 * fade.clamp(0.0, 1.0)).round() as u32;
+    (color & 0x00ff_ffff) | alpha << 24
+}
+
+/// Where the tabs are drawn at `progress` (eased, 0 to 1) of the way from `from` to
+/// `target`: the ones that stay slide and resize, the new ones grow from their middle and
+/// the ones that left shrink to theirs, fading.
+pub(crate) fn transition(from: &[Drawn], target: &[Drawn], progress: f32) -> Vec<Drawn> {
+    let mut drawn: Vec<Drawn> = from
+        .iter()
+        .filter(|old| old.index.is_some() || old.width > 0.0)
+        .filter(|old| target.iter().all(|new| new.id != old.id))
+        .map(|old| {
+            let width = old.width * (1.0 - progress);
+            let x = old.x + (old.width - width) / 2.0;
+            Drawn {
+                index: None,
+                x,
+                width,
+                visible: intersect(old.visible, Range::new(x, x + width)),
+                fade: old.fade * (1.0 - progress),
+                ..old.clone()
+            }
+        })
+        .collect();
+    drawn.extend(
+        target
+            .iter()
+            .map(|new| match from.iter().find(|old| old.id == new.id) {
+                Some(old) => Drawn {
+                    x: lerp(old.x, new.x, progress),
+                    width: lerp(old.width, new.width, progress),
+                    visible: Range::new(
+                        lerp(old.visible.start, new.visible.start, progress),
+                        lerp(old.visible.end, new.visible.end, progress),
+                    ),
+                    fade: lerp(old.fade, new.fade, progress),
+                    ..new.clone()
+                },
+                None => {
+                    let width = new.width * progress;
+                    let x = new.x + (new.width - width) / 2.0;
+                    Drawn {
+                        x,
+                        width,
+                        visible: intersect(new.visible, Range::new(x, x + width)),
+                        fade: progress,
+                        ..new.clone()
+                    }
+                }
+            }),
+    );
+    drawn
+}
+
+/// The part of `a` inside `b`, empty at the start of `a` if none.
+fn intersect(a: Range, b: Range) -> Range {
+    let start = a.start.max(b.start);
+    let end = a.end.min(b.end);
+    if end > start {
+        Range::new(start, end)
+    } else {
+        Range::new(a.start, a.start)
+    }
 }
 
 /// The part of a text being edited that fits in `room` cells with its cursor: the
@@ -148,165 +537,535 @@ pub(crate) fn edit_view(text: &str, cursor: usize, room: usize) -> (Vec<(char, u
     (shown, cursor_cell)
 }
 
-/// The cells of the tab being edited at `start`, with `room` cells for its text.
-fn edit_runs(
-    text: &str,
-    edit: TabEdit,
-    start: usize,
-    room: usize,
-    colors: BarColors,
-    backgrounds: &mut [u32],
-    runs: &mut Vec<TextRun>,
-) {
-    let (shown, cursor_cell) = edit_view(text, edit.cursor, room);
+/// The cells of `text` in at most `room` cells, cut with `…`, without the blanks around
+/// it. `None` when nothing fits.
+fn title_cells(text: &str, room: usize) -> Option<(Vec<char>, Vec<usize>)> {
+    let (mut chars, wide) = fit_cells(text, room + 2)?;
+    chars.pop();
+    chars.remove(0);
+    if chars.is_empty() {
+        return None;
+    }
+    Some((chars, wide.into_iter().map(|cell| cell - 1).collect()))
+}
+
+/// The cells of a text that is all of width one or two.
+fn plain_cells(text: &str) -> (Vec<char>, Vec<usize>) {
+    use unicode_width::UnicodeWidthChar;
     let mut chars = Vec::new();
     let mut wide = Vec::new();
-    for &(ch, width) in &shown {
-        if width == 2 {
+    for ch in text.chars() {
+        if ch.width() == Some(2) {
             wide.push(chars.len());
-        }
-        chars.push(ch);
-        if width == 2 {
+            chars.push(ch);
             chars.push(' ');
+        } else {
+            chars.push(ch);
         }
     }
-    let first = start + 1;
-    let fg = if edit.selected {
-        let end = (first + chars.len()).min(backgrounds.len());
-        backgrounds[first.min(end)..end].fill(colors.dim);
-        colors.inverse
-    } else {
-        colors.text
-    };
-    if !chars.is_empty() {
-        runs.push(TextRun {
-            start: first,
-            chars: chars.clone(),
-            wide: wide.clone(),
-            fg,
-        });
-    }
-    if edit.selected {
-        return;
-    }
-    let col = first + cursor_cell;
-    let under = chars.get(cursor_cell).copied();
-    let width = if wide.contains(&cursor_cell) { 2 } else { 1 };
-    let end = (col + width).min(backgrounds.len());
-    if col < end {
-        backgrounds[col..end].fill(colors.text);
-    }
-    if let Some(ch) = under.filter(|ch| *ch != ' ') {
-        runs.push(TextRun {
-            start: col,
-            chars: if width == 2 { vec![ch, ' '] } else { vec![ch] },
-            wide: if width == 2 { vec![0] } else { Vec::new() },
-            fg: colors.inverse,
-        });
+    (chars, wide)
+}
+
+/// Where things go inside the tabs.
+/// What one tab shows.
+struct TabText<'a> {
+    label: &'a str,
+    shortcut: Option<&'a str>,
+    /// The pointer is over it: it shows its `×`.
+    hovered: bool,
+    /// The pointer is over its `×`: a ring shows around it.
+    close_hovered: bool,
+    /// Its name is being edited.
+    edit: Option<TabEdit>,
+    active: bool,
+    /// How much of its text shows, from 0 to 1.
+    fade: f32,
+}
+
+struct TabFrame<'a> {
+    strip: &'a TabStrip,
+    scale: f32,
+    cell: (f32, f32),
+    /// The cell of the text, smaller than `cell`.
+    text: (f32, f32),
+    text_y: f32,
+    /// The top of the row of text at the size of the terminal, and its baseline.
+    big_y: f32,
+    baseline: f32,
+    colors: BarColors,
+}
+
+/// A part of a shortcut and the pixels it takes.
+enum Piece {
+    Key(String, f32),
+    Gap(f32),
+    /// The `⌘`, drawn as a shape of this side.
+    Command(f32),
+    /// Another modifier, a glyph in two cells.
+    Modifier(char, f32),
+}
+
+impl Piece {
+    fn width(&self) -> f32 {
+        match self {
+            Piece::Key(_, width)
+            | Piece::Gap(width)
+            | Piece::Command(width)
+            | Piece::Modifier(_, width) => *width,
+        }
     }
 }
 
-/// The columns of a bar of `columns` cells under which the line of activity goes: every
-/// column of each tab marked in `activity`.
-pub(crate) fn activity_columns(
-    activity: &[bool],
-    columns: usize,
-    options: StripOptions,
-) -> Vec<usize> {
-    TabStrip::layout(activity.len(), columns, options)
-        .shown()
-        .filter(|(index, _)| activity[*index])
-        .flat_map(|(_, span)| span.start..span.end().min(columns))
+/// A shortcut split into its modifiers and its key, which are drawn a little apart.
+fn shortcut_parts(text: &str) -> (String, String) {
+    let split = text
+        .char_indices()
+        .find(|(_, ch)| !"⌃⌥⇧⌘".contains(*ch))
+        .map_or(text.len(), |(at, _)| at);
+    (text[..split].to_owned(), text[split..].to_owned())
+}
+
+impl TabFrame<'_> {
+    /// The pixels a shortcut takes: its cells, and the gap between the modifiers and the
+    /// key.
+    fn shortcut_width(&self, text: &str) -> f32 {
+        self.shortcut_pieces(text).iter().map(Piece::width).sum()
+    }
+
+    /// What a shortcut draws, from right to left: its key, a gap, and its modifiers, at
+    /// the size of the text of the terminal.
+    fn shortcut_pieces(&self, text: &str) -> Vec<Piece> {
+        let (mods, key) = shortcut_parts(text);
+        let cell = self.cell.0;
+        let mut pieces = Vec::new();
+        if !key.is_empty() {
+            let width = plain_cells(&key).0.len() as f32 * cell;
+            pieces.push(Piece::Key(key, width));
+            if !mods.is_empty() {
+                pieces.push(Piece::Gap((cell * SHORTCUT_GAP_CELLS).round()));
+            }
+        }
+        for ch in mods.chars().rev() {
+            pieces.push(if ch == '⌘' {
+                Piece::Command((cell * COMMAND_CELLS).round())
+            } else {
+                Piece::Modifier(ch, 2.0 * cell)
+            });
+        }
+        pieces
+    }
+
+    /// The title (or the field of the name being edited), the shortcut and the `×` of a
+    /// tab laid out `width` wide from `x`, cut to `clip`. The title is centered in the
+    /// tab: it keeps the same room on both sides, the larger of what the `×` and the
+    /// shortcut need.
+    fn content(&self, shapes: &mut Vec<Shape>, x: f32, width: f32, text: TabText<'_>, clip: Range) {
+        let TabText {
+            label,
+            shortcut,
+            hovered,
+            close_hovered,
+            edit,
+            active,
+            fade,
+        } = text;
+        let (cell, _) = self.text;
+        // The `×` takes a cell of the terminal, where the click finds it.
+        let close = self.cell.0;
+        let padding = self.strip.padding();
+        // Half a cell of air between the title and what is beside it.
+        let room = |side: f32| -> usize {
+            ((width - 2.0 * (padding + side.max(close) + cell / 2.0)) / cell)
+                .floor()
+                .max(0.0) as usize
+        };
+        let (shortcut, title_room) = match shortcut.map(|text| (text, self.shortcut_width(text))) {
+            Some((text, side)) if room(side) >= MIN_TITLE_CELLS => (Some(text), room(side)),
+            _ => (None, room(close)),
+        };
+        let side = (width - title_room as f32 * cell) / 2.0;
+        let run = |x: f32, (chars, wide): (Vec<char>, Vec<usize>), fg, big| {
+            Shape::Text(TextRun {
+                x: x.round(),
+                chars,
+                wide,
+                fg: faded(fg, fade),
+                clip,
+                big,
+            })
+        };
+        if let Some(edit) = edit {
+            self.field(shapes, x + side, label, edit, title_room, clip);
+        } else if let Some(cells) = title_cells(label, title_room) {
+            let start = x + (width - cells.0.len() as f32 * cell) / 2.0;
+            let fg = if active {
+                self.colors.text
+            } else {
+                self.colors.dim
+            };
+            shapes.push(run(start, cells, fg, false));
+        }
+        if let Some(text) = shortcut {
+            let color = faded(self.colors.dim, fade);
+            let mut right = x + width - padding;
+            for piece in self.shortcut_pieces(text) {
+                right -= piece.width();
+                match piece {
+                    Piece::Key(key, _) => {
+                        shapes.push(run(right, plain_cells(&key), self.colors.dim, true));
+                    }
+                    Piece::Gap(_) => {}
+                    Piece::Command(side) => {
+                        // On the baseline, as tall as a capital.
+                        let top = (self.big_y + self.baseline - side).round();
+                        shapes.push(Shape::Command {
+                            rect: [right.round(), top, side, side],
+                            clip,
+                            color,
+                            stroke: (COMMAND_STROKE_PT * self.scale).max(1.0),
+                        });
+                    }
+                    Piece::Modifier(ch, _) => {
+                        // Two cells, half a cell in: the font of the system that draws
+                        // them makes them wider than a cell.
+                        let cells = (vec![ch, ' '], vec![0]);
+                        shapes.push(run(right + self.cell.0 / 2.0, cells, self.colors.dim, true));
+                    }
+                }
+            }
+        }
+        if hovered && edit.is_none() {
+            let height = self.text.1;
+            let side = (close * CLOSE_CELLS).round();
+            let left = (x + padding + (close - side) / 2.0).round();
+            let top = (self.text_y + (height - side) / 2.0).round();
+            if close_hovered {
+                let ring = (side * CLOSE_RING).round();
+                let (cx, cy) = (left + side / 2.0, top + side / 2.0);
+                shapes.push(Shape::Rect(RectShape {
+                    rect: [cx - ring / 2.0, cy - ring / 2.0, ring, ring],
+                    clip,
+                    fill: 0,
+                    border: faded(self.colors.border, fade),
+                    radius: ring / 2.0,
+                }));
+            }
+            shapes.push(Shape::Cross {
+                rect: [left, top, side, side],
+                clip,
+                color: faded(self.colors.text, fade),
+                stroke: (CLOSE_STROKE_PT * self.scale).max(1.0),
+            });
+        }
+    }
+
+    /// A name being edited from `x`, in `room` cells: its text, and its cursor or its
+    /// selection.
+    fn field(
+        &self,
+        shapes: &mut Vec<Shape>,
+        x: f32,
+        text: &str,
+        edit: TabEdit,
+        room: usize,
+        clip: Range,
+    ) {
+        let (cell, height) = self.text;
+        let x = x.round();
+        let (shown, cursor_cell) = edit_view(text, edit.cursor, room);
+        let mut chars = Vec::new();
+        let mut wide = Vec::new();
+        for &(ch, width) in &shown {
+            if width == 2 {
+                wide.push(chars.len());
+            }
+            chars.push(ch);
+            if width == 2 {
+                chars.push(' ');
+            }
+        }
+        let rect = |from: usize, cells: usize, fill| {
+            Shape::Rect(RectShape {
+                rect: [
+                    x + from as f32 * cell,
+                    self.text_y,
+                    cells as f32 * cell,
+                    height,
+                ],
+                clip,
+                fill,
+                border: 0,
+                radius: 0.0,
+            })
+        };
+        let run = |from: usize, chars: Vec<char>, wide: Vec<usize>, fg| {
+            Shape::Text(TextRun {
+                x: x + from as f32 * cell,
+                chars,
+                wide,
+                fg,
+                clip,
+                big: false,
+            })
+        };
+        if edit.selected {
+            if !chars.is_empty() {
+                shapes.push(rect(0, chars.len(), self.colors.dim));
+                shapes.push(run(0, chars, wide, self.colors.inverse));
+            }
+            return;
+        }
+        let cursor_width = if wide.contains(&cursor_cell) { 2 } else { 1 };
+        let under = chars.get(cursor_cell).copied().filter(|ch| *ch != ' ');
+        if under.is_some() {
+            // The character under the cursor is drawn apart, inverted.
+            chars[cursor_cell] = ' ';
+            wide.retain(|cell| *cell != cursor_cell);
+        }
+        shapes.push(rect(cursor_cell, cursor_width, self.colors.text));
+        if chars.iter().any(|ch| *ch != ' ') {
+            shapes.push(run(0, chars, wide, self.colors.text));
+        }
+        if let Some(ch) = under {
+            let (chars, wide) = if cursor_width == 2 {
+                (vec![ch, ' '], vec![0])
+            } else {
+                (vec![ch], Vec::new())
+            };
+            shapes.push(run(cursor_cell, chars, wide, self.colors.inverse));
+        }
+    }
+}
+
+/// Where each tab goes in the layout, with nothing animated.
+fn targets(content: &BarContent<'_>, strip: &TabStrip) -> Vec<Drawn> {
+    strip
+        .tabs
+        .iter()
+        .map(|place| Drawn {
+            id: content
+                .ids
+                .get(place.index)
+                .copied()
+                .filter(|_| content.ids.len() == content.labels.len())
+                .unwrap_or(place.index as u64),
+            index: Some(place.index),
+            x: place.x,
+            width: strip.width,
+            visible: place.visible,
+            content_width: strip.width,
+            label: content.labels[place.index].clone(),
+            fade: 1.0,
+        })
         .collect()
 }
 
-/// The text of an arrow of the bar: in the color of the text when it scrolls, dim when
-/// there is nothing more on its side.
-fn arrow_run(span: Option<Span>, arrow: char, enabled: bool, colors: BarColors) -> Option<TextRun> {
-    span.map(|span| TextRun {
-        start: span.start,
-        chars: vec![' ', arrow, ' '],
-        wide: Vec::new(),
-        fg: if enabled { colors.text } else { colors.dim },
-    })
-}
-
-/// What a bar of `columns` cells shows: the background of each column, and the text. Each
-/// tab is its title, cut to fit, in all its cells but the last, which holds the separator
-/// between two tabs that are not active. The tab of `edit` shows its label as a field.
-/// With more tabs than fit, the arrows are at the sides and the tabs from the offset of
-/// `options` are shown.
-pub(crate) fn bar_layout(
-    labels: &[String],
-    active: usize,
-    edit: Option<TabEdit>,
-    columns: usize,
+/// What a bar of `size` shows with `content`, scrolled as `options` says. With `from`,
+/// the tabs are on their way from where they were drawn then, `progress` (eased, 0 to 1)
+/// of the way.
+pub(crate) fn bar_scene(
+    content: &BarContent<'_>,
+    size: BarSize,
     options: StripOptions,
     colors: BarColors,
-) -> (Vec<u32>, Vec<TextRun>) {
-    let strip = TabStrip::layout(labels.len(), columns, options);
-    let mut backgrounds = vec![colors.bar; columns];
-    let mut runs = Vec::new();
-    let last_shown = strip.first + strip.tabs.len();
-    for (index, span) in strip.shown() {
-        let is_active = index == active;
-        let editing = edit.filter(|edit| edit.index == index);
-        if is_active || editing.is_some() {
-            backgrounds[span.start..span.end()].fill(colors.active);
+    from: Option<(&[Drawn], f32)>,
+) -> BarScene {
+    let strip = TabStrip::layout(
+        content.labels.len(),
+        content.active,
+        StripBar {
+            width: size.width,
+            height: size.height,
+            cell: size.cell.0,
+            scale: size.scale,
+        },
+        options,
+    );
+    let target = targets(content, &strip);
+    let drawn = match from {
+        Some((from, progress)) if progress < 1.0 => transition(from, &target, progress),
+        _ => target,
+    };
+    let scale = size.scale;
+    let inset = (BAR_INSET_PT * scale).round();
+    let (mut tab_y, mut tab_height) = (inset, size.height - 2.0 * inset);
+    if tab_height < size.cell.1 {
+        tab_height = size.cell.1.min(size.height);
+        tab_y = ((size.height - tab_height) / 2.0).floor();
+    }
+    let gap = (TAB_GAP_PT * scale / 2.0).round();
+    let whole = Range::new(0.0, size.width);
+    let rect_of = |tab: &Drawn| {
+        let width = (tab.width - 2.0 * gap).max(0.0);
+        [tab.x + gap, tab_y, width, tab_height]
+    };
+    // Fully round ends: a pill, which stays one while it grows from nothing.
+    let radius_of = |tab: &Drawn| (tab_height / 2.0).min(rect_of(tab)[2] / 2.0);
+    let text = (
+        (size.cell.0 * TEXT_SCALE).round().max(1.0),
+        (size.cell.1 * TEXT_SCALE).round().max(1.0),
+    );
+    let frame = TabFrame {
+        strip: &strip,
+        scale,
+        cell: size.cell,
+        text,
+        text_y: ((size.height - text.1) / 2.0).floor().max(0.0),
+        big_y: ((size.height - size.cell.1) / 2.0).floor().max(0.0),
+        baseline: size.baseline,
+        colors,
+    };
+    let of_index = |index: usize| drawn.iter().find(|tab| tab.index == Some(index));
+    let mut scene = BarScene {
+        hole: of_index(content.active).map(|tab| (rect_of(tab), radius_of(tab))),
+        zone: {
+            // Around the tabs, as tall as they are: from the start of the first to the
+            // end of the last, so their round ends meet its own.
+            let start = strip.zone().start + gap;
+            let end = strip.zone().end - gap;
+            (
+                [start, tab_y, (end - start).max(0.0), tab_height],
+                tab_height / 2.0,
+            )
+        },
+        text_y: frame.text_y,
+        text_cell: text,
+        big_y: frame.big_y,
+        shapes: Vec::new(),
+        drawn: Vec::new(),
+    };
+    let shapes = &mut scene.shapes;
+    // The tabs that are closing go behind, then the others from the back to the front.
+    let order = drawn
+        .iter()
+        .filter(|tab| tab.index.is_none())
+        .chain(strip.back_to_front().into_iter().filter_map(of_index));
+    for tab in order {
+        let clip = tab.visible;
+        if clip.is_empty() {
+            continue;
         }
-        if let Some(edit) = editing {
-            if span.width >= 4 {
-                let room = span.width - 3;
-                edit_runs(
-                    &labels[index],
-                    edit,
-                    span.start,
-                    room,
-                    colors,
-                    &mut backgrounds,
-                    &mut runs,
-                );
-            }
-        } else if let Some((chars, wide)) = fit_cells(&labels[index], span.width - 1) {
-            runs.push(TextRun {
-                start: span.start,
-                chars,
-                wide,
-                fg: if is_active { colors.text } else { colors.dim },
-            });
+        let active = tab.index == Some(content.active);
+        let stacked = tab
+            .index
+            .and_then(|index| strip.tabs.get(index))
+            .is_some_and(|place| place.stack.is_some());
+        // A tab in a stack shows too little for a border: a bit of it would look like a
+        // stray mark.
+        let hovered =
+            !stacked && tab.index.is_some() && content.hover.map(|hover| hover.index) == tab.index;
+        if active || hovered {
+            // The active tab has its border; another one, while the pointer is over it,
+            // cut to what shows of it.
+            shapes.push(Shape::Rect(RectShape {
+                rect: rect_of(tab),
+                clip: if active { whole } else { clip },
+                fill: 0,
+                border: colors.border,
+                radius: radius_of(tab),
+            }));
         }
-        let next = index + 1;
-        let plain = |tab: usize| tab != active && edit.is_none_or(|edit| edit.index != tab);
-        if plain(index) && next < last_shown && plain(next) {
-            runs.push(TextRun {
-                start: span.end() - 1,
-                chars: vec![SEPARATOR],
-                wide: Vec::new(),
-                fg: colors.dim,
+        let mut fade = tab.fade;
+        if !active && stacked {
+            // A tab going under the others fades as it goes, so no sliver of its text
+            // is left at the edge.
+            fade *= ((clip.width() - 2.0 * size.cell.0) / (tab.width / 2.0)).clamp(0.0, 1.0);
+        }
+        if !active && (clip.width() < 2.0 * size.cell.0 || fade <= 0.0) {
+            continue;
+        }
+        let index = tab.index;
+        let text = TabText {
+            label: &tab.label,
+            shortcut: index
+                .and_then(|index| content.shortcuts.get(index))
+                .and_then(Option::as_deref),
+            hovered: index.is_some() && content.hover.map(|hover| hover.index) == index,
+            close_hovered: index
+                .is_some_and(|index| content.hover == Some(TabHover { index, close: true })),
+            edit: content.edit.filter(|edit| Some(edit.index) == index),
+            active,
+            fade,
+        };
+        let x = tab.x + (tab.width - tab.content_width) / 2.0;
+        frame.content(shapes, x, tab.content_width, text, clip);
+    }
+    let activity_height = activity_line_height(f64::from(scale)).min(size.height as u32) as f32;
+    for tab in &drawn {
+        let Some(index) = tab.index else {
+            continue;
+        };
+        if !content.activity.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        let radius = radius_of(tab);
+        let start = tab.visible.start.max(tab.x + radius);
+        let end = tab.visible.end.min(tab.x + tab.width - radius);
+        if end > start {
+            shapes.push(Shape::Rect(RectShape {
+                rect: [
+                    start,
+                    size.height - activity_height,
+                    end - start,
+                    activity_height,
+                ],
+                clip: whole,
+                fill: content.activity_color,
+                border: 0,
+                radius: 0.0,
+            }));
+        }
+    }
+    if let Some(button) = strip.new_tab {
+        // A circle as tall as the tabs, after the gap at the start of the button.
+        let diameter = tab_height.min(button.width()).round();
+        let left = button.end - diameter;
+        let center = (left + diameter / 2.0, tab_y + tab_height / 2.0);
+        if diameter > 0.0 {
+            shapes.push(Shape::Rect(RectShape {
+                rect: [left, tab_y, diameter, diameter],
+                clip: whole,
+                fill: 0,
+                border: colors.border,
+                radius: diameter / 2.0,
+            }));
+            let side = (diameter * PLUS_SIZE).round();
+            shapes.push(Shape::Plus {
+                rect: [center.0 - side / 2.0, center.1 - side / 2.0, side, side],
+                clip: whole,
+                color: colors.text,
+                stroke: (CLOSE_STROKE_PT * scale).max(1.0),
             });
         }
     }
-    runs.extend(arrow_run(
-        strip.scroll_left,
-        '‹',
-        strip.can_scroll_left(),
-        colors,
-    ));
-    runs.extend(arrow_run(
-        strip.scroll_right,
-        '›',
-        strip.can_scroll_right(),
-        colors,
-    ));
-    if let Some(span) = strip.new_tab {
-        runs.push(TextRun {
-            start: span.start,
-            chars: vec![' ', '+', ' '],
-            wide: Vec::new(),
-            fg: colors.text,
-        });
+    scene.drawn = drawn;
+    scene
+}
+
+/// One instance of the bar as the GPU reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BarInstance {
+    pub rect: [f32; 4],
+    pub clip: Range,
+    pub color: u32,
+    pub border: u32,
+    pub radius: f32,
+    /// `0` for a rectangle; otherwise the slot of a glyph.
+    pub glyph: u32,
+}
+
+impl BarInstance {
+    pub fn write(&self, out: &mut Vec<u8>) {
+        for value in self.rect {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&self.clip.start.to_le_bytes());
+        out.extend_from_slice(&self.clip.end.to_le_bytes());
+        out.extend_from_slice(&self.color.to_le_bytes());
+        out.extend_from_slice(&self.border.to_le_bytes());
+        out.extend_from_slice(&self.radius.to_le_bytes());
+        out.extend_from_slice(&self.glyph.to_le_bytes());
     }
-    (backgrounds, runs)
 }
 
 impl GridRenderer {
@@ -328,10 +1087,45 @@ impl GridRenderer {
         self.tab_bar.dirty = true;
     }
 
-    /// How narrow the tabs get and which one is shown first when they do not all fit.
+    /// How narrow the tabs get and how far the row of tabs is scrolled.
     pub fn set_tab_strip(&mut self, options: StripOptions) {
         if self.tab_bar.strip != options {
             self.tab_bar.strip = options;
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// What identifies each tab, in the order of the labels. When it changes (a tab
+    /// opened, closed or moved) the tabs glide from where they were drawn to their new
+    /// places.
+    pub fn set_tab_ids(&mut self, ids: &[u64]) {
+        if self.tab_bar.ids == ids {
+            return;
+        }
+        if !self.tab_bar.ids.is_empty() && !self.tab_bar.drawn.is_empty() {
+            self.tab_bar.transition = Some((self.tab_bar.drawn.clone(), Instant::now()));
+        }
+        self.tab_bar.ids = ids.to_vec();
+        self.tab_bar.dirty = true;
+    }
+
+    /// Whether the tabs are still gliding to their places: the bar needs more frames.
+    pub fn tab_bar_animating(&self) -> bool {
+        self.tab_bar.animating()
+    }
+
+    /// The tab under the pointer, which shows its `×`, or `None`.
+    pub fn set_tab_hover(&mut self, hover: Option<TabHover>) {
+        if self.tab_bar.hover != hover {
+            self.tab_bar.hover = hover;
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// The shortcut each tab shows on its right, in the order of the labels.
+    pub fn set_tab_shortcuts(&mut self, shortcuts: &[Option<String>]) {
+        if self.tab_bar.shortcuts != shortcuts {
+            self.tab_bar.shortcuts = shortcuts.to_vec();
             self.tab_bar.dirty = true;
         }
     }
@@ -341,6 +1135,14 @@ impl GridRenderer {
     pub fn set_tab_activity(&mut self, activity: &[bool]) {
         if self.tab_bar.activity != activity {
             self.tab_bar.activity = activity.to_vec();
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// The colors and the opacity of the bar that the configuration sets.
+    pub fn set_tab_bar_style(&mut self, style: TabBarStyle) {
+        if self.tab_bar.style != style {
+            self.tab_bar.style = style;
             self.tab_bar.dirty = true;
         }
     }
@@ -362,184 +1164,290 @@ impl GridRenderer {
         }
     }
 
-    /// Builds the instances of the bar into its buffers, which grow only when the window
-    /// is wider than they hold.
+    /// Builds the instances of the bar into its buffer, which grows only when the bar
+    /// needs more than it holds, and its uniform block.
     pub(super) fn write_tab_bar(&mut self, queue: &wgpu::Queue) {
         self.tab_bar.dirty = false;
-        self.tab_bar.background_instances = 0;
-        self.tab_bar.text_instances = 0;
-        if self.tab_bar_height() == 0 {
+        self.bar_gpu.count = 0;
+        let height = self.tab_bar_height();
+        if height == 0 || self.surface_size.0 == 0 {
             return;
         }
-        let width = self.font.cell_metrics().width.max(1);
-        let columns = self.surface_size.0.div_ceil(width) as usize;
-        if columns == 0 {
-            return;
-        }
+        let metrics = self.font.cell_metrics();
+        let size = BarSize {
+            width: self.surface_size.0 as f32,
+            height: height as f32,
+            cell: (metrics.width as f32, metrics.height as f32),
+            baseline: metrics.baseline as f32,
+            scale: self.settings.scale_factor as f32,
+        };
         let colors = BarColors::new(
             self.settings.background,
             self.settings.foreground,
             self.settings.opacity,
+            self.tab_bar.style,
         );
-        let (backgrounds, runs) = bar_layout(
-            &self.tab_bar.labels,
-            self.tab_bar.active,
-            self.tab_bar.edit,
-            columns,
-            self.tab_bar.strip,
-            colors,
-        );
-
-        let mut background_bytes = vec![0u8; columns * INSTANCE_SIZE];
-        for (col, &bg) in backgrounds.iter().enumerate() {
-            CellInstance {
-                col: col as u16,
-                row: 0,
-                glyph: BLANK_SLOT,
-                fg: bg,
-                bg,
-                decoration: 0,
-            }
-            .write(&mut background_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
+        let content = BarContent {
+            labels: &self.tab_bar.labels,
+            active: self.tab_bar.active,
+            edit: self.tab_bar.edit,
+            hover: self.tab_bar.hover,
+            shortcuts: &self.tab_bar.shortcuts,
+            activity: &self.tab_bar.activity,
+            activity_color: pack_color(
+                self.tab_bar
+                    .activity_color
+                    .unwrap_or(self.settings.foreground),
+            ),
+            ids: &self.tab_bar.ids,
+        };
+        let progress = self.tab_bar.transition.as_ref().map(|(_, start)| {
+            let t = start.elapsed().as_secs_f32() / TAB_TRANSITION.as_secs_f32();
+            1.0 - (1.0 - t.min(1.0)).powi(3)
+        });
+        let from = self
+            .tab_bar
+            .transition
+            .as_ref()
+            .zip(progress)
+            .map(|((from, _), progress)| (from.as_slice(), progress));
+        let scene = bar_scene(&content, size, self.tab_bar.strip, colors, from);
+        if progress.is_some_and(|progress| progress >= 1.0) {
+            self.tab_bar.transition = None;
         }
+        self.tab_bar.drawn = scene.drawn.clone();
 
-        let mut text_bytes = Vec::with_capacity(columns * INSTANCE_SIZE);
+        let whole = Range::new(0.0, size.width);
+        let mut bytes = Vec::new();
+        BarInstance {
+            rect: [0.0, 0.0, size.width, size.height],
+            clip: whole,
+            color: 0,
+            border: 0,
+            radius: 0.0,
+            glyph: 0,
+        }
+        .write(&mut bytes);
         let mut glyphs = Vec::new();
-        let mut instance = [0u8; INSTANCE_SIZE];
-        for run in &runs {
-            let hints = ShapeHints {
-                wide: &run.wide,
-                ..ShapeHints::default()
-            };
-            self.font
-                .shape(&run.chars, FaceStyle::REGULAR, hints, &mut glyphs);
-            glyphs.resize(run.chars.len(), CellGlyphs::default());
-            for (offset, (&ch, cell)) in run.chars.iter().zip(&glyphs).enumerate() {
-                let col = run.start + offset;
-                // The background layer already paints the blank cells.
-                if ch == ' ' || col >= columns {
-                    continue;
+        for shape in &scene.shapes {
+            match shape {
+                Shape::Rect(rect) => BarInstance {
+                    rect: rect.rect,
+                    clip: rect.clip,
+                    color: rect.fill,
+                    border: rect.border,
+                    radius: rect.radius,
+                    glyph: 0,
                 }
-                // A full atlas leaves the glyph blank: the bar never empties it.
-                let glyph = self
-                    .glyph_slot(queue, cell, FaceStyle::REGULAR, true)
-                    .unwrap_or(BLANK_SLOT);
-                CellInstance {
-                    col: col as u16,
-                    row: 0,
-                    glyph,
-                    fg: run.fg,
-                    bg: backgrounds[col],
-                    decoration: 0,
+                .write(&mut bytes),
+                Shape::Cross {
+                    rect,
+                    clip,
+                    color,
+                    stroke,
+                } => BarInstance {
+                    rect: *rect,
+                    clip: *clip,
+                    color: *color,
+                    border: 0,
+                    radius: -stroke,
+                    glyph: 0,
                 }
-                .write(&mut instance);
-                text_bytes.extend_from_slice(&instance);
+                .write(&mut bytes),
+                Shape::Plus {
+                    rect,
+                    clip,
+                    color,
+                    stroke,
+                } => BarInstance {
+                    rect: *rect,
+                    clip: *clip,
+                    color: *color,
+                    // A negative radius is a shape drawn with lines: 2 is the `+`.
+                    border: 2,
+                    radius: -stroke,
+                    glyph: 0,
+                }
+                .write(&mut bytes),
+                Shape::Command {
+                    rect,
+                    clip,
+                    color,
+                    stroke,
+                } => BarInstance {
+                    rect: *rect,
+                    clip: *clip,
+                    color: *color,
+                    // A negative radius is a shape drawn with lines: 1 is the `⌘`.
+                    border: 1,
+                    radius: -stroke,
+                    glyph: 0,
+                }
+                .write(&mut bytes),
+                Shape::Text(run) => {
+                    let hints = ShapeHints {
+                        wide: &run.wide,
+                        ..ShapeHints::default()
+                    };
+                    self.font
+                        .shape(&run.chars, FaceStyle::REGULAR, hints, &mut glyphs);
+                    glyphs.resize(run.chars.len(), CellGlyphs::default());
+                    for (offset, (&ch, cell)) in run.chars.iter().zip(&glyphs).enumerate() {
+                        let (width, height, y) = if run.big {
+                            (size.cell.0, size.cell.1, scene.big_y)
+                        } else {
+                            (scene.text_cell.0, scene.text_cell.1, scene.text_y)
+                        };
+                        let x = run.x + offset as f32 * width;
+                        if ch == ' ' || x + width <= run.clip.start || x >= run.clip.end {
+                            continue;
+                        }
+                        // A full atlas leaves the glyph blank: the bar never empties it.
+                        let glyph = self
+                            .glyph_slot(queue, cell, FaceStyle::REGULAR, true)
+                            .unwrap_or(BLANK_SLOT);
+                        if glyph == BLANK_SLOT {
+                            continue;
+                        }
+                        BarInstance {
+                            rect: [x, y, width, height],
+                            clip: run.clip,
+                            color: run.fg,
+                            border: 0,
+                            radius: 0.0,
+                            glyph,
+                        }
+                        .write(&mut bytes);
+                    }
+                }
             }
         }
 
-        if self.tab_bar.capacity < columns || self.tab_bar.background.is_none() {
-            let create = |label| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: (columns * INSTANCE_SIZE) as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            };
-            self.tab_bar.background = Some(create("tab bar background"));
-            self.tab_bar.text = Some(create("tab bar text"));
-            self.tab_bar.capacity = columns;
+        let count = bytes.len() / BAR_INSTANCE_SIZE;
+        let gpu = &mut self.bar_gpu;
+        if gpu.capacity < count || gpu.instances.is_none() {
+            // Room for a few more, so a tab more does not create it again.
+            let capacity = count.next_power_of_two().max(64);
+            gpu.instances = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tab bar instances"),
+                size: (capacity * BAR_INSTANCE_SIZE) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            gpu.capacity = capacity;
         }
-        if let (Some(background), Some(text)) = (&self.tab_bar.background, &self.tab_bar.text) {
-            queue.write_buffer(background, 0, &background_bytes);
-            if !text_bytes.is_empty() {
-                queue.write_buffer(text, 0, &text_bytes);
-            }
+        if let Some(instances) = &gpu.instances {
+            queue.write_buffer(instances, 0, &bytes);
         }
-        self.tab_bar.background_instances = columns as u32;
-        self.tab_bar.text_instances = (text_bytes.len() / INSTANCE_SIZE) as u32;
-        self.write_activity_line(queue, columns);
+        gpu.count = count as u32;
+        let (hole, hole_radius) = scene.hole.unwrap_or(([0.0; 4], 0.0));
+        queue.write_buffer(
+            &gpu.uniforms,
+            0,
+            &bar_uniform_bytes(BarUniforms {
+                surface: (self.surface_size.0 as f32, self.surface_size.1 as f32),
+                cell: size.cell,
+                hole,
+                zone: scene.zone.0,
+                slots_per_row: self.atlas.layout().per_row,
+                hole_radius,
+                border: (BORDER_PT * size.scale).round().max(1.0),
+                bar: colors.bar,
+                active: colors.active,
+                zone_radius: scene.zone.1,
+                outside: colors.outside,
+            }),
+        );
+        if gpu.bind_group.is_none() {
+            gpu.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tab bar bind group"),
+                layout: &gpu.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: gpu.uniforms.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(self.atlas.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(self.color_atlas.view()),
+                    },
+                ],
+            }));
+        }
         #[cfg(test)]
         {
             self.stats.tab_bar_writes += 1;
         }
     }
 
-    /// Builds the instances of the line of activity, if any tab has it. Its buffer is
-    /// created with the first line and grows only when the window is wider than it holds.
-    fn write_activity_line(&mut self, queue: &wgpu::Queue, columns: usize) {
-        self.tab_bar.line_instances = 0;
-        let marked = activity_columns(&self.tab_bar.activity, columns, self.tab_bar.strip);
-        if marked.is_empty() {
+    /// Draws the background of the bar, then its shapes.
+    pub(super) fn draw_tab_bar(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let gpu = &self.bar_gpu;
+        let (Some(bind_group), Some(instances)) = (&gpu.bind_group, &gpu.instances) else {
+            return;
+        };
+        if gpu.count == 0 {
             return;
         }
-        let color = pack_color(
-            self.tab_bar
-                .activity_color
-                .unwrap_or(self.settings.foreground),
-        );
-        let mut bytes = vec![0u8; marked.len() * INSTANCE_SIZE];
-        for (instance, &col) in bytes
-            .as_chunks_mut::<INSTANCE_SIZE>()
-            .0
-            .iter_mut()
-            .zip(&marked)
-        {
-            CellInstance {
-                col: col as u16,
-                row: 0,
-                glyph: BLANK_SLOT,
-                fg: color,
-                bg: color,
-                decoration: 0,
-            }
-            .write(instance);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.set_vertex_buffer(0, instances.slice(..));
+        pass.set_pipeline(&gpu.background);
+        pass.draw(0..6, 0..1);
+        if gpu.count > 1 {
+            pass.set_pipeline(&gpu.over);
+            pass.draw(0..6, 1..gpu.count);
         }
-        if self.tab_bar.line_capacity < columns || self.tab_bar.line.is_none() {
-            self.tab_bar.line = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("tab bar activity line"),
-                size: (columns * INSTANCE_SIZE) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            self.tab_bar.line_capacity = columns;
-        }
-        if let Some(line) = &self.tab_bar.line {
-            queue.write_buffer(line, 0, &bytes);
-        }
-        self.tab_bar.line_instances = marked.len() as u32;
     }
+}
 
-    /// Draws the background of the bar, then its text and its lines of activity, each from
-    /// its uniform block.
-    pub(super) fn draw_tab_bar(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let layers = [
-            (
-                Layer::BarBackground,
-                &self.tab_bar.background,
-                self.tab_bar.background_instances,
-            ),
-            (
-                Layer::BarText,
-                &self.tab_bar.text,
-                self.tab_bar.text_instances,
-            ),
-            (
-                Layer::BarLine,
-                &self.tab_bar.line,
-                self.tab_bar.line_instances,
-            ),
-        ];
-        for (layer, buffer, instances) in layers {
-            if let Some(buffer) = buffer
-                && instances > 0
-            {
-                pass.set_bind_group(0, &self.bind_group, &[self.layer_offset(layer)]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, 0..instances);
-            }
-        }
+/// The uniform block of the bar.
+#[derive(Clone, Copy, Debug)]
+struct BarUniforms {
+    surface: (f32, f32),
+    cell: (f32, f32),
+    hole: [f32; 4],
+    zone: [f32; 4],
+    slots_per_row: u32,
+    hole_radius: f32,
+    border: f32,
+    bar: u32,
+    active: u32,
+    zone_radius: f32,
+    outside: u32,
+}
+
+/// Serializes the uniform block as `Uniforms` in `bar.wgsl` lays it out.
+fn bar_uniform_bytes(uniforms: BarUniforms) -> [u8; BAR_UNIFORM_SIZE] {
+    let mut bytes = [0u8; BAR_UNIFORM_SIZE];
+    let words: [[u8; 4]; 19] = [
+        uniforms.surface.0.to_le_bytes(),
+        uniforms.surface.1.to_le_bytes(),
+        uniforms.cell.0.to_le_bytes(),
+        uniforms.cell.1.to_le_bytes(),
+        uniforms.hole[0].to_le_bytes(),
+        uniforms.hole[1].to_le_bytes(),
+        uniforms.hole[2].to_le_bytes(),
+        uniforms.hole[3].to_le_bytes(),
+        uniforms.zone[0].to_le_bytes(),
+        uniforms.zone[1].to_le_bytes(),
+        uniforms.zone[2].to_le_bytes(),
+        uniforms.zone[3].to_le_bytes(),
+        uniforms.slots_per_row.to_le_bytes(),
+        uniforms.hole_radius.to_le_bytes(),
+        uniforms.border.to_le_bytes(),
+        uniforms.bar.to_le_bytes(),
+        uniforms.active.to_le_bytes(),
+        uniforms.zone_radius.to_le_bytes(),
+        uniforms.outside.to_le_bytes(),
+    ];
+    for (index, word) in words.iter().enumerate() {
+        bytes[index * 4..index * 4 + 4].copy_from_slice(word);
     }
+    bytes
 }
 
 #[cfg(test)]
@@ -552,86 +1460,383 @@ mod tests {
         text: 3,
         dim: 4,
         inverse: 5,
+        border: 6,
+        outside: 8,
+    };
+    const ACTIVITY: u32 = 7;
+
+    /// The `⌘` of the shortcuts: their rectangle and color.
+    fn commands(scene: &BarScene) -> Vec<([f32; 4], u32)> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Command { rect, color, .. } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The crosses that close tabs: their rectangle and color.
+    fn crosses(scene: &BarScene) -> Vec<([f32; 4], u32)> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Cross { rect, color, .. } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A bar 1000 pixels wide and 32 tall, cells of 10 × 16 at a scale of 1.
+    const SIZE: BarSize = BarSize {
+        width: 1000.0,
+        height: 32.0,
+        cell: (10.0, 16.0),
+        baseline: 12.0,
+        scale: 1.0,
     };
 
-    /// The bar with the tabs at 8 cells at least, as it was before `tab-min-width`.
-    const NARROW: StripOptions = StripOptions {
-        min_width: 8,
-        offset: 0,
-    };
-
-    fn layout(names: &[&str], active: usize, columns: usize) -> (Vec<u32>, Vec<TextRun>) {
-        bar_layout(&labels(names), active, None, columns, NARROW, COLORS)
+    fn labels(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
     }
 
-    fn editing(name: &str, cursor: usize, selected: bool) -> (Vec<u32>, Vec<TextRun>) {
-        let edit = TabEdit {
-            index: 0,
-            cursor,
-            selected,
-        };
-        bar_layout(&labels(&[name, "b"]), 0, Some(edit), 60, NARROW, COLORS)
+    fn shortcuts(count: usize) -> Vec<Option<String>> {
+        (1..=count).map(|n| Some(format!("⌘{n}"))).collect()
     }
 
-    #[test]
-    fn the_line_of_activity_covers_every_column_of_the_marked_tabs() {
-        assert_eq!(
-            activity_columns(&[false, true, false], 100, NARROW),
-            (24..48).collect::<Vec<_>>()
-        );
-        let both: Vec<usize> = (0..24).chain(48..72).collect();
-        assert_eq!(activity_columns(&[true, false, true], 100, NARROW), both);
-        assert!(activity_columns(&[false, false], 100, NARROW).is_empty());
-        assert!(activity_columns(&[], 100, NARROW).is_empty());
+    struct Bar {
+        labels: Vec<String>,
+        active: usize,
+        edit: Option<TabEdit>,
+        hover: Option<TabHover>,
+        shortcuts: Vec<Option<String>>,
+        activity: Vec<bool>,
+        scroll: f32,
     }
 
-    #[test]
-    fn the_line_of_activity_follows_its_tab_when_the_bar_scrolls() {
-        let mut activity = vec![false; 20];
-        activity[5] = true;
-        // 83 columns at 12 cells: six tabs from column 3, after the left arrow.
-        let at = |offset| {
-            activity_columns(
-                &activity,
-                83,
+    impl Bar {
+        fn new(names: &[&str], active: usize) -> Self {
+            Self {
+                labels: labels(names),
+                active,
+                edit: None,
+                hover: None,
+                shortcuts: shortcuts(names.len()),
+                activity: Vec::new(),
+                scroll: 0.0,
+            }
+        }
+
+        fn scene(&self) -> BarScene {
+            self.scene_in(SIZE)
+        }
+
+        fn scene_in(&self, size: BarSize) -> BarScene {
+            bar_scene(
+                &BarContent {
+                    labels: &self.labels,
+                    active: self.active,
+                    edit: self.edit,
+                    hover: self.hover,
+                    shortcuts: &self.shortcuts,
+                    activity: &self.activity,
+                    activity_color: ACTIVITY,
+                    ids: &[],
+                },
+                size,
                 StripOptions {
                     min_width: 12,
-                    offset,
+                    scroll: self.scroll,
                 },
+                COLORS,
+                None,
             )
-        };
-        assert_eq!(at(0), (63..75).collect::<Vec<_>>(), "the sixth shown");
-        assert_eq!(at(4), (15..27).collect::<Vec<_>>(), "the second shown");
-        assert!(at(6).is_empty(), "scrolled out on the left");
+        }
+    }
+
+    fn texts(scene: &BarScene) -> Vec<(f32, String, u32)> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(run) => Some((run.x, run.chars.iter().collect(), run.fg)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The rectangles in the zone of the tabs: not the circle of the `+`.
+    fn rects(scene: &BarScene) -> Vec<RectShape> {
+        let end = scene.zone.0[0] + scene.zone.0[2];
+        all_rects(scene)
+            .into_iter()
+            .filter(|rect| rect.rect[0] < end)
+            .collect()
+    }
+
+    fn all_rects(scene: &BarScene) -> Vec<RectShape> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) => Some(*rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn text_of(scene: &BarScene, text: &str) -> Option<(f32, u32)> {
+        texts(scene)
+            .into_iter()
+            .find(|(_, found, _)| found == text)
+            .map(|(x, _, fg)| (x, fg))
     }
 
     #[test]
-    fn a_bar_with_more_tabs_than_fit_has_arrows_dim_at_its_ends() {
-        let names: Vec<String> = (0..20).map(|index| format!("t{index}")).collect();
-        let options = |offset| StripOptions {
-            min_width: 12,
-            offset,
-        };
-        let arrow = |runs: &[TextRun], ch: char| {
-            runs.iter()
-                .find(|run| run.chars.contains(&ch))
-                .map(|run| (run.start, run.fg))
-        };
-        let (_, runs) = bar_layout(&names, 0, None, 83, options(0), COLORS);
-        assert_eq!(arrow(&runs, '‹'), Some((0, COLORS.dim)));
-        assert_eq!(arrow(&runs, '›'), Some((75, COLORS.text)));
-        let (backgrounds, runs) = bar_layout(&names, 15, None, 83, options(99), COLORS);
-        assert_eq!(arrow(&runs, '‹'), Some((0, COLORS.text)));
-        assert_eq!(arrow(&runs, '›'), Some((75, COLORS.dim)));
-        assert!(
-            runs.iter()
-                .any(|run| run.start == 3 && text(run) == " t14 ")
-        );
+    fn the_active_tab_is_a_rounded_hole_with_a_border_and_the_others_have_nothing() {
+        let scene = Bar::new(&["zsh", "vim"], 1).scene();
+        // Two tabs of 479 from 6: the second from 485, less a pixel of gap on each side.
+        let (hole, radius) = scene.hole.expect("an active tab");
+        // As tall as the zone of the tabs: 2 from the top and the bottom.
+        assert_eq!(hole, [486.0, 2.0, 477.0, 28.0]);
+        assert_eq!(radius, 14.0, "half the height: a pill");
+        let rects = rects(&scene);
+        assert_eq!(rects.len(), 1, "only the border of the active tab");
+        assert_eq!(rects[0].rect, hole);
+        assert_eq!((rects[0].fill, rects[0].border), (0, COLORS.border));
+    }
+
+    #[test]
+    fn the_title_is_centered_with_the_shortcut_on_its_right() {
+        let scene = Bar::new(&["zsh", "vim"], 0).scene();
+        // The text of the bar has cells of 9 × 14 (85 % of 10 × 16). A tab of 479 from 6:
+        // `zsh` is 27 wide, so it starts at 6 + 226.
+        assert_eq!(scene.text_cell, (9.0, 14.0));
+        assert_eq!(text_of(&scene, "zsh"), Some((232.0, COLORS.text)));
+        assert_eq!(text_of(&scene, "vim"), Some((711.0, COLORS.dim)));
+        // The shortcut is at the size of the terminal: the key of `⌘1` ends at the
+        // padding of 12, and the `⌘`, a shape of 11 on the baseline (12 below the row at
+        // 8), is 4 pixels before it. The active tab draws last.
+        assert_eq!(text_of(&scene, "1"), Some((463.0, COLORS.dim)));
         assert_eq!(
-            backgrounds[15], COLORS.active,
-            "t15, the second shown, is active"
+            commands(&scene),
+            [
+                ([927.0, 9.0, 11.0, 11.0], COLORS.dim),
+                ([448.0, 9.0, 11.0, 11.0], COLORS.dim)
+            ]
         );
-        assert_eq!(backgrounds[3], COLORS.bar);
+        assert_eq!(text_of(&scene, "2"), Some((942.0, COLORS.dim)));
+        assert!(crosses(&scene).is_empty(), "no pointer over a tab");
+        assert_eq!(text_of(&scene, "+"), None, "the `+` is a shape");
+    }
+
+    #[test]
+    fn the_pointer_over_a_tab_shows_its_close_button() {
+        let mut bar = Bar::new(&["zsh", "vim"], 0);
+        bar.hover = Some(TabHover {
+            index: 1,
+            close: false,
+        });
+        let scene = bar.scene();
+        // A cross of 9 pixels, centered in the cell after the padding of 12, and on the
+        // row of text.
+        assert_eq!(crosses(&scene), [([498.0, 12.0, 9.0, 9.0], COLORS.text)]);
+        assert_eq!(
+            text_of(&scene, "vim").map(|(x, _)| x),
+            Some(711.0),
+            "it stays centered"
+        );
+    }
+
+    #[test]
+    fn a_narrow_tab_drops_its_shortcut_before_its_title() {
+        // 30 tabs at the minimum of 12 cells: 120 − 2 × (12 + 25) leaves 5 cells for the
+        // title with the shortcut.
+        let names: Vec<String> = (0..30).map(|n| format!("tab{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let scene = Bar::new(&names, 0).scene();
+        assert!(!commands(&scene).is_empty());
+        // With cells of 4, tabs of 48 leave no room with the shortcut, so it goes and the
+        // title takes what is left: 4 cells of 3.
+        let narrower = BarSize {
+            cell: (4.0, 16.0),
+            ..SIZE
+        };
+        let scene = Bar::new(&names, 0).scene_in(narrower);
+        assert!(commands(&scene).is_empty());
+        assert!(
+            texts(&scene)
+                .iter()
+                .any(|(_, text, _)| text.starts_with('t'))
+        );
+    }
+
+    #[test]
+    fn a_long_title_is_cut_with_an_ellipsis() {
+        let long = "a".repeat(120);
+        let scene = Bar::new(&[&long], 0).scene();
+        let (_, text, _) = texts(&scene)
+            .into_iter()
+            .find(|(_, text, _)| text.starts_with('a'))
+            .unwrap();
+        // 958 − 2 × (12 + 25 + 4.5) = 875: 97 cells of 9 (the shortcut is a key of 10, a
+        // gap of 4 and a `⌘` of 11, and half a cell of air).
+        assert_eq!(text.chars().count(), 97);
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn the_tabs_of_a_stack_draw_no_edge_and_are_cut_to_what_shows() {
+        let names: Vec<String> = (0..20).map(|n| format!("t{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut bar = Bar::new(&names, 10);
+        bar.scroll = 150.0;
+        let scene = bar.scene();
+        assert_eq!(rects(&scene).len(), 1, "only the border of the active tab");
+        // Tab 0 is under tab 1, which shows from the edge up to tab 2, at 96.
+        assert!(text_of(&scene, "t0").is_none());
+        let t1 = scene.shapes.iter().find_map(|shape| match shape {
+            Shape::Text(run) if run.chars.starts_with(&['t', '1']) => Some(run.clip),
+            _ => None,
+        });
+        assert_eq!(t1, Some(Range::new(6.0, 96.0)));
+    }
+
+    #[test]
+    fn the_line_of_activity_runs_under_what_shows_of_its_tab() {
+        let mut bar = Bar::new(&["a", "b", "c", "d"], 0);
+        bar.activity = vec![false, true, false, false];
+        let scene = bar.scene();
+        let line: Vec<RectShape> = rects(&scene)
+            .into_iter()
+            .filter(|rect| rect.fill == ACTIVITY)
+            .collect();
+        assert_eq!(line.len(), 1);
+        // Tabs of 239.5: tab 1 from 245.5, less the radius of 12 on each side; 2 pixels at
+        // the bottom.
+        assert_eq!(line[0].rect, [259.5, 30.0, 211.5, 2.0]);
+    }
+
+    #[test]
+    fn the_cursor_of_a_field_is_a_cell_of_the_text_color() {
+        let mut bar = Bar::new(&["api", "b"], 0);
+        bar.edit = Some(TabEdit {
+            index: 0,
+            cursor: 3,
+            selected: false,
+        });
+        let scene = bar.scene();
+        // The field starts where the 44 cells of 9 of the title do: 6 + (479 − 396) / 2,
+        // rounded.
+        let cursor = rects(&scene)
+            .into_iter()
+            .find(|rect| rect.fill == COLORS.text)
+            .unwrap();
+        assert_eq!(cursor.rect, [48.0 + 27.0, 9.0, 9.0, 14.0]);
+        assert_eq!(text_of(&scene, "api"), Some((48.0, COLORS.text)));
+        bar.edit = Some(TabEdit {
+            index: 0,
+            cursor: 1,
+            selected: false,
+        });
+        let scene = bar.scene();
+        assert_eq!(text_of(&scene, "p"), Some((57.0, COLORS.inverse)));
+        assert_eq!(text_of(&scene, "a i"), Some((48.0, COLORS.text)));
+    }
+
+    #[test]
+    fn a_selected_field_has_the_dim_color_and_no_cursor() {
+        let mut bar = Bar::new(&["api", "b"], 0);
+        bar.edit = Some(TabEdit {
+            index: 0,
+            cursor: 3,
+            selected: true,
+        });
+        let scene = bar.scene();
+        assert!(rects(&scene).iter().all(|rect| rect.fill != COLORS.text));
+        let selection = rects(&scene)
+            .into_iter()
+            .find(|rect| rect.fill == COLORS.dim)
+            .unwrap();
+        assert_eq!(selection.rect, [48.0, 9.0, 27.0, 14.0]);
+        assert_eq!(text_of(&scene, "api"), Some((48.0, COLORS.inverse)));
+    }
+
+    fn drawn(id: u64, index: Option<usize>, x: f32, width: f32) -> Drawn {
+        Drawn {
+            id,
+            index,
+            x,
+            width,
+            visible: Range::new(x, x + width),
+            content_width: width,
+            label: format!("t{id}"),
+            fade: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_new_tab_grows_from_its_middle_and_the_others_slide() {
+        let from = [drawn(1, Some(0), 0.0, 200.0)];
+        let target = [
+            drawn(1, Some(0), 0.0, 100.0),
+            drawn(2, Some(1), 100.0, 100.0),
+        ];
+        let half = transition(&from, &target, 0.5);
+        assert_eq!((half[0].x, half[0].width), (0.0, 150.0));
+        assert_eq!((half[1].x, half[1].width), (125.0, 50.0));
+        assert_eq!(half[1].fade, 0.5);
+        assert_eq!(
+            half[1].content_width, 100.0,
+            "its text keeps its final layout"
+        );
+        assert_eq!(transition(&from, &target, 1.0)[1].width, 100.0);
+    }
+
+    #[test]
+    fn a_closed_tab_shrinks_to_its_middle_and_fades() {
+        let from = [
+            drawn(1, Some(0), 0.0, 100.0),
+            drawn(2, Some(1), 100.0, 100.0),
+        ];
+        let target = [drawn(2, Some(0), 0.0, 200.0)];
+        let half = transition(&from, &target, 0.5);
+        let gone = half.iter().find(|tab| tab.id == 1).unwrap();
+        assert_eq!(gone.index, None);
+        assert_eq!((gone.x, gone.width, gone.fade), (25.0, 50.0, 0.5));
+        let stays = half.iter().find(|tab| tab.id == 2).unwrap();
+        assert_eq!((stays.x, stays.width), (50.0, 150.0));
+    }
+
+    #[test]
+    fn a_transition_draws_the_closing_tab_behind_and_ends_in_the_layout() {
+        let bar = Bar::new(&["a", "b"], 0);
+        let end = bar.scene();
+        let from = [
+            drawn(0, Some(0), 6.0, 300.0),
+            drawn(9, Some(1), 306.0, 300.0),
+        ];
+        let content = BarContent {
+            labels: &bar.labels,
+            active: 0,
+            edit: None,
+            hover: None,
+            shortcuts: &bar.shortcuts,
+            activity: &[],
+            activity_color: ACTIVITY,
+            ids: &[0, 1],
+        };
+        let options = StripOptions {
+            min_width: 12,
+            scroll: 0.0,
+        };
+        let half = bar_scene(&content, SIZE, options, COLORS, Some((&from, 0.5)));
+        assert_eq!(half.drawn.len(), 3, "t9 is closing, tab 1 is new");
+        assert_eq!(half.drawn[0].index, None);
+        let done = bar_scene(&content, SIZE, options, COLORS, Some((&from, 1.0)));
+        assert_eq!(done.drawn, end.drawn);
     }
 
     #[test]
@@ -663,110 +1868,144 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_of_a_field_is_a_cell_of_the_text_color() {
-        let (backgrounds, runs) = editing("api", 3, false);
-        assert_eq!(
-            backgrounds[4], COLORS.text,
-            "after `api`, past the leading blank"
-        );
-        assert_eq!(backgrounds[3], COLORS.active);
-        assert_eq!(
-            (runs[0].start, text(&runs[0]), runs[0].fg),
-            (1, "api".into(), 3)
-        );
-        let (backgrounds, runs) = editing("api", 1, false);
-        assert_eq!(backgrounds[2], COLORS.text);
-        assert_eq!(
-            runs.iter()
-                .find(|run| run.fg == COLORS.inverse)
-                .map(|run| (run.start, text(run))),
-            Some((2, "p".into())),
-            "the character under it is drawn inverted"
-        );
-    }
-
-    #[test]
-    fn a_selected_field_has_the_dim_color_and_no_cursor() {
-        let (backgrounds, runs) = editing("api", 3, true);
-        assert!(backgrounds[1..4].iter().all(|&bg| bg == COLORS.dim));
-        assert_eq!(backgrounds[4], COLORS.active, "no cursor");
-        assert_eq!(runs[0].fg, COLORS.inverse);
-        assert!(!runs.iter().any(|run| run.chars.contains(&'…')));
-    }
-
-    #[test]
-    fn a_long_name_being_edited_is_not_cut_with_an_ellipsis() {
-        let long = "a".repeat(40);
-        let (_, runs) = editing(&long, 40, false);
-        assert_eq!(
-            runs[0].chars.len(),
-            20,
-            "24 cells: blank, 20, cursor, blank, edge"
-        );
-        assert!(!runs[0].chars.contains(&'…'));
-    }
-
-    fn labels(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
-    }
-
-    fn text(run: &TextRun) -> String {
-        run.chars.iter().collect()
-    }
-
-    #[test]
-    fn the_active_tab_has_the_terminal_background_and_the_rest_the_bar() {
-        let (backgrounds, _) = layout(&["zsh", "zsh"], 1, 60);
-        assert!(backgrounds[..24].iter().all(|&bg| bg == COLORS.bar));
-        assert!(backgrounds[24..48].iter().all(|&bg| bg == COLORS.active));
-        assert!(backgrounds[48..].iter().all(|&bg| bg == COLORS.bar));
-    }
-
-    #[test]
-    fn titles_start_at_their_tab_and_the_button_follows_the_last_one() {
-        let (_, runs) = layout(&["zsh", "vim"], 0, 60);
-        assert_eq!(runs.len(), 3);
-        assert_eq!(
-            (runs[0].start, text(&runs[0]), runs[0].fg),
-            (0, " zsh ".into(), 3)
-        );
-        assert_eq!(
-            (runs[1].start, text(&runs[1]), runs[1].fg),
-            (24, " vim ".into(), 4)
-        );
-        assert_eq!((runs[2].start, text(&runs[2])), (48, " + ".into()));
-    }
-
-    #[test]
-    fn a_long_title_is_cut_with_an_ellipsis_inside_its_tab() {
-        let long = "a".repeat(40);
-        let (_, runs) = layout(&[&long], 0, 60);
-        assert_eq!(runs[0].chars.len(), 23);
-        assert_eq!(runs[0].chars[21], '…');
-    }
-
-    #[test]
-    fn only_two_tabs_that_are_not_active_have_a_separator() {
-        let (_, runs) = layout(&["a", "b", "c", "d"], 1, 100);
-        let separators: Vec<usize> = runs
-            .iter()
-            .filter(|run| run.chars == [SEPARATOR])
-            .map(|run| run.start)
-            .collect();
-        // Between c and d only: a is next to the active b, and d is the last.
-        assert_eq!(separators, [3 * 24 - 1]);
-    }
-
-    #[test]
     fn the_bar_follows_the_opacity_and_the_active_tab_the_empty_cells() {
         let background = Rgb::from_hex(0x000000);
         let foreground = Rgb::from_hex(0xffffff);
-        let opaque = BarColors::new(background, foreground, 1.0);
+        let opaque = BarColors::new(background, foreground, 1.0, TabBarStyle::default());
         assert_eq!(opaque.bar >> 24, 255);
         assert_eq!(opaque.active >> 24, 255);
         assert_eq!(opaque.bar & 0xff, 19, "8 % of the text over the background");
-        let translucent = BarColors::new(background, foreground, 0.5);
-        assert_eq!(translucent.bar >> 24, 128);
-        assert_eq!(translucent.active >> 24, 0, "the window color is the veil");
+        assert_eq!(opaque.border & 0xff, 101, "40 % for the border");
+        let translucent = BarColors::new(background, foreground, 0.5, TabBarStyle::default());
+        assert_eq!(
+            translucent.bar >> 24,
+            191,
+            "half as transparent as the terminal"
+        );
+        assert_eq!(translucent.active >> 24, 191, "the active tab as the bar");
+    }
+
+    #[test]
+    fn the_style_sets_the_zone_its_border_and_its_opacity() {
+        let background = Rgb::from_hex(0x000000);
+        let foreground = Rgb::from_hex(0xffffff);
+        let style = TabBarStyle {
+            background: Some(Rgb::from_hex(0xff0000)),
+            border: Some(Rgb::from_hex(0x00ff00)),
+            opacity: Some(0.25),
+        };
+        let translucent = BarColors::new(background, foreground, 0.5, style);
+        assert_eq!(
+            translucent.bar,
+            pack_color_alpha(Rgb::from_hex(0xff0000), 64)
+        );
+        assert_eq!(translucent.active >> 24, 64, "the active tab as the zone");
+        assert_eq!(translucent.border, pack_color(Rgb::from_hex(0x00ff00)));
+        // An opaque window lays a quarter of the zone over the terminal.
+        let opaque = BarColors::new(background, foreground, 1.0, style);
+        assert_eq!(opaque.bar, pack_color(Rgb::from_hex(0x3f0000)));
+        assert_eq!(opaque.active, pack_color(background));
+    }
+
+    #[test]
+    fn the_pointer_over_an_inactive_tab_draws_its_border() {
+        let mut bar = Bar::new(&["zsh", "vim"], 0);
+        assert_eq!(rects(&bar.scene()).len(), 1, "only the active tab");
+        bar.hover = Some(TabHover {
+            index: 1,
+            close: false,
+        });
+        let scene = bar.scene();
+        let borders: Vec<[f32; 4]> = rects(&scene)
+            .into_iter()
+            .filter(|rect| rect.border == COLORS.border && rect.rect[2] > rect.rect[3])
+            .map(|rect| rect.rect)
+            .collect();
+        assert_eq!(
+            borders,
+            [[486.0, 2.0, 477.0, 28.0], [7.0, 2.0, 477.0, 28.0]],
+            "the hovered tab, then the active one in front"
+        );
+    }
+
+    #[test]
+    fn the_pointer_on_the_close_button_rings_it() {
+        let ring = |close| {
+            let mut bar = Bar::new(&["zsh", "vim"], 0);
+            bar.hover = Some(TabHover { index: 1, close });
+            rects(&bar.scene())
+                .into_iter()
+                .find(|rect| rect.border == COLORS.border && rect.rect[2] == rect.rect[3])
+        };
+        assert_eq!(ring(false), None, "only on the `×`");
+        // A circle of 18 around the cross of 9 at 498, 12.
+        let ring = ring(true).unwrap();
+        assert_eq!(ring.rect, [493.5, 7.5, 18.0, 18.0]);
+        assert_eq!(ring.radius, 9.0);
+    }
+
+    #[test]
+    fn instances_and_uniforms_match_the_shader_layout() {
+        let mut bytes = Vec::new();
+        BarInstance {
+            rect: [1.0, 2.0, 3.0, 4.0],
+            clip: Range::new(5.0, 6.0),
+            color: 7,
+            border: 8,
+            radius: 9.0,
+            glyph: 10,
+        }
+        .write(&mut bytes);
+        assert_eq!(bytes.len(), BAR_INSTANCE_SIZE);
+        assert_eq!(f32::from_le_bytes(bytes[20..24].try_into().unwrap()), 6.0);
+        assert_eq!(u32::from_le_bytes(bytes[36..40].try_into().unwrap()), 10);
+        let uniforms = bar_uniform_bytes(BarUniforms {
+            surface: (1.0, 2.0),
+            cell: (3.0, 4.0),
+            hole: [5.0, 6.0, 7.0, 8.0],
+            zone: [14.0, 15.0, 16.0, 17.0],
+            slots_per_row: 9,
+            hole_radius: 10.0,
+            border: 11.0,
+            bar: 12,
+            active: 13,
+            zone_radius: 18.0,
+            outside: 19,
+        });
+        // `hole` and `zone` are vec4 at 16 and 32; the scalars follow from 48.
+        let float = |at: usize| f32::from_le_bytes(uniforms[at..at + 4].try_into().unwrap());
+        let word = |at: usize| u32::from_le_bytes(uniforms[at..at + 4].try_into().unwrap());
+        assert_eq!(float(16), 5.0);
+        assert_eq!(float(32), 14.0);
+        assert_eq!(word(48), 9);
+        assert_eq!(word(64), 13);
+        assert_eq!(float(68), 18.0);
+        assert_eq!(word(72), 19);
+    }
+
+    #[test]
+    fn the_zone_of_the_tabs_is_a_pill_inside_the_bar_up_to_the_tabs() {
+        let scene = Bar::new(&["a"], 0).scene();
+        // The tabs go from 6 to the button at 964, a pixel of gap in: the zone is what
+        // they cover, as tall as they are, so their round ends meet its own.
+        assert_eq!(scene.zone, ([7.0, 2.0, 956.0, 28.0], 14.0));
+    }
+
+    #[test]
+    fn the_new_tab_button_is_a_plus_in_a_circle_apart() {
+        let scene = Bar::new(&["a"], 0).scene();
+        // The button, from 964 to 994: 2 of gap and a circle as tall as the zone.
+        let circle = all_rects(&scene)
+            .into_iter()
+            .find(|rect| rect.rect[0] >= 963.0)
+            .expect("the circle");
+        assert_eq!(circle.rect, [966.0, 2.0, 28.0, 28.0]);
+        assert_eq!(circle.radius, 14.0);
+        assert_eq!((circle.fill, circle.border), (0, COLORS.border));
+        let plus = scene.shapes.iter().find_map(|shape| match shape {
+            Shape::Plus { rect, color, .. } => Some((*rect, *color)),
+            _ => None,
+        });
+        assert_eq!(plus, Some(([973.0, 9.0, 14.0, 14.0], COLORS.text)));
     }
 }
