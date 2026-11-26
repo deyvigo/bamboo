@@ -40,7 +40,7 @@ Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funci
 Una secuencia es un atajo de varios pasos, como `ctrl+a>c`. Al pulsar el primer paso uTrr **espera** el siguiente, y la tecla no llega al programa.
 
 - **Espera**: `keybind-sequence-timeout` (defecto `1000ms`; `500ms`, `2s`; de `0` a `60s`) es la espera máxima **entre pasos**: cada paso la renueva. `0` no tiene plazo: la secuencia espera hasta otra tecla o `escape`.
-- **Indicador**: mientras hay una secuencia pendiente, el título de la ventana añade los pasos pulsados: `uTrr · ctrl+a …`. Al acabar vuelve el título de antes. (Un aviso dentro de la ventana llega con H7.8.)
+- **Indicador**: mientras hay una secuencia pendiente, un aviso abajo a la derecha de la ventana muestra los pasos pulsados: `ctrl+a …`. Desaparece al acabar la secuencia. Ver [Avisos](#avisos).
 - **Una tecla que no sigue la secuencia la cancela y no se pierde**: las teclas que esperaban se envían al programa, en orden, como si se hubieran tecleado (`ctrl+a` llega como `^A`), y la tecla que rompió la secuencia se trata de nuevo: puede ser un atajo, el principio de otra secuencia o una tecla normal. Lo mismo pasa si se agota la espera.
 - **`escape` aborta sin enviar nada**: sirve para cancelar un líder sin que el shell reciba `^A`. Si `escape` es un paso de la secuencia (`ctrl+a>escape=…`), es un paso normal.
 - **Perder el foco** de la ventana o **recargar** una configuración en la que cambian los atajos cancela la secuencia sin enviar nada.
@@ -75,6 +75,15 @@ keybind = cmd+shift+c=send_text:\x03         # ^C
 - `+show-config` escribe el texto en una forma que se lee igual: `\n`, `\r` y `\t` por su nombre, el resto de bytes de control como `\xNN` y esos dos casos escapados.
 - **Los bytes van tal cual**, sin pegado entre corchetes ni el aviso de varias líneas: `send_text:ls\n` ejecuta `ls`.
 - Dos líneas para el mismo atajo con el mismo texto no son conflicto, aunque estén escritas distinto (`\n` y `\x0a`).
+
+## Avisos
+
+Lo que no tiene otro sitio donde verse sale en un aviso pequeño **abajo a la derecha** de la ventana, en la última fila, con los colores del terminal invertidos (el texto en el color del fondo y el fondo en el del texto) y opaco aunque `background-opacity` sea menor que 1:
+
+- **Una secuencia pendiente** (` ctrl+a … `): mientras espera el siguiente paso.
+- **«Copied»** al copiar la selección: dura `notice-duration` (defecto `500ms`; `0` lo desactiva, ver [configuración](configuracion.md)).
+
+Se ve uno a la vez y la secuencia manda. El aviso tapa el final de la última fila mientras se ve, pero no cambia el terminal: al irse, la fila está como estaba. Un texto más largo de 32 celdas (o del ancho de la ventana) se corta con `…`.
 
 ## Atajos por defecto (macOS)
 
@@ -134,7 +143,7 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 | Atajo | Qué hace |
 |---|---|
-| `cmd+c` | Copia la selección (no hace nada sin selección; `ctrl+c` sigue siendo `^C`) |
+| `cmd+c` | Copia la selección y muestra el aviso «Copied» (no hace nada sin selección; `ctrl+c` sigue siendo `^C`) |
 | `cmd+v` | Pega el portapapeles |
 | `shift+←` `→` `↑` `↓` | Con una selección hecha, mueve el extremo libre una celda o una fila; sin selección, la tecla va a la aplicación |
 

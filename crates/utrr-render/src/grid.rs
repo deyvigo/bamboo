@@ -9,6 +9,8 @@ use crate::palette::{self, Palette};
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
 /// underline color with the decorations.
 pub(crate) const INSTANCE_SIZE: usize = 20;
+/// The widest a notice gets, in cells, its two spaces included.
+pub(crate) const NOTICE_MAX_CELLS: usize = 32;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
 const UNIFORM_SIZE: usize = 40;
 
@@ -318,6 +320,15 @@ pub(crate) struct GridRenderer {
     /// The terminal asked for a blinking cursor as of the last `prepare`.
     cursor_blinks: bool,
     blink_style: BlinkStyle,
+    /// The text of the notice at the bottom right, if there is one.
+    notice: Option<String>,
+    /// The notice has to be built again before the next draw.
+    notice_dirty: bool,
+    /// The cells of the notice, drawn over the grid and the cursor. Created with the
+    /// first notice.
+    notice_buffer: Option<wgpu::Buffer>,
+    /// Cells of `notice_buffer` to draw.
+    notice_instances: u32,
     #[cfg(test)]
     stats: PrepareStats,
     /// Times the atlas was created again, as a font or scale change does.
@@ -346,6 +357,8 @@ pub(crate) struct PrepareStats {
     pub rows_rebuilt: usize,
     /// Writes of the cursor's instance.
     pub cursor_writes: usize,
+    /// Writes of the notice's cells.
+    pub notice_writes: usize,
 }
 
 impl GridRenderer {
@@ -508,6 +521,10 @@ impl GridRenderer {
             cursor_visible: true,
             cursor_blinks: true,
             blink_style: BlinkStyle::Blink,
+            notice: None,
+            notice_dirty: false,
+            notice_buffer: None,
+            notice_instances: 0,
             #[cfg(test)]
             stats: PrepareStats::default(),
             #[cfg(test)]
@@ -855,6 +872,10 @@ impl GridRenderer {
             self.force_all = true;
             self.write_uniforms(queue);
         }
+        // What makes every row new (the font, the colors, the size) makes the notice new.
+        if self.force_all {
+            self.notice_dirty = true;
+        }
         self.collect_dirty_rows(terminal);
         self.collect_selection_rows(terminal);
         self.collect_break_rows(terminal);
@@ -867,6 +888,7 @@ impl GridRenderer {
                 tracing::debug!("glyph atlas full, resetting it");
                 self.atlas.reset();
                 self.color_atlas.reset();
+                self.notice_dirty = true;
                 self.dirty_rows.clear();
                 self.dirty_rows.extend(0..self.settings.rows);
                 degrade = true;
@@ -905,6 +927,74 @@ impl GridRenderer {
         };
         if cursor_row_rebuilt || self.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
+        }
+        if self.notice_dirty {
+            self.write_notice(queue);
+        }
+    }
+
+    /// Shows `text` at the bottom right of the grid, over it, or takes the notice away.
+    /// The grid is not touched: taking it away shows the cells as they were.
+    pub fn set_notice(&mut self, text: Option<&str>) {
+        if self.notice.as_deref() == text {
+            return;
+        }
+        self.notice = text.map(str::to_string);
+        self.notice_dirty = true;
+    }
+
+    /// Builds the cells of the notice into their buffer: the default colors swapped and
+    /// opaque, so it reads over any background, a translucent one too.
+    fn write_notice(&mut self, queue: &wgpu::Queue) {
+        self.notice_dirty = false;
+        self.notice_instances = 0;
+        let Some(text) = self.notice.as_deref() else {
+            return;
+        };
+        let Some((chars, wide)) = notice_cells(text, self.settings.cols) else {
+            return;
+        };
+        let mut glyphs = Vec::with_capacity(chars.len());
+        let hints = ShapeHints {
+            wide: &wide,
+            ..ShapeHints::default()
+        };
+        self.font
+            .shape(&chars, FaceStyle::REGULAR, hints, &mut glyphs);
+        glyphs.resize(chars.len(), CellGlyphs::default());
+        let row = self.settings.rows - 1;
+        let first = self.settings.cols - chars.len();
+        let fg = pack_color(self.settings.background);
+        let bg = pack_color(self.settings.foreground);
+        let mut bytes = vec![0u8; chars.len() * INSTANCE_SIZE];
+        for (index, cell) in glyphs.iter().enumerate() {
+            // A full atlas leaves the glyph blank: the notice never empties it.
+            let glyph = self
+                .glyph_slot(queue, cell, FaceStyle::REGULAR, true)
+                .unwrap_or(BLANK_SLOT);
+            CellInstance {
+                col: (first + index) as u16,
+                row: row as u16,
+                glyph,
+                fg,
+                bg,
+                decoration: 0,
+            }
+            .write(&mut bytes[index * INSTANCE_SIZE..(index + 1) * INSTANCE_SIZE]);
+        }
+        let buffer = self.notice_buffer.get_or_insert_with(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("notice instances"),
+                size: (NOTICE_MAX_CELLS * INSTANCE_SIZE) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        queue.write_buffer(buffer, 0, &bytes);
+        self.notice_instances = chars.len() as u32;
+        #[cfg(test)]
+        {
+            self.stats.notice_writes += 1;
         }
     }
 
@@ -1040,37 +1130,11 @@ impl GridRenderer {
         // shape over a translucent background.
         let glyph = if look.hidden {
             BLANK_SLOT
-        } else if self.font.is_color(&glyphs) {
-            if self.color_atlas.ensure(&self.device) {
-                // The shader reads the atlas that now exists instead of the 1×1 texture.
-                self.bind_group = Self::create_bind_group(
-                    &self.device,
-                    &self.bind_group_layout,
-                    &self.uniform_buffer,
-                    &self.atlas,
-                    &self.color_atlas,
-                );
-            }
-            match self
-                .color_atlas
-                .slot_for(queue, &mut self.font, &glyphs, &mut self.color_scratch)
-            {
-                Some(slot) => slot | COLOR_BIT,
-                None if degrade => BLANK_SLOT,
-                None => return Err(AtlasFull),
-            }
         } else {
-            match self
-                .atlas
-                .slot_for(queue, &mut self.font, &glyphs, look.face)
-            {
-                Some(slot) => slot,
-                None if degrade => BLANK_SLOT,
-                None => return Err(AtlasFull),
-            }
+            self.glyph_slot(queue, &glyphs, look.face, degrade)?
         };
         let bg_alpha = if look.default_bg {
-            veil_alpha(settings.opacity, self.reversed)
+            veil_alpha(self.settings.opacity, self.reversed)
         } else {
             255
         };
@@ -1088,6 +1152,43 @@ impl GridRenderer {
                     })
                     << 24,
         })
+    }
+
+    /// The atlas slot of what a cell shows, uploading it the first time. With `degrade`,
+    /// a glyph that does not fit in a full atlas is blank instead of failing.
+    fn glyph_slot(
+        &mut self,
+        queue: &wgpu::Queue,
+        glyphs: &CellGlyphs,
+        face: FaceStyle,
+        degrade: bool,
+    ) -> Result<u32, AtlasFull> {
+        if self.font.is_color(glyphs) {
+            if self.color_atlas.ensure(&self.device) {
+                // The shader reads the atlas that now exists instead of the 1×1 texture.
+                self.bind_group = Self::create_bind_group(
+                    &self.device,
+                    &self.bind_group_layout,
+                    &self.uniform_buffer,
+                    &self.atlas,
+                    &self.color_atlas,
+                );
+            }
+            match self
+                .color_atlas
+                .slot_for(queue, &mut self.font, glyphs, &mut self.color_scratch)
+            {
+                Some(slot) => Ok(slot | COLOR_BIT),
+                None if degrade => Ok(BLANK_SLOT),
+                None => Err(AtlasFull),
+            }
+        } else {
+            match self.atlas.slot_for(queue, &mut self.font, glyphs, face) {
+                Some(slot) => Ok(slot),
+                None if degrade => Ok(BLANK_SLOT),
+                None => Err(AtlasFull),
+            }
+        }
     }
 
     /// Shapes `row` into `shaped_row`: what each of its cells shows.
@@ -1255,7 +1356,58 @@ impl GridRenderer {
             };
             pass.draw(0..6, instance..instance + count);
         }
+        if self.notice.is_some()
+            && self.notice_instances > 0
+            && let Some(buffer) = &self.notice_buffer
+        {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..self.notice_instances);
+        }
     }
+}
+
+/// The cells of a notice `text` in a grid `cols` wide: a space on each side, wide
+/// characters followed by the space of their right half, and `…` at the end when it does
+/// not fit in [`NOTICE_MAX_CELLS`] or in the grid. Also the cells that start a wide
+/// character, for shaping. `None` when the grid is too narrow for one.
+pub(crate) fn notice_cells(text: &str, cols: usize) -> Option<(Vec<char>, Vec<usize>)> {
+    use unicode_width::UnicodeWidthChar;
+    let max = NOTICE_MAX_CELLS.min(cols);
+    if max < 3 {
+        return None;
+    }
+    let room = max - 2;
+    let visible: Vec<(char, usize)> = text
+        .chars()
+        .filter_map(|ch| match ch.width() {
+            Some(width @ 1..=2) => Some((ch, width)),
+            _ => None,
+        })
+        .collect();
+    let total: usize = visible.iter().map(|(_, width)| width).sum();
+    // Without room for all of it, the last cell left is for `…`.
+    let limit = if total <= room { room } else { room - 1 };
+    let mut chars = vec![' '];
+    let mut wide = Vec::new();
+    let mut used = 0;
+    for (ch, width) in visible {
+        if used + width > limit {
+            break;
+        }
+        if width == 2 {
+            wide.push(chars.len());
+        }
+        chars.push(ch);
+        if width == 2 {
+            chars.push(' ');
+        }
+        used += width;
+    }
+    if total > room {
+        chars.push('…');
+    }
+    chars.push(' ');
+    Some((chars, wide))
 }
 
 /// The glyph atlas has no free slot.
@@ -3401,7 +3553,8 @@ mod gpu_tests {
             harness.grid.stats(),
             PrepareStats {
                 rows_rebuilt: 2,
-                cursor_writes: 1
+                cursor_writes: 1,
+                notice_writes: 0,
             },
             "the rows the cursor left and entered, and one cursor write"
         );
@@ -3424,7 +3577,8 @@ mod gpu_tests {
             harness.grid.stats(),
             PrepareStats {
                 rows_rebuilt: 0,
-                cursor_writes: 1
+                cursor_writes: 1,
+                notice_writes: 0,
             }
         );
         harness.grid.reset_stats();
@@ -3473,7 +3627,8 @@ mod gpu_tests {
             harness.grid.stats(),
             PrepareStats {
                 rows_rebuilt: 1,
-                cursor_writes: 1
+                cursor_writes: 1,
+                notice_writes: 0,
             },
             "the row and the cursor that moved with the text"
         );
@@ -3701,7 +3856,8 @@ mod gpu_tests {
             harness.grid.stats(),
             PrepareStats {
                 rows_rebuilt: 0,
-                cursor_writes: 1
+                cursor_writes: 1,
+                notice_writes: 0,
             }
         );
     }
@@ -4429,5 +4585,158 @@ mod gpu_tests {
         harness.grid.set_blink_style(BlinkStyle::Expand);
         let expand = harness.frame();
         assert_eq!(blink.pixels, expand.pixels);
+    }
+
+    // --- notices (H7.8: R1 to R5, R11) ---
+
+    fn cells_text(cells: &[char]) -> String {
+        cells.iter().collect()
+    }
+
+    #[test]
+    fn a_notice_has_a_space_on_each_side() {
+        let (cells, wide) = notice_cells("Copied", 80).unwrap();
+        assert_eq!(cells_text(&cells), " Copied ");
+        assert!(wide.is_empty());
+        assert_eq!(
+            cells_text(&notice_cells("ctrl+a …", 80).unwrap().0),
+            " ctrl+a … "
+        );
+    }
+
+    #[test]
+    fn a_long_notice_is_cut_with_an_ellipsis() {
+        let long = "x".repeat(50);
+        let (cells, _) = notice_cells(&long, 80).unwrap();
+        assert_eq!(cells.len(), NOTICE_MAX_CELLS);
+        assert_eq!(cells_text(&cells), format!(" {}… ", "x".repeat(29)));
+        let (cells, _) = notice_cells(&long, 10).unwrap();
+        assert_eq!(cells_text(&cells), format!(" {}… ", "x".repeat(7)));
+        // What fits exactly is not cut.
+        let (cells, _) = notice_cells(&"y".repeat(30), 80).unwrap();
+        assert_eq!(cells_text(&cells), format!(" {} ", "y".repeat(30)));
+        assert_eq!(notice_cells("Copied", 2), None);
+        assert_eq!(cells_text(&notice_cells("Copied", 3).unwrap().0), " … ");
+    }
+
+    #[test]
+    fn a_wide_character_of_a_notice_takes_two_cells() {
+        let (cells, wide) = notice_cells("日本", 80).unwrap();
+        assert_eq!(cells, [' ', '日', ' ', '本', ' ', ' ']);
+        assert_eq!(wide, [1, 3]);
+        // A wide character that does not fit before the ellipsis is left out whole.
+        let (cells, wide) = notice_cells("ab日本", 6).unwrap();
+        assert_eq!(cells_text(&cells), " ab… ");
+        assert!(wide.is_empty());
+        // Controls take no cell.
+        assert_eq!(cells_text(&notice_cells("a\tb", 80).unwrap().0), " ab ");
+    }
+
+    #[test]
+    fn a_notice_is_drawn_at_the_bottom_right_with_the_colors_swapped() {
+        let mut harness = harness!(4, 20);
+        harness.feed("hello");
+        let before = harness.frame();
+        harness.grid.set_notice(Some("Hi"));
+        let frame = harness.frame();
+        // ` Hi ` takes the last four cells of the last row.
+        assert!(
+            all_equal(&frame.cell(3, 16), FOREGROUND),
+            "the space before"
+        );
+        assert!(all_equal(&frame.cell(3, 19), FOREGROUND), "the space after");
+        for col in [17, 18] {
+            let cell = frame.cell(3, col);
+            assert!(cell.contains(&pixel(BACKGROUND)), "the ink of col {col}");
+            assert!(cell.contains(&pixel(FOREGROUND)), "the back of col {col}");
+        }
+        // The rest of the window is as it was.
+        for (row, col) in [(3, 15), (0, 0), (0, 1), (2, 19)] {
+            assert_eq!(
+                frame.cell(row, col),
+                before.cell(row, col),
+                "({row}, {col})"
+            );
+        }
+    }
+
+    #[test]
+    fn taking_the_notice_away_shows_the_grid_without_rebuilding_rows() {
+        let mut harness = harness!(4, 20);
+        harness.feed("hello\r\n\r\n\r\nworld at the bottom");
+        let before = harness.frame();
+        harness.grid.reset_stats();
+        harness.grid.set_notice(Some("Copied"));
+        let shown = harness.frame();
+        assert_ne!(shown.pixels, before.pixels);
+        harness.grid.set_notice(None);
+        let after = harness.frame();
+        assert_eq!(after.pixels, before.pixels);
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+        assert_eq!(harness.terminal.rows(), 4, "the grid keeps its size");
+    }
+
+    #[test]
+    fn a_notice_is_opaque_over_a_translucent_background() {
+        let mut harness = harness!(4, 20);
+        translucent(&mut harness, 0.5);
+        harness.grid.set_notice(Some("Hi"));
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(3, 16), FOREGROUND));
+        assert!(frame.cell(3, 17).iter().all(|p| p[3] == 255), "opaque");
+        assert!(
+            frame.cell(3, 10).iter().all(|p| p[3] < 255),
+            "the rest is not"
+        );
+    }
+
+    #[test]
+    fn without_a_notice_there_is_no_buffer_and_nothing_is_written() {
+        let mut harness = harness!(4, 20);
+        harness.feed("hello");
+        harness.frame();
+        harness.frame();
+        assert!(harness.grid.notice_buffer.is_none());
+        assert_eq!(harness.grid.stats().notice_writes, 0);
+        harness.grid.set_notice(Some("Hi"));
+        harness.frame();
+        harness.frame();
+        assert_eq!(harness.grid.stats().notice_writes, 1, "once per change");
+        harness.grid.set_notice(Some("Hi"));
+        harness.frame();
+        assert_eq!(harness.grid.stats().notice_writes, 1, "the same text");
+        harness.grid.set_notice(None);
+        harness.frame();
+        assert!(
+            harness.grid.notice_buffer.is_some(),
+            "kept for the next one"
+        );
+        assert_eq!(harness.grid.notice_instances, 0);
+    }
+
+    #[test]
+    fn the_notice_is_built_again_with_the_grid() {
+        let mut harness = harness!(4, 20);
+        harness.grid.set_notice(Some("Hi"));
+        harness.frame();
+        harness.grid.reset_stats();
+        // An atlas reset (as a full atlas does) gives the glyphs other slots.
+        harness.grid.atlas.reset();
+        harness.grid.force_all = true;
+        let frame = harness.frame();
+        assert_eq!(harness.grid.stats().notice_writes, 1);
+        assert!(
+            frame.cell(3, 17).contains(&pixel(BACKGROUND)),
+            "still drawn"
+        );
+        // A bigger grid moves it to the new corner.
+        harness.resize_grid(6, 30);
+        let frame = harness.frame();
+        assert!(all_equal(&frame.cell(5, 26), FOREGROUND));
+        assert!(frame.cell(5, 27).contains(&pixel(BACKGROUND)));
+        assert!(
+            all_equal(&frame.cell(3, 16), BACKGROUND),
+            "not where it was"
+        );
     }
 }

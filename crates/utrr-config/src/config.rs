@@ -119,6 +119,8 @@ pub struct Config {
     pub keybinds: Vec<KeybindEntry>,
     /// How long a sequence of shortcuts waits for its next step; zero waits for ever.
     pub keybind_sequence_timeout: Duration,
+    /// How long a brief notice (`Copied`) stays on the screen; zero shows none.
+    pub notice_duration: Duration,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -184,6 +186,7 @@ impl Default for Config {
             background_blur: 0,
             keybinds: Vec::new(),
             keybind_sequence_timeout: Duration::from_millis(1000),
+            notice_duration: Duration::from_millis(500),
         }
     }
 }

@@ -30,11 +30,12 @@ use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
 use crate::dialog;
+use crate::notices::Notices;
 use crate::paste;
 use crate::pointer::{self, Pointer, Selector};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
-    title_with_sequence, window_title_with_fonts,
+    window_title_with_fonts,
 };
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
@@ -93,6 +94,10 @@ struct Gui {
     config_font_size: f32,
     /// The steps of the sequence of shortcuts that waits for its next step, if any.
     sequencer: Sequencer,
+    /// What the notice at the bottom right shows: the pending sequence or `Copied`.
+    notices: Notices,
+    /// The notice the renderer has, to give it only a new one.
+    shown_notice: Option<String>,
     /// Keeps the watch on the configuration file alive; `None` when it could not start.
     config_watcher: Option<ConfigWatcher>,
     /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
@@ -215,6 +220,8 @@ impl Gui {
             settings: settings.clone(),
             config_font_size: settings.font_size_pt,
             sequencer: Sequencer::new(),
+            notices: Notices::default(),
+            shown_notice: None,
             config_watcher,
             config_pending,
             config_debounce: Debounce::new(CONFIG_QUIET),
@@ -302,18 +309,36 @@ impl Gui {
     /// Sets the title the mistakes of the configuration and the missing font families
     /// make. The window is only touched when the title changes.
     fn refresh_title(&mut self) {
-        let title = title_with_sequence(
-            &window_title_with_fonts(
-                &self.config_warnings,
-                &self.missing_fonts,
-                self.main_config.as_deref(),
-            ),
-            self.sequencer.pending_text().as_deref(),
+        let title = window_title_with_fonts(
+            &self.config_warnings,
+            &self.missing_fonts,
+            self.main_config.as_deref(),
         );
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
         }
+    }
+
+    /// Shows in the notice the sequence that waits, or what else there is to show, and
+    /// asks for a frame when it changed. The renderer only gets a new notice.
+    fn refresh_notice(&mut self) {
+        self.notices.set_sequence(self.sequencer.pending_text());
+        let current = self.notices.current().map(str::to_string);
+        if current != self.shown_notice {
+            self.renderer.set_notice(current.as_deref());
+            self.shown_notice = current;
+            self.window.request_redraw();
+        }
+    }
+
+    /// Takes the brief notice away when its time is up. Gives when it runs out next, if
+    /// there is one.
+    fn advance_notice(&mut self) -> Option<Instant> {
+        if self.notices.expire(Instant::now()) {
+            self.refresh_notice();
+        }
+        self.notices.deadline()
     }
 
     /// Applies the difference between the settings in use and `new`, and keeps `new`.
@@ -637,17 +662,17 @@ impl Gui {
             match outcome {
                 Outcome::Action(action) => {
                     let action = action.clone();
-                    self.refresh_title();
+                    self.refresh_notice();
                     self.apply_action(&action, rows);
                     return;
                 }
                 Outcome::Pending => {
-                    self.refresh_title();
+                    self.refresh_notice();
                     return;
                 }
                 Outcome::Cancelled { replay, consumed } => {
                     self.write_replay(&replay);
-                    self.refresh_title();
+                    self.refresh_notice();
                     if consumed {
                         return;
                     }
@@ -684,7 +709,7 @@ impl Gui {
         if self.sequencer.is_pending() {
             let bytes = self.sequencer.flush();
             self.write_replay(&bytes);
-            self.refresh_title();
+            self.refresh_notice();
         }
     }
 
@@ -693,7 +718,7 @@ impl Gui {
     fn cancel_sequence(&mut self) {
         if self.sequencer.is_pending() {
             self.sequencer.cancel();
-            self.refresh_title();
+            self.refresh_notice();
         }
     }
 
@@ -702,7 +727,7 @@ impl Gui {
     fn advance_sequence(&mut self) -> Option<Instant> {
         if let Some(bytes) = self.sequencer.expire(Instant::now()) {
             self.write_replay(&bytes);
-            self.refresh_title();
+            self.refresh_notice();
         }
         self.sequencer.deadline()
     }
@@ -717,7 +742,11 @@ impl Gui {
         }
         match action {
             Action::Copy => {
-                clipboard::copy_selection(&lock(&self.terminal), &mut self.clipboard);
+                let copied = clipboard::copy_selection(&lock(&self.terminal), &mut self.clipboard);
+                if copied && let Some(duration) = self.settings.notice_duration {
+                    self.notices.flash("Copied", Instant::now(), duration);
+                    self.refresh_notice();
+                }
             }
             Action::Paste => self.paste_clipboard(),
             Action::SendText(bytes) => {
@@ -1308,6 +1337,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_blink(),
             gui.config_debounce.deadline(),
             gui.advance_sequence(),
+            gui.advance_notice(),
         ]
         .into_iter()
         .flatten()

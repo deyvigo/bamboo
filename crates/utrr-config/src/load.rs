@@ -1607,4 +1607,52 @@ mod tests {
             ]
         );
     }
+
+    // --- notice-duration (H7.8: R13) ---
+
+    #[test]
+    fn the_notice_duration_reads_its_units_and_its_range() {
+        assert_eq!(Config::default().notice_duration.as_millis(), 500);
+        for (text, ms) in [
+            ("0", 0),
+            ("250", 250),
+            ("750ms", 750),
+            ("2s", 2000),
+            ("10s", 10_000),
+        ] {
+            let (config, warnings) = parse(&format!("notice-duration = {text}\n"));
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.notice_duration.as_millis(), ms, "{text}");
+        }
+        for text in ["11s", "10001", "-1", "fast", "1m"] {
+            let (config, warnings) = parse(&format!("notice-duration = {text}\n"));
+            assert_eq!(warnings.len(), 1, "{text}");
+            assert!(
+                warnings[0].message.starts_with("`notice-duration` expects"),
+                "{text}: {}",
+                warnings[0].message
+            );
+            assert_eq!(config.notice_duration.as_millis(), 500, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_notice_duration_shows_reads_back_and_is_in_the_template() {
+        for (text, shown) in [("500", "500ms"), ("2000ms", "2s"), ("0", "0")] {
+            let (config, _) = parse(&format!("notice-duration = {text}\n"));
+            let output = effective(&config);
+            assert!(
+                output.contains(&format!("notice-duration = {shown}\n")),
+                "{text}: {output}"
+            );
+            let (again, warnings) = parse(&output);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(again.notice_duration, config.notice_duration);
+        }
+        let (config, warnings) = parse("notice-duration = 3s\nnotice-duration =\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.notice_duration.as_millis(), 500);
+        assert!(default_template().contains("notice-duration = 500ms\n"));
+        assert!(!crate::keys::PENDING.contains(&"notice-duration"));
+    }
 }
