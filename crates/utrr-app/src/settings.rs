@@ -59,6 +59,8 @@ pub struct Settings {
     pub blur: u32,
     /// The title of each tab (`tab-title-format`).
     pub tab_title: TitleFormat,
+    /// The line under a tab with activity (`tab-activity-color`).
+    pub tab_activity: Rgb,
 }
 
 fn rgb(color: utrr_config::Color) -> Rgb {
@@ -216,6 +218,7 @@ impl Settings {
                 || self.foreground != new.foreground
                 || self.cursor != new.cursor
                 || self.selection != new.selection
+                || self.tab_activity != new.tab_activity
                 || self.palette != new.palette,
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
@@ -291,6 +294,7 @@ impl Settings {
             blur: config.background_blur,
             // The configuration only keeps formats that read.
             tab_title: TitleFormat::parse(&config.tab_title_format).unwrap_or_default(),
+            tab_activity: rgb(config.tab_activity_color()),
         }
     }
 }
@@ -1069,6 +1073,20 @@ mod tests {
     }
 
     // --- notices (H7.8: R13) ---
+
+    #[test]
+    fn the_activity_color_comes_from_the_file_and_is_a_change_of_colors() {
+        assert_eq!(settings("").tab_activity, Rgb::from_hex(0x7aa2f7));
+        let red = settings("tab-activity-color = #ff0000\n");
+        assert_eq!(red.tab_activity, Rgb::from_hex(0xff0000));
+        assert_eq!(
+            settings("").diff(&red),
+            Changes {
+                colors: true,
+                ..Changes::default()
+            }
+        );
+    }
 
     #[test]
     fn the_tab_title_format_comes_from_the_file_and_is_a_change() {

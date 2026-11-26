@@ -1,0 +1,37 @@
+//! When a tab in the background counts as active: it wrote something, except right after
+//! it was left, when the program may answer the focus report or draw itself again.
+
+use std::time::{Duration, Instant};
+
+/// How long after a tab is left its output is not activity.
+pub const ACTIVITY_GRACE: Duration = Duration::from_millis(300);
+
+/// Whether output at `now` marks a tab in the background that was left at `left`, if it
+/// was ever shown.
+pub fn marks(now: Instant, left: Option<Instant>) -> bool {
+    left.is_none_or(|left| now.saturating_duration_since(left) >= ACTIVITY_GRACE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_right_after_leaving_a_tab_does_not_mark_it() {
+        let left = Instant::now();
+        assert!(!marks(left, Some(left)));
+        assert!(!marks(left + Duration::from_millis(299), Some(left)));
+    }
+
+    #[test]
+    fn output_after_the_grace_marks_it() {
+        let left = Instant::now();
+        assert!(marks(left + ACTIVITY_GRACE, Some(left)));
+        assert!(marks(left + Duration::from_secs(5), Some(left)));
+    }
+
+    #[test]
+    fn a_tab_never_shown_is_marked_at_once() {
+        assert!(marks(Instant::now(), None));
+    }
+}

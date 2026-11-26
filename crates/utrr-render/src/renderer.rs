@@ -154,6 +154,17 @@ impl Renderer {
         self.grid.set_tab_bar(labels, active);
     }
 
+    /// Marks with a line at the bottom of the bar the tabs that are `true` in
+    /// `activity`, in the order of the labels.
+    pub fn set_tab_activity(&mut self, activity: &[bool]) {
+        self.grid.set_tab_activity(activity);
+    }
+
+    /// The color of the line of activity under the tabs.
+    pub fn set_tab_activity_color(&mut self, color: Rgb) {
+        self.grid.set_tab_activity_color(color);
+    }
+
     /// Shows the label of a tab as a field being edited (its text, cursor and
     /// selection), or no field with `None`.
     pub fn set_tab_edit(&mut self, edit: Option<crate::TabEdit>) {

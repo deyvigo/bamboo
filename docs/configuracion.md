@@ -76,6 +76,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
 | `tab-bar-height` | entero | `32` | Altura de la barra (aún no se aplica: es fija en 32, [H8.1](specs/H8.1-open-tabs/spec.md)) |
+| `tab-activity-color` | color | color 4 de la paleta | Línea bajo una pestaña en segundo plano que escribió algo desde la última vez que se vio ([H8.6](specs/H8.6-tab-activity/spec.md)) |
 | `tab-show-close-button` | `always` \| `hover` \| `never` | `hover` | Botón de cerrar |
 | `tab-title-format` | plantilla | `{process} · {cwd}` | Variables: `{process}` (programa en primer plano; vacío con la shell en su prompt), `{cwd}` (su directorio, con `~` para el inicio), `{title}` (el que pone el programa con OSC 0/2, o 1 si no hay otro) e `{index}` (posición desde 1). Los separadores que quedan en los extremos se quitan: en el prompt el defecto es solo la ruta (en el primero de cada pestaña, antes de entrar una orden, se ve el título de la shell si pone uno). Con un programa en marcha que pone su título y sin `{title}` en el formato, se ve ese título (con oh-my-zsh, la línea entera). Una `{palabra}` desconocida avisa ([H8.4](specs/H8.4-tab-titles/spec.md)) |
 

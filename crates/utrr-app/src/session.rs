@@ -29,6 +29,10 @@ pub struct Session {
     pub title: String,
     /// The name given to its tab by hand, shown instead of the title.
     pub name: Option<String>,
+    /// It wrote something while in the background: its tab has the line of activity.
+    pub activity: bool,
+    /// When its tab last stopped being the active one.
+    pub left_at: Option<Instant>,
     /// When its title is to be made again, after it wrote output.
     pub title_due: Option<Instant>,
     /// Which title of its program the tab shows.
@@ -89,6 +93,8 @@ impl Session {
             id,
             title: shell.clone(),
             name: None,
+            activity: false,
+            left_at: None,
             shell,
             title_due: None,
             program_title: ProgramTitle::default(),

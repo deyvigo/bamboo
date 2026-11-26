@@ -26,6 +26,7 @@ use winit::{
     window::{Fullscreen, Window, WindowId},
 };
 
+use crate::activity;
 use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
@@ -210,6 +211,7 @@ impl Gui {
         }
 
         renderer.set_blink_style(settings.blink_style);
+        renderer.set_tab_activity_color(settings.tab_activity);
         renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
         let cell = renderer.cell_metrics();
@@ -436,6 +438,7 @@ impl Gui {
                 new.palette.clone(),
             );
             self.renderer.set_selection_color(new.selection);
+            self.renderer.set_tab_activity_color(new.tab_activity);
             let colors = (color_bytes(new.foreground), color_bytes(new.background));
             self.each_terminal(|terminal| terminal.set_default_colors(colors.0, colors.1));
         }
@@ -654,12 +657,20 @@ impl Gui {
             session.output_pending.store(false, Ordering::Release);
             session.flush_replies();
         }
+        let now = Instant::now();
+        let active = index == self.tabs.active_index();
+        let mut marked = false;
         if let Some(session) = self.tabs.get_mut(index) {
-            session
-                .title_due
-                .get_or_insert_with(|| Instant::now() + TITLE_DELAY);
+            session.title_due.get_or_insert(now + TITLE_DELAY);
+            if !active && !session.activity && activity::marks(now, session.left_at) {
+                session.activity = true;
+                marked = true;
+            }
         }
-        if index == self.tabs.active_index() {
+        if marked {
+            self.refresh_tab_bar();
+        }
+        if active {
             self.restart_blink();
             self.window.request_redraw();
         }
@@ -806,6 +817,9 @@ impl Gui {
     /// (`?1004`).
     fn show_active_tab(&mut self, previous: Option<usize>) {
         self.cancel_sequence();
+        if let Some(session) = previous.and_then(|index| self.tabs.get_mut(index)) {
+            session.left_at = Some(Instant::now());
+        }
         if self.focused
             && let Some(session) = previous.and_then(|index| self.tabs.get(index))
         {
@@ -816,6 +830,7 @@ impl Gui {
             return;
         };
         session.resize(grid);
+        session.activity = false;
         self.terminal = Arc::clone(&session.terminal);
         if self.focused {
             report_focus(session, true);
@@ -844,6 +859,8 @@ impl Gui {
             })
             .collect();
         self.renderer.set_tab_bar(&labels, self.tabs.active_index());
+        let activity: Vec<bool> = self.tabs.iter().map(|session| session.activity).collect();
+        self.renderer.set_tab_activity(&activity);
         self.renderer
             .set_tab_edit(editing.map(|(index, edit)| TabEdit {
                 index,

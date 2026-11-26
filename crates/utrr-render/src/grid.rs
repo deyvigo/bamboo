@@ -25,10 +25,21 @@ enum Layer {
     Grid = 0,
     BarBackground = 1,
     BarText = 2,
+    /// The line of activity under the tabs, at the bottom edge of the bar.
+    BarLine = 3,
 }
 
 impl Layer {
-    const COUNT: u64 = 3;
+    const COUNT: u64 = 4;
+}
+
+/// The height of the line of activity under a tab, in points.
+const ACTIVITY_LINE_PT: f64 = 2.0;
+
+/// The height of the line of activity in physical pixels at `scale_factor`: at least
+/// one.
+fn activity_line_height(scale_factor: f64) -> u32 {
+    ((ACTIVITY_LINE_PT * scale_factor).round() as u32).max(1)
 }
 
 /// The distance between two uniform blocks: a block rounded up to what the device needs
@@ -299,7 +310,7 @@ pub(crate) struct GridRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
-    /// The three uniform blocks, see [`Layer`], each at a multiple of `uniform_stride`.
+    /// The uniform blocks, one per [`Layer`], each at a multiple of `uniform_stride`.
     uniform_buffer: wgpu::Buffer,
     uniform_stride: u32,
     instance_buffer: wgpu::Buffer,
@@ -697,6 +708,10 @@ impl GridRenderer {
                 Layer::BarText,
                 block(cell, (0, bar.saturating_sub(cell.1) / 2)),
             ),
+            (Layer::BarLine, {
+                let line = activity_line_height(self.settings.scale_factor).min(bar.max(1));
+                block((cell.0, line), (0, bar.saturating_sub(line)))
+            }),
         ];
         let mut bytes = vec![0u8; self.uniform_stride as usize * Layer::COUNT as usize];
         for (layer, block) in blocks {
@@ -5017,6 +5032,38 @@ mod gpu_tests {
         let after = harness.frame();
         assert_eq!(harness.grid.stats().tab_bar_writes, 1);
         assert_eq!(after.pixels, before.pixels);
+    }
+
+    #[test]
+    fn a_tab_with_activity_has_a_line_along_the_bottom_of_the_bar() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        let red = Rgb::from_hex(0xff0000);
+        harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        harness.grid.set_tab_activity(&[false, true]);
+        harness.grid.set_tab_activity_color(red);
+        let frame = harness.frame();
+        let line = activity_line_height(harness.grid.settings.scale_factor) as usize;
+        for col in [24, 30, 47] {
+            let column = bar_column(&frame, &harness, col);
+            let rows: Vec<&[Pixel]> = column.chunks(harness.metrics.width as usize).collect();
+            let (above, below) = rows.split_at(rows.len() - line);
+            assert!(below.iter().all(|row| all_equal(row, red)), "{col}");
+            assert!(above.iter().all(|row| !row.contains(&pixel(red))), "{col}");
+        }
+        assert!(!bar_column(&frame, &harness, 10).contains(&pixel(red)));
+        assert!(!bar_column(&frame, &harness, 50).contains(&pixel(red)));
+        harness.grid.set_tab_activity(&[false, false]);
+        let frame = harness.frame();
+        assert!(!bar_column(&frame, &harness, 30).contains(&pixel(red)));
+    }
+
+    #[test]
+    fn the_activity_line_is_two_points_and_never_less_than_a_pixel() {
+        assert_eq!(activity_line_height(1.0), 2);
+        assert_eq!(activity_line_height(2.0), 4);
+        assert_eq!(activity_line_height(0.2), 1);
     }
 
     #[test]

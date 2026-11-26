@@ -121,6 +121,9 @@ pub struct Config {
     pub keybind_sequence_timeout: Duration,
     /// How long a brief notice (`Copied`) stays on the screen; zero shows none.
     pub notice_duration: Duration,
+    /// The line under a tab in the background that wrote something; `None` is the
+    /// color 4 of the palette.
+    pub tab_activity_color: Option<Color>,
     /// The title of each tab, with its variables: a valid
     /// [`TitleFormat`](utrr_ui::TitleFormat).
     pub tab_title_format: String,
@@ -190,6 +193,7 @@ impl Default for Config {
             keybinds: Vec::new(),
             keybind_sequence_timeout: Duration::from_millis(1000),
             notice_duration: Duration::from_millis(500),
+            tab_activity_color: None,
             tab_title_format: utrr_ui::DEFAULT_TITLE_FORMAT.to_string(),
         }
     }
@@ -199,6 +203,12 @@ impl Config {
     /// The cursor color: the one set, or the foreground.
     pub fn cursor_color(&self) -> Color {
         self.cursor_color.unwrap_or(self.foreground)
+    }
+
+    /// The line of activity under a tab: the one set, or the blue of the palette, which
+    /// follows the theme.
+    pub fn tab_activity_color(&self) -> Color {
+        self.tab_activity_color.unwrap_or(self.palette[4])
     }
 
     /// The background of the selected cells: the one set, or the foreground at 30 % over
@@ -257,6 +267,16 @@ mod tests {
         for bad in ["", "-", "lig", "ligas", "li ga", "--liga", "lïga"] {
             assert_eq!(Feature::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_activity_line_is_the_blue_of_the_palette_until_it_is_set() {
+        let mut config = Config::default();
+        assert_eq!(config.tab_activity_color(), Color::from_hex(0x7aa2f7));
+        config.palette[4] = Color::from_hex(0x0000ff);
+        assert_eq!(config.tab_activity_color(), Color::from_hex(0x0000ff));
+        config.tab_activity_color = Some(Color::from_hex(0xff0000));
+        assert_eq!(config.tab_activity_color(), Color::from_hex(0xff0000));
     }
 
     #[test]
