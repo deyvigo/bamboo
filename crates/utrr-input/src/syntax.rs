@@ -40,6 +40,8 @@ pub enum KeybindError {
     UnexpectedArgument(&'static str),
     /// `send_text` without a text after the `:`.
     MissingText,
+    /// `goto_tab` without a tab number from 1 after the `:`.
+    TabNumber,
     /// A `\` followed by something that is not an escape of the text.
     UnknownEscape(char),
     /// `\x` not followed by two hex digits.
@@ -65,6 +67,9 @@ impl fmt::Display for KeybindError {
             }
             Self::UnexpectedArgument(name) => write!(f, "`{name}` takes no argument"),
             Self::MissingText => f.write_str("`send_text` needs some text"),
+            Self::TabNumber => {
+                f.write_str("`goto_tab` needs a tab number from 1, as in `goto_tab:3`")
+            }
             Self::UnknownEscape(ch) => write!(
                 f,
                 "unknown escape `\\{ch}` in the text; use `\\xNN`, `\\n`, `\\r`, `\\t` or `\\\\`"
@@ -125,6 +130,16 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "close_tab",
         Action::CloseTab,
         "Closes the active tab, asking first if a program is running",
+    ),
+    (
+        "next_tab",
+        Action::NextTab,
+        "Shows the tab on the right, or the first one after the last",
+    ),
+    (
+        "previous_tab",
+        Action::PreviousTab,
+        "Shows the tab on the left, or the last one before the first",
     ),
     (
         "copy",
@@ -194,12 +209,21 @@ const ACTIONS: &[(&str, Action, &str)] = &[
     ),
 ];
 
+/// How `goto_tab` is listed, with what it does.
+const GOTO_TAB: (&str, &str) = (
+    "goto_tab:<n>",
+    "Shows the tab at position <n>, or the last one if there are fewer",
+);
+
 /// The actions a shortcut can have, with what they do, for `+list-actions`: those without
-/// an argument, then `send_text` and `unbind`.
+/// an argument, with `goto_tab` after `previous_tab`, then `send_text` and `unbind`.
 pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
     ACTIONS
         .iter()
-        .map(|(name, _, description)| (*name, *description))
+        .flat_map(|(name, action, description)| {
+            let goto = (*action == Action::PreviousTab).then_some(GOTO_TAB);
+            std::iter::once((*name, *description)).chain(goto)
+        })
         .chain([
             (
                 "send_text:<text>",
@@ -212,20 +236,24 @@ pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
         ])
 }
 
-/// Where an action goes in the lists: its place in [`ACTIONS`], and `send_text` after them.
+/// Where an action goes in the lists: twice its place in [`ACTIONS`], so that `goto_tab`
+/// fits right after `previous_tab`, and `send_text` after all of them.
 pub(crate) fn action_rank(action: &Action) -> usize {
-    ACTIONS
-        .iter()
-        .position(|(_, known, _)| known == action)
-        .unwrap_or(ACTIONS.len())
+    let place = |wanted: &Action| {
+        ACTIONS
+            .iter()
+            .position(|(_, known, _)| known == wanted)
+            .unwrap_or(ACTIONS.len())
+    };
+    match action {
+        Action::GotoTab(_) => 2 * place(&Action::PreviousTab) + 1,
+        action => 2 * place(action),
+    }
 }
 
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "next_tab",
-    "previous_tab",
-    "goto_tab",
     "rename_tab",
     "new_workspace",
     "close_workspace",
@@ -264,6 +292,13 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
     if lower == "unbind" {
         return no_argument("unbind", argument)
             .map(|()| Some(KeybindEntry::Directive(Directive::Unbind(steps))));
+    }
+    if lower == "goto_tab" {
+        let n = parse_tab_number(argument)?;
+        return Ok(Some(KeybindEntry::Directive(Directive::Bind(
+            steps,
+            Action::GotoTab(n),
+        ))));
     }
     if lower == "send_text" {
         let text = parse_text(argument.unwrap_or_default())?;
@@ -325,6 +360,16 @@ fn distance(a: &str, b: &str) -> usize {
 
 /// Reads the text of `send_text`, as it is written after the `:`, into the bytes it sends:
 /// `\xNN`, `\n`, `\r`, `\t` and `\\` are escapes and every other character is its UTF-8.
+/// The tab number of `goto_tab:N`: an integer from 1.
+fn parse_tab_number(argument: Option<&str>) -> Result<u16, KeybindError> {
+    argument
+        .map(str::trim)
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<u16>().ok())
+        .filter(|&n| n >= 1)
+        .ok_or(KeybindError::TabNumber)
+}
+
 fn parse_text(text: &str) -> Result<Vec<u8>, KeybindError> {
     if text.is_empty() {
         return Err(KeybindError::MissingText);
@@ -484,6 +529,9 @@ impl fmt::Display for Action {
         if let Self::SendText(bytes) = self {
             f.write_str("send_text:")?;
             return write_text(f, bytes);
+        }
+        if let Self::GotoTab(n) = self {
+            return write!(f, "goto_tab:{n}");
         }
         match ACTIONS.iter().find(|(_, action, _)| action == self) {
             Some((name, _, _)) => f.write_str(name),
@@ -682,12 +730,12 @@ mod tests {
     #[test]
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
-            "cmd+shift+]=next_tab",
-            "cmd+1=goto_tab:1",
+            "cmd+shift+r=rename_tab",
+            "cmd+ctrl+1=goto_workspace:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
-            "ctrl+a>c=next_tab",
-            "ctrl+a>b>c=goto_tab:1",
+            "ctrl+a>c=new_workspace",
+            "ctrl+a>b>c=goto_workspace:1",
         ] {
             assert_eq!(parse_keybind(text), Ok(None), "{text}");
         }
@@ -924,12 +972,47 @@ mod tests {
         }
     }
 
+    // --- switching tabs (H8.3: R1, R2) ---
+
+    #[test]
+    fn goto_tab_reads_a_tab_number_from_one_and_writes_it_back() {
+        assert_eq!(bind("cmd+1=goto_tab:1").1, Action::GotoTab(1));
+        assert_eq!(bind("cmd+j=goto_tab: 12 ").1, Action::GotoTab(12));
+        assert_eq!(bind("cmd+j=GOTO_TAB:007").1, Action::GotoTab(7));
+        assert_eq!(Action::GotoTab(7).to_string(), "goto_tab:7");
+        assert_eq!(bind("cmd+j=goto_tab:65535").1, Action::GotoTab(u16::MAX));
+        for text in [
+            "cmd+j=goto_tab",
+            "cmd+j=goto_tab:",
+            "cmd+j=goto_tab:0",
+            "cmd+j=goto_tab:x",
+            "cmd+j=goto_tab:-1",
+            "cmd+j=goto_tab:+2",
+            "cmd+j=goto_tab:65536",
+            "cmd+j=goto_tab:1.5",
+        ] {
+            assert_eq!(parse_keybind(text), Err(KeybindError::TabNumber), "{text}");
+        }
+        assert_eq!(
+            KeybindError::TabNumber.to_string(),
+            "`goto_tab` needs a tab number from 1, as in `goto_tab:3`"
+        );
+    }
+
+    #[test]
+    fn goto_tab_is_listed_right_after_previous_tab() {
+        let listed: Vec<&str> = actions().map(|(name, _)| name).collect();
+        let at = |name: &str| listed.iter().position(|listed| *listed == name).unwrap();
+        assert_eq!(at("goto_tab:<n>"), at("previous_tab") + 1);
+        assert_eq!(at("next_tab"), at("close_tab") + 1);
+    }
+
     // --- descriptions (H7.5: R1, R2) ---
 
     #[test]
     fn every_action_has_a_description_and_reads_back_from_its_name() {
         let listed: Vec<(&str, &str)> = actions().collect();
-        assert_eq!(listed.len(), ACTIONS.len() + 2);
+        assert_eq!(listed.len(), ACTIONS.len() + 3);
         for (name, description) in &listed {
             assert!(!description.is_empty(), "{name}");
             assert!(!description.ends_with('.'), "{name}");

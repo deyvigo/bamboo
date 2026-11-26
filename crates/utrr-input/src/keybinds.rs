@@ -16,6 +16,13 @@ pub enum Action {
     /// Closes the active tab, asking first when a program other than the shell runs in
     /// it.
     CloseTab,
+    /// Shows the tab on the right, or the first one after the last.
+    NextTab,
+    /// Shows the tab on the left, or the last one before the first.
+    PreviousTab,
+    /// Shows the tab at this position, counting from 1, or the last one if there are
+    /// fewer.
+    GotoTab(u16),
     Copy,
     Paste,
     /// One page towards older output.
@@ -246,6 +253,12 @@ impl Keybinds {
         let rows: Vec<(Trigger, Option<Trigger>, Action)> = vec![
             (Trigger::new(Char('t'), M::CMD), None, Action::NewTab),
             (Trigger::new(Char('w'), M::CMD), None, Action::CloseTab),
+            (Trigger::new(Char(']'), M::CMD_SHIFT), None, Action::NextTab),
+            (
+                Trigger::new(Char('['), M::CMD_SHIFT),
+                None,
+                Action::PreviousTab,
+            ),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
             (
@@ -298,6 +311,11 @@ impl Keybinds {
             (Trigger::new(Left, M::ALT), None, text(b"\x1bb")),
             (Trigger::new(Right, M::ALT), None, text(b"\x1bf")),
         ];
+        let mut rows = rows;
+        rows.extend((1..=9u16).map(|n| {
+            let digit = char::from_digit(u32::from(n), 10).unwrap_or('1');
+            (Trigger::new(Char(digit), M::CMD), None, Action::GotoTab(n))
+        }));
         let mut root = HashMap::with_capacity(rows.len());
         for (mac, linux, action) in rows {
             let trigger = match platform {
@@ -388,6 +406,7 @@ impl Keybinds {
         out.sort_by_cached_key(|(steps, action)| {
             let text = match action {
                 Action::SendText(bytes) => bytes.to_vec(),
+                Action::GotoTab(n) => n.to_be_bytes().to_vec(),
                 _ => Vec::new(),
             };
             (action_rank(action), text, Steps(steps).to_string())
@@ -1001,6 +1020,59 @@ mod tests {
         );
         assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::CloseTab));
         assert!(!Action::CloseTab.main_screen_only());
+    }
+
+    #[test]
+    fn switching_tabs_has_its_defaults_on_both_platforms() {
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        let linux = Keybinds::defaults(Platform::Linux);
+        for (key, action) in [(']', Action::NextTab), ('[', Action::PreviousTab)] {
+            assert_eq!(
+                get(&mac(), Char(key), BindMods::CMD_SHIFT),
+                Some(action.clone())
+            );
+            assert_eq!(get(&linux, Char(key), ctrl_shift), Some(action.clone()));
+            assert!(!action.main_screen_only());
+        }
+        for n in 1..=9u16 {
+            let digit = char::from_digit(u32::from(n), 10).unwrap();
+            assert_eq!(
+                get(&mac(), Char(digit), BindMods::CMD),
+                Some(Action::GotoTab(n))
+            );
+            assert_eq!(
+                get(&linux, Char(digit), ctrl_shift),
+                Some(Action::GotoTab(n))
+            );
+        }
+        assert_eq!(
+            get(&mac(), Char('0'), BindMods::CMD),
+            Some(Action::ResetFontSize)
+        );
+        assert!(!Action::GotoTab(1).main_screen_only());
+        assert_eq!(
+            mac().get(&Trigger::new(Char('2'), BindMods::CMD), true),
+            Some(&Action::GotoTab(2)),
+            "it works on the alternate screen too"
+        );
+    }
+
+    #[test]
+    fn the_tab_numbers_are_listed_in_order_after_previous_tab() {
+        let listed = listed(&mac());
+        let at = |entry: &str| listed.iter().position(|line| line == entry).unwrap();
+        assert!(at("cmd+shift+bracket_left=previous_tab") < at("cmd+1=goto_tab:1"));
+        for n in 1..9 {
+            assert!(
+                at(&format!("cmd+{n}=goto_tab:{n}"))
+                    < at(&format!("cmd+{}=goto_tab:{}", n + 1, n + 1))
+            );
+        }
+        assert!(at("cmd+9=goto_tab:9") < at("cmd+c=copy"));
         assert_eq!(
             mac().get(&Trigger::new(Char('t'), BindMods::CMD), true),
             Some(&Action::NewTab),
