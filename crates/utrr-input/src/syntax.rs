@@ -38,8 +38,14 @@ pub enum KeybindError {
         suggestion: Option<&'static str>,
     },
     UnexpectedArgument(&'static str),
-    /// An action that exists in the design and has not been built yet.
-    NotAvailableYet(&'static str),
+    /// `send_text` without a text after the `:`.
+    MissingText,
+    /// A `\` followed by something that is not an escape of the text.
+    UnknownEscape(char),
+    /// `\x` not followed by two hex digits.
+    BadHexEscape,
+    /// The text ends in a `\` with nothing after it.
+    TrailingBackslash,
 }
 
 impl fmt::Display for KeybindError {
@@ -58,7 +64,13 @@ impl fmt::Display for KeybindError {
                 }
             }
             Self::UnexpectedArgument(name) => write!(f, "`{name}` takes no argument"),
-            Self::NotAvailableYet(name) => write!(f, "`{name}` is not available yet"),
+            Self::MissingText => f.write_str("`send_text` needs some text"),
+            Self::UnknownEscape(ch) => write!(
+                f,
+                "unknown escape `\\{ch}` in the text; use `\\xNN`, `\\n`, `\\r`, `\\t` or `\\\\`"
+            ),
+            Self::BadHexEscape => f.write_str("`\\x` needs two hex digits"),
+            Self::TrailingBackslash => f.write_str("the text ends in a lone `\\`"),
         }
     }
 }
@@ -145,7 +157,7 @@ const LATER_ACTIONS: &[&str] = &[
 ];
 
 /// Reads the value of a `keybind` line. `Ok(None)` is a line that is accepted and changes
-/// nothing: an action of a later increment, or a sequence of keys (`ctrl+a>c`).
+/// nothing: an action of a later increment.
 pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("clear") {
@@ -167,7 +179,11 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
             .map(|()| Some(KeybindEntry::Directive(Directive::Unbind(steps))));
     }
     if lower == "send_text" {
-        return Err(KeybindError::NotAvailableYet("send_text"));
+        let text = parse_text(argument.unwrap_or_default())?;
+        return Ok(Some(KeybindEntry::Directive(Directive::Bind(
+            steps,
+            Action::SendText(text.into()),
+        ))));
     }
     if LATER_ACTIONS.contains(&lower.as_str()) {
         return Ok(None);
@@ -218,6 +234,77 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// Reads the text of `send_text`, as it is written after the `:`, into the bytes it sends:
+/// `\xNN`, `\n`, `\r`, `\t` and `\\` are escapes and every other character is its UTF-8.
+fn parse_text(text: &str) -> Result<Vec<u8>, KeybindError> {
+    if text.is_empty() {
+        return Err(KeybindError::MissingText);
+    }
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('n') => bytes.push(b'\n'),
+            Some('r') => bytes.push(b'\r'),
+            Some('t') => bytes.push(b'\t'),
+            Some('\\') => bytes.push(b'\\'),
+            Some('x') => {
+                let digits = [chars.next(), chars.next()];
+                let byte = match digits {
+                    [Some(high), Some(low)] => high
+                        .to_digit(16)
+                        .zip(low.to_digit(16))
+                        .map(|(high, low)| (high * 16 + low) as u8),
+                    _ => None,
+                };
+                bytes.push(byte.ok_or(KeybindError::BadHexEscape)?);
+            }
+            Some(other) => return Err(KeybindError::UnknownEscape(other)),
+            None => return Err(KeybindError::TrailingBackslash),
+        }
+    }
+    Ok(bytes)
+}
+
+/// Writes the bytes of `send_text` so that [`parse_text`] reads them back, and so that a
+/// line of the configuration file keeps them: a space at the end would be trimmed and a
+/// `#` after a space would start a comment.
+fn write_text(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
+    let hex = |f: &mut fmt::Formatter<'_>, ch: char| {
+        ch.encode_utf8(&mut [0; 4])
+            .bytes()
+            .try_for_each(|byte| write!(f, "\\x{byte:02x}"))
+    };
+    let mut previous: Option<char> = None;
+    let mut written = 0;
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            written += ch.len_utf8();
+            let last = written == bytes.len();
+            match ch {
+                '\n' => f.write_str("\\n")?,
+                '\r' => f.write_str("\\r")?,
+                '\t' => f.write_str("\\t")?,
+                '\\' => f.write_str("\\\\")?,
+                '#' if previous.is_some_and(char::is_whitespace) => f.write_str("\\x23")?,
+                ch if ch.is_control() || (last && ch.is_whitespace()) => hex(f, ch)?,
+                ch => write!(f, "{ch}")?,
+            }
+            previous = Some(ch);
+        }
+        written += chunk.invalid().len();
+        for byte in chunk.invalid() {
+            write!(f, "\\x{byte:02x}")?;
+            previous = None;
+        }
+    }
+    Ok(())
 }
 
 /// Reads the steps of a shortcut, `ctrl+a>c`: one or more triggers separated by `>`.
@@ -309,14 +396,7 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Self::SendText(bytes) = self {
             f.write_str("send_text:")?;
-            for byte in bytes.iter() {
-                match byte {
-                    b'\\' => f.write_str("\\\\")?,
-                    0x20..=0x7e => write!(f, "{}", *byte as char)?,
-                    _ => write!(f, "\\x{byte:02x}")?,
-                }
-            }
-            return Ok(());
+            return write_text(f, bytes);
         }
         match ACTIONS.iter().find(|(_, action)| action == self) {
             Some((name, _)) => f.write_str(name),
@@ -507,10 +587,6 @@ mod tests {
             parse_keybind("cmd+j=copy:1"),
             Err(KeybindError::UnexpectedArgument("copy"))
         );
-        assert_eq!(
-            parse_keybind("cmd+j=send_text:abc"),
-            Err(KeybindError::NotAvailableYet("send_text"))
-        );
         for text in ["", "cmd+j", "=copy", "cmd+j=", "copy"] {
             assert_eq!(parse_keybind(text), Err(KeybindError::Expected), "{text:?}");
         }
@@ -565,6 +641,19 @@ mod tests {
         assert_eq!(
             Action::SendText(b"\x1b[A\\".as_slice().into()).to_string(),
             "send_text:\\x1b[A\\\\"
+        );
+        let text = |bytes: &[u8]| Action::SendText(bytes.into()).to_string();
+        assert_eq!(text(b"\x15"), "send_text:\\x15");
+        assert_eq!(text(b"\x1bb"), "send_text:\\x1bb");
+        assert_eq!(text(b"git status\n"), "send_text:git status\\n");
+        assert_eq!(text(b"a\tb\rc\x7f"), "send_text:a\\tb\\rc\\x7f");
+        assert_eq!(text("año →".as_bytes()), "send_text:año →");
+        assert_eq!(text(b"\xff\xc3"), "send_text:\\xff\\xc3");
+        assert_eq!(text(b"ls "), "send_text:ls\\x20");
+        assert_eq!(text(b" ls"), "send_text: ls");
+        assert_eq!(
+            text(b"echo # hi #x a#b"),
+            "send_text:echo \\x23 hi \\x23x a#b"
         );
     }
 
@@ -641,5 +730,110 @@ mod tests {
         assert_eq!(text, "ctrl+a>shift+plus>escape=reset_font_size");
         assert_eq!(bind_steps(&text), (steps, action));
         assert_eq!(entry("ctrl+a>c=unbind").to_string(), "ctrl+a>c=unbind");
+    }
+
+    // --- send_text (H7.4: R1 to R4) ---
+
+    fn sent(text: &str) -> Vec<u8> {
+        match bind(&format!("cmd+j=send_text:{text}")).1 {
+            Action::SendText(bytes) => bytes.into(),
+            other => panic!("not send_text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn send_text_reads_its_escapes() {
+        assert_eq!(sent(r"\x1b[A"), b"\x1b[A");
+        assert_eq!(sent(r"\x1B\x7F\x0a"), b"\x1b\x7f\n");
+        assert_eq!(sent(r"ls\n"), b"ls\n");
+        assert_eq!(sent(r"a\tb\rc"), b"a\tb\rc");
+        assert_eq!(sent(r"C:\\dir"), br"C:\dir");
+        assert_eq!(sent(r"\x00"), b"\0");
+    }
+
+    #[test]
+    fn send_text_takes_the_rest_of_the_line_as_it_is() {
+        assert_eq!(sent("a=b:c>d+e"), b"a=b:c>d+e");
+        assert_eq!(sent(" ls -la"), b" ls -la");
+        assert_eq!(sent("git commit -m \"x\""), b"git commit -m \"x\"");
+        assert_eq!(sent("año → 日本"), "año → 日本".as_bytes());
+        assert_eq!(sent("Ls"), b"Ls");
+        assert_eq!(
+            bind("cmd+j=SEND_TEXT:x").1,
+            Action::SendText(b"x".as_slice().into())
+        );
+        let (steps, action) = bind_steps("ctrl+a>g=send_text:git status\\n");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(action, Action::SendText(b"git status\n".as_slice().into()));
+    }
+
+    #[test]
+    fn send_text_mistakes_are_reported() {
+        for text in ["cmd+j=send_text", "cmd+j=send_text:", "cmd+j=send_text:   "] {
+            assert_eq!(
+                parse_keybind(text),
+                Err(KeybindError::MissingText),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse_keybind(r"cmd+j=send_text:\e[A"),
+            Err(KeybindError::UnknownEscape('e'))
+        );
+        assert_eq!(
+            parse_keybind(r"cmd+j=send_text:\033"),
+            Err(KeybindError::UnknownEscape('0'))
+        );
+        for text in [r"\x1", r"\xg0", r"\x", r"a\x1"] {
+            assert_eq!(
+                parse_keybind(&format!("cmd+j=send_text:{text}")),
+                Err(KeybindError::BadHexEscape),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse_keybind(r"cmd+j=send_text:abc\"),
+            Err(KeybindError::TrailingBackslash)
+        );
+        assert_eq!(
+            KeybindError::UnknownEscape('e').to_string(),
+            r"unknown escape `\e` in the text; use `\xNN`, `\n`, `\r`, `\t` or `\\`"
+        );
+        assert_eq!(
+            KeybindError::BadHexEscape.to_string(),
+            r"`\x` needs two hex digits"
+        );
+        assert_eq!(
+            KeybindError::TrailingBackslash.to_string(),
+            r"the text ends in a lone `\`"
+        );
+        assert_eq!(
+            KeybindError::MissingText.to_string(),
+            "`send_text` needs some text"
+        );
+    }
+
+    #[test]
+    fn send_text_reads_back_from_its_canonical_form() {
+        let mut every_byte: Vec<u8> = (0..=255).collect();
+        every_byte.push(b'x');
+        let texts: [&[u8]; 9] = [
+            b"\x1b[A\\",
+            b"git status\n",
+            "año → 日本".as_bytes(),
+            b"\xff\xfe a",
+            b"ls ",
+            b"  ",
+            b"echo # hi #",
+            "x\u{3000}".as_bytes(),
+            &every_byte,
+        ];
+        for bytes in texts {
+            let action = Action::SendText(bytes.into());
+            let text = format!("cmd+j={action}");
+            assert_eq!(bind(&text).1, action, "{text}");
+            // As a line of the configuration file: trimmed at the end.
+            assert_eq!(bind(text.trim_end()).1, action, "{text}");
+        }
     }
 }
