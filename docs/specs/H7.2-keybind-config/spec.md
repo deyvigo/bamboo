@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h72-redefinición)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 [H7.1](../H7.1-default-keybinds/spec.md) dejó la tabla `Keybinds` con una capa de usuario (`with_user`) que nadie rellena. Esta historia la rellena desde el `.conf`: la clave repetible `keybind = <atajo>=<acción>` redefine un atajo, `keybind = <atajo>=unbind` lo desactiva y `keybind = clear` quita todos los de por defecto. Los conflictos entre líneas del usuario se avisan y los cambios se aplican con la recarga en caliente ([H4.2](../H4.2-config-reload/spec.md)).
@@ -51,10 +51,10 @@ Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h72-
 | Los errores se avisan sin romper el resto | R4, R10, R13 | Tests de `utrr-config`: cada error de R10 da un aviso en su línea y las demás líneas siguen; una acción de otro incremento no avisa; `send_text:` y las secuencias según «fuera de alcance» | Cumplido |
 | Los conflictos se reportan como aviso | R11 | Tests de `utrr-config`: dos acciones para la misma combinación avisan con la línea anterior y gana la última; misma acción, sobrescribir un default y `unbind` no avisan; `clear` reinicia el recuento | Cumplido |
 | Los cambios se aplican con la recarga en caliente | R12, R13 | Tests de `utrr-app`: `Settings` de un archivo con `keybind`; `diff` marca `keybinds` al cambiar la tabla y no al repetir un default | Cumplido |
-| Se ve en la ventana real | R6 a R8, R12 | Manual: `keybind = cmd+k=unbind` y guardar (`cmd+k` ya no limpia), `keybind = cmd+j=copy` y `keybind = clear`, una línea mala (aviso en el título y el resto sigue) | Pendiente |
+| Se ve en la ventana real | R6 a R8, R12 | Manual: `keybind = cmd+k=unbind` y guardar (`cmd+k` ya no limpia), `keybind = cmd+j=copy` y `keybind = clear`, una línea mala (aviso en el título y el resto sigue) | Cumplido |
 | `+show-config` y plantilla | R14 | Tests de `utrr-config`: `effective` escribe las directivas en el orden del archivo y se vuelven a leer iguales; la plantilla trae `keybind` | Cumplido |
 | Documentación | R15 | `atajos.md`, `configuracion.md`, `utrr.conf`, `memoria.md` | Cumplido |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones que necesito que apruebes
 1. **El analizador vive en `utrr-input` y la configuración guarda las directivas ya analizadas** (`Vec<Directive>` en `Config`, `utrr-config` depende de `utrr-input`). Así el aviso sale en la línea del archivo, con el mensaje del error de verdad, y `+show-config` escribe la forma canónica. La alternativa (guardar texto y analizar en `utrr-app`) pierde la línea y los avisos.

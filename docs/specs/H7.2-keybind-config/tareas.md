@@ -18,6 +18,6 @@
 
 **Cierre**
 - [x] Documentación (`atajos.md`, `configuracion.md`, `utrr.conf`, `memoria.md`) (R15)
-- [ ] Comprobación manual en la ventana real
-- [ ] Marcar H7.2 como verificada en la spec y `specs/README.md`
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] Comprobación manual en la ventana real
+- [x] Marcar H7.2 como verificada en la spec y `specs/README.md`
+- [x] fmt, clippy, test y CI en verde de cada fase
