@@ -37,3 +37,19 @@ pub fn confirm_paste(lines: usize) -> bool {
         response == FIRST_BUTTON
     }
 }
+
+/// Asks whether to close a tab where `program` still runs, which closing ends. `true` is
+/// «Close». It blocks until the user answers.
+pub fn confirm_close_tab(program: Option<&str>) -> bool {
+    let detail = crate::closing::running_detail(program);
+    // SAFETY: as in `confirm_paste`.
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: ns_string("Close this tab?")];
+        let _: () = msg_send![&*alert, setInformativeText: ns_string(&detail)];
+        let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Close")];
+        let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Cancel")];
+        let response: isize = msg_send![&*alert, runModal];
+        response == FIRST_BUTTON
+    }
+}

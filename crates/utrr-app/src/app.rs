@@ -28,6 +28,7 @@ use winit::{
 use crate::appearance;
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
+use crate::closing;
 use crate::dialog;
 use crate::notices::Notices;
 use crate::paste;
@@ -667,11 +668,32 @@ impl Gui {
     /// The shell of the session `id` ended: its tab closes. Returns whether any tab is
     /// left.
     fn close_session(&mut self, id: SessionId) -> bool {
-        let Some(index) = self.tabs.position(|session| session.id == id) else {
-            return !self.tabs.is_empty();
+        match self.tabs.position(|session| session.id == id) {
+            // Its shell has exited, so dropping the session does not wait for it.
+            Some(index) => self.remove_tab(index),
+            // A tab closed with `close_tab`: its shell ends after the tab is gone.
+            None => !self.tabs.is_empty(),
+        }
+    }
+
+    /// Closes the active tab, asking first when a program other than the shell runs in
+    /// its foreground. Closing the last one leaves the window without tabs, and the
+    /// application ends.
+    fn close_tab(&mut self) {
+        let index = self.tabs.active_index();
+        let Some(session) = self.tabs.get(index) else {
+            return;
         };
+        if closing::should_close(session.pty.foreground_process(), dialog::confirm_close_tab) {
+            self.remove_tab(index);
+        }
+    }
+
+    /// Takes out the tab at `index` and lets its session go: the shell gets `SIGHUP`, as
+    /// when the window closes. The neighbor takes the place of the active tab. Returns
+    /// whether any tab is left.
+    fn remove_tab(&mut self, index: usize) -> bool {
         let was_active = index == self.tabs.active_index();
-        // Its shell has exited, so dropping the session does not wait for it.
         drop(self.tabs.remove(index));
         if self.tabs.is_empty() {
             return false;
@@ -902,6 +924,7 @@ impl Gui {
             Action::ReloadConfig => self.reload_config(),
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::NewTab => self.new_tab(),
+            Action::CloseTab => self.close_tab(),
             Action::Search | Action::OpenConfig => {
                 tracing::debug!(?action, "action not implemented yet");
             }
@@ -1448,6 +1471,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Ime(Ime::Commit(text)) => gui.write_to_shell(text.as_bytes()),
             WindowEvent::RedrawRequested => gui.redraw(),
             _ => {}
+        }
+        // `close_tab` on the last tab leaves the window empty: it closes with it.
+        if gui.tabs.is_empty() {
+            event_loop.exit();
         }
     }
 

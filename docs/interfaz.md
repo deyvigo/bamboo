@@ -19,7 +19,7 @@ Con `sidebar-position = right` la disposición se dibuja en espejo. Con la barra
 
 ## Barra de pestañas
 
-> **Hoy** ([H8.1](specs/H8.1-open-tabs/spec.md)): la barra se ve siempre, arriba y a todo el ancho, con 32 pt de alto (nunca menos que una celda). Cada pestaña tiene el mismo ancho (entre 8 y 24 celdas) y muestra el nombre de la shell; la activa tiene los colores del terminal y las demás un fondo un poco más claro (u oscuro) con el texto atenuado. `cmd+t` o el `+` abren una pestaña al final y un clic en una pestaña la activa. Al terminar la shell de una pestaña se cierra esa pestaña, y con la última la ventana. Lo que no cabe todavía no se dibuja (H8.7).
+> **Hoy** ([H8.1](specs/H8.1-open-tabs/spec.md)): la barra se ve siempre, arriba y a todo el ancho, con 32 pt de alto (nunca menos que una celda). Cada pestaña tiene el mismo ancho (entre 8 y 24 celdas) y muestra el nombre de la shell; la activa tiene los colores del terminal y las demás un fondo un poco más claro (u oscuro) con el texto atenuado. `cmd+t` o el `+` abren una pestaña al final y un clic en una pestaña la activa. `cmd+w` cierra la activa (preguntando si hay un programa en primer plano, [H8.2](specs/H8.2-close-tabs/spec.md)) y se activa la de su derecha, o la de su izquierda si era la última. Al terminar la shell de una pestaña se cierra esa pestaña, y con la última la ventana. Lo que no cabe todavía no se dibuja (H8.7).
 
 - Altura configurable (`tab-bar-height`).
 - Cada pestaña muestra un título (OSC 0/2, o proceso + directorio según `tab-title-format`), un indicador de actividad y un botón de cerrar según `tab-show-close-button`.

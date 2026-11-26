@@ -13,6 +13,9 @@ use crate::{Directive, Key, KeybindEntry, Modifiers, Steps};
 pub enum Action {
     /// Opens a tab with a shell of its own and makes it the active one.
     NewTab,
+    /// Closes the active tab, asking first when a program other than the shell runs in
+    /// it.
+    CloseTab,
     Copy,
     Paste,
     /// One page towards older output.
@@ -242,6 +245,7 @@ impl Keybinds {
         // `ctrl+shift+,`, so opening the configuration is `ctrl+,` there.
         let rows: Vec<(Trigger, Option<Trigger>, Action)> = vec![
             (Trigger::new(Char('t'), M::CMD), None, Action::NewTab),
+            (Trigger::new(Char('w'), M::CMD), None, Action::CloseTab),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
             (
@@ -991,6 +995,12 @@ mod tests {
         };
         assert_eq!(get(&linux, Char('t'), ctrl_shift), Some(Action::NewTab));
         assert!(!Action::NewTab.main_screen_only());
+        assert_eq!(
+            get(&mac(), Char('w'), BindMods::CMD),
+            Some(Action::CloseTab)
+        );
+        assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::CloseTab));
+        assert!(!Action::CloseTab.main_screen_only());
         assert_eq!(
             mac().get(&Trigger::new(Char('t'), BindMods::CMD), true),
             Some(&Action::NewTab),

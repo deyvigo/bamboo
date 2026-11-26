@@ -4,4 +4,4 @@ mod options;
 mod pty;
 
 pub use options::{Size, SpawnOptions};
-pub use pty::Pty;
+pub use pty::{ForegroundProcess, Pty};

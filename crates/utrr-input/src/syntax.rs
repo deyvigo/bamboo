@@ -122,6 +122,11 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Opens a new tab with its own shell",
     ),
     (
+        "close_tab",
+        Action::CloseTab,
+        "Closes the active tab, asking first if a program is running",
+    ),
+    (
         "copy",
         Action::Copy,
         "Copies the selection to the clipboard",
@@ -218,7 +223,6 @@ pub(crate) fn action_rank(action: &Action) -> usize {
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "close_tab",
     "next_tab",
     "previous_tab",
     "goto_tab",
@@ -678,7 +682,7 @@ mod tests {
     #[test]
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
-            "cmd+w=close_tab",
+            "cmd+shift+]=next_tab",
             "cmd+1=goto_tab:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
