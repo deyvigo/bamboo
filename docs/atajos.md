@@ -25,7 +25,7 @@ keybind = cmd+j=copy
 keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at utrr.conf:12; `paste` replaces it
 ```
 
-Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt`, `toggle_fullscreen` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
+Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
 
 ## Prioridad
 
@@ -151,13 +151,14 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 ### Notas de los atajos por defecto
 
-- La tabla trae los atajos de las acciones que ya existen. Los de pestañas, ventanas, barra lateral, `quit` y `jump_to_prompt` entran con su incremento, y `toggle_fullscreen` con H7.7.
+- La tabla trae los atajos de las acciones que ya existen. Los de pestañas, ventanas, barra lateral, `quit` y `jump_to_prompt` entran con su incremento.
 - Una combinación debe coincidir **exactamente** con los modificadores. La tecla es la que se pulsa sin `shift` ni `option`: `cmd+shift+,` es la tecla `,` con `shift`, en cualquier teclado.
 - `cmd+plus`, `cmd+equal` y `cmd+shift+equal` suben la fuente. El tamaño elegido con los atajos es de la sesión (entre 6 y 72 pt, de 1 en 1): no se escribe en el `.conf` y una recarga lo respeta salvo que `font-size` cambie en el archivo; `cmd+0` vuelve al del archivo.
 - `cmd+k` (`clear_screen`) vacía el historial y envía `^L` al shell, que borra la pantalla y pinta el prompt arriba. En la pantalla alternativa no hace nada.
 - `cmd+shift+,` (`reload_config`) recarga la configuración ya, como `SIGUSR2`.
 - **Todavía sin efecto**: `cmd+f` (`search`, incremento 11) y `cmd+,` (`open_config`, H7.6) consumen la tecla pero no hacen nada.
-- En Linux `cmd` es `ctrl+shift`, salvo `open_config`, que es `ctrl+,`: `cmd+,` y `cmd+shift+,` coincidirían en `ctrl+shift+,`.
+- En Linux `cmd` es `ctrl+shift`, salvo `open_config`, que es `ctrl+,` (`cmd+,` y `cmd+shift+,` coincidirían en `ctrl+shift+,`), y `toggle_fullscreen`, que es `f11` sin modificadores, como en GNOME Terminal y Konsole. Por eso en Linux `f11` no llega a los programas salvo con `keybind = f11=unbind`.
+- `cmd+ctrl+f` (`toggle_fullscreen`) usa la pantalla completa **nativa** de macOS, la del botón verde: la ventana pasa a su propio escritorio con la animación del sistema. El atajo y el botón comparten estado: uno saca de la pantalla completa en la que se entró con el otro. Al entrar y salir la rejilla y el tamaño del shell se ajustan como al redimensionar la ventana. Vale también dentro de `vim` o `less`.
 - Sin atajo, `cmd+backspace` no envía nada, `alt+backspace` envía `ESC DEL` y `alt+←` la secuencia xterm: las convenciones de macOS viven solo en la tabla.
 
 ## Acciones disponibles
