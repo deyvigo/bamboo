@@ -12,4 +12,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: configuración a todas las pestañas, tamaño inicial y mínimo con la barra, coordenadas del ratón (R13, R15)
 - [x] Documentación: `atajos.md`, `interfaz.md`, `arquitectura.md`, `memoria.md`, tabla de specs (R17)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual y `footprint` (R16)
+- [x] Verificación manual y `footprint` (R16)

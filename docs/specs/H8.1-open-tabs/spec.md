@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h81-abrir-pestañas)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Una barra de pestañas arriba de la ventana, dibujada por uTrr, con una pestaña por sesión (shell + PTY + `Terminal`) y un botón `+`. La acción `new_tab` (por defecto `cmd+t`) y el botón abren una sesión nueva e independiente, que pasa a ser la activa. Un clic en una pestaña la activa (decisión 2). Cuando la shell de una pestaña termina, se cierra esa pestaña; con la última se cierra la ventana.
@@ -52,13 +52,13 @@ Una barra de pestañas arriba de la ventana, dibujada por uTrr, con una pestaña
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `new_tab` crea una sesión nueva e independiente | R1, R8 a R10, R12 | Tests de `utrr-input`: `cmd+t` y `ctrl+shift+t`, el nombre se lee y se lista. Tests de `utrr-config`: la línea ya no se ignora. Manual: `cmd+t` abre una pestaña con un prompt nuevo; `cd /tmp` en una no cambia la otra; un `yes` en segundo plano no impide escribir en la activa; `keybind = cmd+t=unbind` | Pendiente |
-| El botón `+` hace lo mismo | R3, R10, R11 | Tests de `TabStrip`: anchos, mínimo y máximo, posición del `+`, `hit`. Manual: clic en `+`; clic en una pestaña la activa; los clics en la barra no seleccionan ni llegan a `vim` con `mouse=a` | Pendiente |
-| La barra se ve encima del terminal y no le quita filas sin avisar | R4 a R7, R15 | Tests del renderer (dibujo fuera de pantalla): la barra arriba con la activa del color del terminal y las inactivas del de la barra; la rejilla empieza debajo; una etiqueta larga acaba en `…`; cambiar la activa o el ancho reconstruye la barra sin reconstruir filas; sin barra, todo como antes. Manual: la ventana abre con `tput lines` 24 y `tput cols` 80; con `background-opacity = 0.8` | Pendiente |
-| Las pestañas no se mezclan | R2, R8, R12 a R14 | Tests de `Tabs`: `push`, `activate`, `remove` de la activa, de la última, de una inactiva. Manual: redimensionar con dos pestañas y volver a la otra (`tput cols` correcto); `cmd+plus` con dos pestañas; `exit` en una inactiva y en la activa; `exit` en la última cierra la ventana | Pendiente |
-| Memoria | R16 | Manual: `footprint` con 1 y con 5 pestañas (con salida en cada una), apuntado en `memoria.md` | Pendiente |
-| Documentación | R17 | `atajos.md`, `interfaz.md`, `arquitectura.md`, `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| `new_tab` crea una sesión nueva e independiente | R1, R8 a R10, R12 | Tests de `utrr-input`: `cmd+t` y `ctrl+shift+t`, el nombre se lee y se lista. Tests de `utrr-config`: la línea ya no se ignora. Manual: `cmd+t` abre una pestaña con un prompt nuevo; `cd /tmp` en una no cambia la otra; un `yes` en segundo plano no impide escribir en la activa; `keybind = cmd+t=unbind` | Cumplido |
+| El botón `+` hace lo mismo | R3, R10, R11 | Tests de `TabStrip`: anchos, mínimo y máximo, posición del `+`, `hit`. Manual: clic en `+`; clic en una pestaña la activa; los clics en la barra no seleccionan ni llegan a `vim` con `mouse=a` | Cumplido |
+| La barra se ve encima del terminal y no le quita filas sin avisar | R4 a R7, R15 | Tests del renderer (dibujo fuera de pantalla): la barra arriba con la activa del color del terminal y las inactivas del de la barra; la rejilla empieza debajo; una etiqueta larga acaba en `…`; cambiar la activa o el ancho reconstruye la barra sin reconstruir filas; sin barra, todo como antes. Manual: la ventana abre con `tput lines` 24 y `tput cols` 80; con `background-opacity = 0.8` | Cumplido |
+| Las pestañas no se mezclan | R2, R8, R12 a R14 | Tests de `Tabs`: `push`, `activate`, `remove` de la activa, de la última, de una inactiva. Manual: redimensionar con dos pestañas y volver a la otra (`tput cols` correcto); `cmd+plus` con dos pestañas; `exit` en una inactiva y en la activa; `exit` en la última cierra la ventana | Cumplido |
+| Memoria | R16 | Manual: `footprint` con 1 y con 5 pestañas (con salida en cada una), apuntado en `memoria.md` | Cumplido |
+| Documentación | R17 | `atajos.md`, `interfaz.md`, `arquitectura.md`, `memoria.md` | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones (aprobadas)
 1. **Barra propia, no pestañas nativas de macOS.** Las nativas son una ventana (y un renderer) por pestaña, lo que choca con «las pestañas inactivas no tienen buffers de render» y con las ventanas de la barra lateral (incremento 9), que agrupan pestañas dentro de una misma ventana.
