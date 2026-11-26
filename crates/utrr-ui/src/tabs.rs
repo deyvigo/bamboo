@@ -66,6 +66,32 @@ impl<T> Tabs<T> {
         self.items.iter().position(predicate)
     }
 
+    /// The index of the tab on the right of the active one, or of the first after the
+    /// last.
+    pub fn next_index(&self) -> usize {
+        match self.items.len() {
+            0 => 0,
+            len => (self.active + 1) % len,
+        }
+    }
+
+    /// The index of the tab on the left of the active one, or of the last before the
+    /// first.
+    pub fn previous_index(&self) -> usize {
+        match self.items.len() {
+            0 => 0,
+            len => (self.active + len - 1) % len,
+        }
+    }
+
+    /// The index of the tab at `position`, counting from 1, or of the last one if there
+    /// are fewer. Position 0 is the first.
+    pub fn index_at(&self, position: usize) -> usize {
+        position
+            .saturating_sub(1)
+            .min(self.items.len().saturating_sub(1))
+    }
+
     /// Adds `item` at the end and makes it the active tab. Gives its index.
     pub fn push(&mut self, item: T) -> usize {
         self.items.push(item);
@@ -172,6 +198,33 @@ mod tests {
         assert!(tabs.is_empty());
         assert_eq!(tabs.active(), None);
         assert_eq!(tabs.remove(0), None);
+    }
+
+    #[test]
+    fn next_and_previous_go_around() {
+        let tabs = tabs(&["a", "b", "c"], 0);
+        assert_eq!(tabs.next_index(), 1);
+        assert_eq!(tabs.previous_index(), 2, "before the first, the last");
+        let tabs = self::tabs(&["a", "b", "c"], 2);
+        assert_eq!(tabs.next_index(), 0, "after the last, the first");
+        assert_eq!(tabs.previous_index(), 1);
+    }
+
+    #[test]
+    fn with_one_tab_next_and_previous_stay() {
+        let tabs = Tabs::new("a");
+        assert_eq!((tabs.next_index(), tabs.previous_index()), (0, 0));
+        let empty = Tabs::<&str>::default();
+        assert_eq!((empty.next_index(), empty.previous_index()), (0, 0));
+    }
+
+    #[test]
+    fn a_position_counts_from_one_and_past_the_end_is_the_last() {
+        let tabs = tabs(&["a", "b", "c"], 0);
+        assert_eq!(tabs.index_at(1), 0);
+        assert_eq!(tabs.index_at(3), 2);
+        assert_eq!(tabs.index_at(9), 2);
+        assert_eq!(tabs.index_at(0), 0);
     }
 
     #[test]

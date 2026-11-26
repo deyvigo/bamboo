@@ -925,6 +925,11 @@ impl Gui {
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::NewTab => self.new_tab(),
             Action::CloseTab => self.close_tab(),
+            Action::NextTab => self.activate_tab(self.tabs.next_index()),
+            Action::PreviousTab => self.activate_tab(self.tabs.previous_index()),
+            Action::GotoTab(position) => {
+                self.activate_tab(self.tabs.index_at(usize::from(*position)));
+            }
             Action::Search | Action::OpenConfig => {
                 tracing::debug!(?action, "action not implemented yet");
             }
