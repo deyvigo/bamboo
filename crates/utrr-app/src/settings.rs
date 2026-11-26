@@ -10,6 +10,7 @@ use utrr_font::{Feature, Weights};
 use utrr_input::{Keybinds, Platform};
 use utrr_render::{BlinkStyle, Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
+use utrr_ui::TitleFormat;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -56,6 +57,8 @@ pub struct Settings {
     pub opacity: f32,
     /// The blur intensity behind the window, from 0 (none) to 100.
     pub blur: u32,
+    /// The title of each tab (`tab-title-format`).
+    pub tab_title: TitleFormat,
 }
 
 fn rgb(color: utrr_config::Color) -> Rgb {
@@ -187,6 +190,8 @@ pub struct Changes {
     pub blink_style: bool,
     pub opacity: bool,
     pub blur: bool,
+    /// The format of the titles of the tabs.
+    pub tab_title: bool,
 }
 
 impl Changes {
@@ -230,6 +235,7 @@ impl Settings {
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
             blur: self.blur != new.blur,
+            tab_title: self.tab_title != new.tab_title,
         }
     }
 
@@ -283,6 +289,8 @@ impl Settings {
             },
             opacity: config.background_opacity,
             blur: config.background_blur,
+            // The configuration only keeps formats that read.
+            tab_title: TitleFormat::parse(&config.tab_title_format).unwrap_or_default(),
         }
     }
 }
@@ -784,6 +792,7 @@ mod tests {
                 keybinds: false,
                 sequence_timeout: false,
                 notice_duration: false,
+                tab_title: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,
@@ -1060,6 +1069,22 @@ mod tests {
     }
 
     // --- notices (H7.8: R13) ---
+
+    #[test]
+    fn the_tab_title_format_comes_from_the_file_and_is_a_change() {
+        assert_eq!(settings("").tab_title, TitleFormat::default());
+        assert_eq!(
+            settings("tab-title-format = {index}\n").tab_title,
+            TitleFormat::parse("{index}").unwrap()
+        );
+        assert_eq!(
+            settings("").diff(&settings("tab-title-format = {index}\n")),
+            Changes {
+                tab_title: true,
+                ..Changes::default()
+            }
+        );
+    }
 
     #[test]
     fn the_notice_duration_comes_from_the_file_and_is_a_change() {

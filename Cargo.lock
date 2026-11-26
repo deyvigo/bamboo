@@ -2151,6 +2151,7 @@ name = "utrr-config"
 version = "0.0.1"
 dependencies = [
  "utrr-input",
+ "utrr-ui",
 ]
 
 [[package]]

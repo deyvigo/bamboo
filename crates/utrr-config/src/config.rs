@@ -121,6 +121,9 @@ pub struct Config {
     pub keybind_sequence_timeout: Duration,
     /// How long a brief notice (`Copied`) stays on the screen; zero shows none.
     pub notice_duration: Duration,
+    /// The title of each tab, with its variables: a valid
+    /// [`TitleFormat`](utrr_ui::TitleFormat).
+    pub tab_title_format: String,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -187,6 +190,7 @@ impl Default for Config {
             keybinds: Vec::new(),
             keybind_sequence_timeout: Duration::from_millis(1000),
             notice_duration: Duration::from_millis(500),
+            tab_title_format: utrr_ui::DEFAULT_TITLE_FORMAT.to_string(),
         }
     }
 }

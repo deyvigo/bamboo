@@ -48,7 +48,6 @@ pub(crate) const PENDING: &[&str] = &[
     "window-save-state",
     "tab-bar-height",
     "tab-show-close-button",
-    "tab-title-format",
     "sidebar-position",
     "sidebar-visible",
     "sidebar-width",
@@ -570,6 +569,21 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.notice_duration = Config::default().notice_duration,
         show: |config| vec![duration_text(config.notice_duration)],
+    },
+    Key {
+        name: "tab-title-format",
+        description: "The title of each tab, unless the program in it sets one itself (OSC 0 or 2) and the format has no {title}. {process} is the program in the foreground, {cwd} its directory, {title} the one the program set and {index} the position of the tab.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "text with {process}, {cwd}, {title} and {index}",
+        template: "tab-title-format = {process} · {cwd}",
+        apply: |config, value| {
+            utrr_ui::TitleFormat::parse(value).map_err(|_| Invalid)?;
+            config.tab_title_format = value.to_string();
+            Ok(())
+        },
+        reset: |config| config.tab_title_format = Config::default().tab_title_format,
+        show: |config| vec![config.tab_title_format.clone()],
     },
     Key {
         name: "palette",

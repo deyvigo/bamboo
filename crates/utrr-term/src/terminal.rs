@@ -204,6 +204,11 @@ pub struct Terminal {
     input_modes: InputModes,
     /// Replies to the queries of the program, waiting to be written to the shell.
     replies: Vec<u8>,
+    /// The title of the window the program asked for with `OSC 0` or `OSC 2`.
+    title: Option<String>,
+    /// The name of the icon, or of the tab, the program asked for with `OSC 0` or
+    /// `OSC 1`.
+    icon_name: Option<String>,
     /// The default text and background colors, as `[r, g, b]`, set by the application.
     default_colors: Option<([u8; 3], [u8; 3])>,
     /// The size of a cell in pixels, `(width, height)`, set by the application.
@@ -251,6 +256,8 @@ impl Terminal {
             tab_stops: default_tab_stops(cols),
             input_modes: InputModes::default(),
             replies: Vec::new(),
+            title: None,
+            icon_name: None,
             default_colors: None,
             cell_pixels: None,
             pending_wrap: false,
@@ -303,6 +310,25 @@ impl Terminal {
     /// be written to the shell.
     pub fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.replies)
+    }
+
+    /// The title of the window the program asked for with `OSC 0` or `OSC 2`, if it did
+    /// and did not clear it.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// The name of the icon the program asked for with `OSC 0` or `OSC 1`, if it did and
+    /// did not clear it. Shells set it to a short form of the title (oh-my-zsh: the
+    /// name of the command alone).
+    pub fn icon_name(&self) -> Option<&str> {
+        self.icon_name.as_deref()
+    }
+
+    /// What a tab shows of the program: the title, which is the whole of it, or the name
+    /// of the icon when there is no title.
+    pub fn tab_title(&self) -> Option<&str> {
+        self.title().or(self.icon_name())
     }
 
     /// Tells the terminal the default text and background colors, `[r, g, b]`, which it
@@ -893,6 +919,8 @@ impl Terminal {
         self.reverse_screen = false;
         self.charsets = Charsets::default();
         self.input_modes = InputModes::default();
+        self.title = None;
+        self.icon_name = None;
         self.pending_wrap = false;
         self.cursor_visible = true;
         self.cursor_style = self.default_cursor_style;
@@ -1551,6 +1579,16 @@ impl Perform for Terminal {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        if let [kind @ (b"0" | b"1" | b"2"), text @ ..] = params {
+            let text = title_text(text);
+            if *kind != b"1" {
+                self.title.clone_from(&text);
+            }
+            if *kind != b"2" {
+                self.icon_name = text;
+            }
+            return;
+        }
         // Only the queries for the default colors are answered; setting them and every
         // other OSC are ignored.
         let [kind, b"?"] = params else {
@@ -1616,6 +1654,22 @@ impl Perform for Terminal {
             _ => {}
         }
     }
+}
+
+/// The most characters a title keeps.
+const TITLE_MAX_CHARS: usize = 256;
+
+/// The title in the parameters after `OSC 0` or `OSC 2`: they were split at each `;`,
+/// which is part of the text. Control characters are dropped and the text is cut at
+/// [`TITLE_MAX_CHARS`]; an empty text clears the title.
+fn title_text(parts: &[&[u8]]) -> Option<String> {
+    let bytes = parts.join(&b';');
+    let title: String = String::from_utf8_lossy(&bytes)
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(TITLE_MAX_CHARS)
+        .collect();
+    (!title.is_empty()).then_some(title)
 }
 
 #[cfg(test)]
@@ -1838,6 +1892,81 @@ mod tests {
         assert_eq!(text(&terminal, 0), "");
         assert_eq!(text(&terminal, 1), "a");
         assert_eq!(text(&terminal, 2), "b");
+    }
+
+    #[test]
+    fn osc_0_and_2_set_the_title_ended_by_bel_or_st() {
+        let mut terminal = Terminal::new(24, 80);
+        assert_eq!(terminal.title(), None);
+        feed(&mut terminal, "\x1b]0;vim main.rs\x07");
+        assert_eq!(terminal.title(), Some("vim main.rs"));
+        feed(&mut terminal, "\x1b]2;user@host: ~/dev\x1b\\");
+        assert_eq!(terminal.title(), Some("user@host: ~/dev"));
+        assert!(terminal.take_replies().is_empty());
+        assert_eq!(
+            text(&terminal, 0),
+            "",
+            "the title is not written on the screen"
+        );
+    }
+
+    #[test]
+    fn the_semicolons_of_a_title_are_part_of_it() {
+        let terminal = term("\x1b]2;a;b;;c\x07");
+        assert_eq!(terminal.title(), Some("a;b;;c"));
+    }
+
+    #[test]
+    fn an_empty_title_clears_it() {
+        let mut terminal = term("\x1b]2;gone\x07");
+        feed(&mut terminal, "\x1b]2;\x07");
+        assert_eq!(terminal.title(), None);
+        feed(&mut terminal, "\x1b]0;x\x07\x1b]0\x07");
+        assert_eq!(terminal.title(), None, "no text at all clears it too");
+        assert_eq!(terminal.icon_name(), None);
+    }
+
+    #[test]
+    fn osc_1_names_the_icon_osc_2_the_window_and_osc_0_both() {
+        let mut terminal = term("\x1b]2;user@host: ~/dev\x07\x1b]1;~/dev\x07");
+        assert_eq!(terminal.title(), Some("user@host: ~/dev"));
+        assert_eq!(terminal.icon_name(), Some("~/dev"));
+        assert_eq!(
+            terminal.tab_title(),
+            Some("user@host: ~/dev"),
+            "the title first"
+        );
+        feed(&mut terminal, "\x1b]0;vim\x07");
+        assert_eq!(
+            (terminal.title(), terminal.icon_name()),
+            (Some("vim"), Some("vim"))
+        );
+        feed(&mut terminal, "\x1b]2;\x07");
+        assert_eq!(terminal.title(), None);
+        assert_eq!(
+            terminal.tab_title(),
+            Some("vim"),
+            "without it, the icon name"
+        );
+    }
+
+    #[test]
+    fn a_title_drops_control_characters_keeps_utf8_and_is_cut() {
+        let mut terminal = Terminal::new(24, 80);
+        Parser::new().advance(&mut terminal, b"\x1b]2;a\x7fb\xc3\xa9\xff\x07");
+        assert_eq!(terminal.title(), Some("ab\u{e9}\u{fffd}"));
+        feed(&mut terminal, &format!("\x1b]2;{}\x07", "x".repeat(1000)));
+        assert_eq!(
+            terminal.title().map(|title| title.chars().count()),
+            Some(256)
+        );
+    }
+
+    #[test]
+    fn a_full_reset_clears_the_title() {
+        let terminal = term("\x1b]0;gone\x07\x1bc");
+        assert_eq!(terminal.title(), None);
+        assert_eq!(terminal.icon_name(), None);
     }
 
     #[test]

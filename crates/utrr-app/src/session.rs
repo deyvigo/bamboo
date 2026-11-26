@@ -1,12 +1,15 @@
 //! A session: one shell, its PTY, its terminal and the thread that reads it. Each tab is
 //! one; the window draws the one of the active tab.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_term::{Processor, Terminal};
+use utrr_ui::{ProgramTitle, TitleFormat, TitleVars};
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
@@ -20,8 +23,17 @@ pub type SharedTerminal = Arc<Shared>;
 
 pub struct Session {
     pub id: SessionId,
-    /// What its tab shows: the name of the shell.
-    pub label: String,
+    /// The name of the shell, the title when nothing else gives one.
+    pub shell: String,
+    /// What its tab shows (`tab-title-format`, or the title its program set).
+    pub title: String,
+    /// When its title is to be made again, after it wrote output.
+    pub title_due: Option<Instant>,
+    /// Which title of its program the tab shows.
+    pub program_title: ProgramTitle,
+    /// A command was entered in it: a line typed or pasted reached its shell. Until then
+    /// its first prompt shows the title of the shell.
+    pub entered: Cell<bool>,
     pub terminal: SharedTerminal,
     pub pty: Pty,
     /// Set while an `Output` event of this session is queued, so output bursts wake the
@@ -51,7 +63,7 @@ impl Session {
 
         let mut options = SpawnOptions::default_shell();
         options.size = pty_size(grid.0, grid.1);
-        let label = shell_label(&options.program);
+        let shell = shell_label(&options.program);
 
         let reader_terminal = Arc::clone(&terminal);
         let pending = Arc::clone(&output_pending);
@@ -73,7 +85,11 @@ impl Session {
         tracing::info!(shell = ?options.program, pid = pty.pid(), id, "shell started");
         Ok(Self {
             id,
-            label,
+            title: shell.clone(),
+            shell,
+            title_due: None,
+            program_title: ProgramTitle::default(),
+            entered: Cell::new(false),
             terminal,
             pty,
             output_pending,
@@ -92,6 +108,32 @@ impl Session {
             tracing::warn!(%error, "failed to resize the shell's terminal");
         }
         self.grid = grid;
+    }
+
+    /// The title of its tab with `format`, at position `index` from 0, or `None` while
+    /// the system does not tell what runs in it (the shell is starting).
+    pub fn make_title(
+        &mut self,
+        format: &TitleFormat,
+        index: usize,
+        home: Option<&Path>,
+    ) -> Option<String> {
+        let foreground = self.pty.foreground()?;
+        let at_prompt = foreground.pid == self.pty.pid();
+        let osc = self.terminal.lock().tab_title().map(str::to_owned);
+        let program_title =
+            self.program_title
+                .observe(at_prompt, self.entered.get(), osc.as_deref());
+        let vars = TitleVars {
+            process: foreground.name.as_deref().filter(|_| !at_prompt),
+            cwd: foreground.cwd.as_deref(),
+            home,
+            title: osc.as_deref(),
+            program_title,
+            index: index + 1,
+            shell: &self.shell,
+        };
+        Some(format.tab_title(&vars))
     }
 
     pub fn write_all(&self, bytes: &[u8]) {
@@ -124,7 +166,8 @@ pub fn configure(terminal: &mut Terminal, settings: &Settings) {
     );
 }
 
-/// The name of a tab until titles come (H8.4): the file name of the shell.
+/// The name of the shell: its file name. It is the title of a tab until there is
+/// another.
 pub fn shell_label(program: &Path) -> String {
     program
         .file_name()
