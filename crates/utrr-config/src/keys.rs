@@ -3,6 +3,8 @@
 
 use crate::config::default_features;
 use crate::config::default_palette;
+use utrr_input::parse_keybind;
+
 use crate::{BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor};
 
 /// Whether a change to the key reaches a running uTrr.
@@ -55,7 +57,6 @@ pub(crate) const PENDING: &[&str] = &[
     "shell-integration",
     "working-directory",
     "macos-option-as-alt",
-    "keybind",
     "keybind-sequence-timeout",
 ];
 
@@ -481,6 +482,23 @@ pub(crate) static KEYS: &[Key] = &[
             Some(color) => vec![color.to_string()],
             None => Vec::new(),
         },
+    },
+    Key {
+        name: "keybind",
+        description: "Binds a shortcut to an action, or unbinds it. `clear` removes every shortcut so far, the defaults too. Repeat it for more; a later line wins.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "shortcut=action, shortcut=unbind or clear",
+        template: "# keybind = cmd+k=unbind",
+        apply: |config, value| {
+            // An action of a later increment or a sequence is accepted and changes nothing.
+            if let Some(entry) = parse_keybind(value).map_err(|_| Invalid)? {
+                config.keybinds.push(entry);
+            }
+            Ok(())
+        },
+        reset: |config| config.keybinds.clear(),
+        show: |config| config.keybinds.iter().map(ToString::to_string).collect(),
     },
     Key {
         name: "palette",

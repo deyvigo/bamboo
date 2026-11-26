@@ -168,7 +168,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::{BlinkStyle, Color, CursorShape, LigaturesCursor, default_template, effective};
+    use crate::{
+        BlinkStyle, Color, CursorShape, KeybindEntry, LigaturesCursor, default_template, effective,
+    };
 
     fn messages(warnings: &[Warning]) -> Vec<String> {
         warnings.iter().map(ToString::to_string).collect()
@@ -1174,5 +1176,164 @@ mod tests {
         let (config, _) = parse("selection-background = #33467c\nselection-background =\n");
         assert_eq!(config.selection_background, None);
         assert!(!crate::keys::PENDING.contains(&"selection-background"));
+    }
+
+    // --- keybind (H7.2) ---
+
+    fn bind_of(text: &str) -> KeybindEntry {
+        utrr_input::parse_keybind(text).unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_lines_of_keybind_pile_up_in_order() {
+        let (config, warnings) = parse(
+            "keybind = cmd+j=copy\nkeybind = cmd+k=unbind\nkeybind = clear\nkeybind = cmd+l=paste\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [
+                bind_of("cmd+j=copy"),
+                bind_of("cmd+k=unbind"),
+                KeybindEntry::Clear,
+                bind_of("cmd+l=paste"),
+            ]
+        );
+    }
+
+    #[test]
+    fn keybind_without_a_value_goes_back_to_the_defaults() {
+        let (config, warnings) = parse("keybind = cmd+j=copy\nkeybind =\nkeybind = cmd+l=paste\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.keybinds, [bind_of("cmd+l=paste")]);
+    }
+
+    #[test]
+    fn a_bad_keybind_warns_with_the_reason_and_the_rest_applies() {
+        let (config, warnings) = parse(
+            "keybind = cmd+foo=copy\nkeybind = cmd+j=copi\nkeybind = hyper+j=copy\n\
+             keybind = cmd+j=copy:1\nkeybind = nonsense\nkeybind = cmd+j=send_text:a\n\
+             keybind = cmd+j=paste\nfont-size = 20\n",
+        );
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 1: `keybind`: unknown key `foo` in `cmd+foo=copy`",
+                "line 2: `keybind`: unknown action `copi`; did you mean `copy`? in `cmd+j=copi`",
+                "line 3: `keybind`: unknown modifier `hyper` in `hyper+j=copy`",
+                "line 4: `keybind`: `copy` takes no argument in `cmd+j=copy:1`",
+                "line 5: `keybind`: expected `shortcut=action` in `nonsense`",
+                "line 6: `keybind`: `send_text` is not available yet in `cmd+j=send_text:a`",
+            ]
+        );
+        assert_eq!(config.keybinds, [bind_of("cmd+j=paste")]);
+        assert_eq!(config.font_size, 20.0);
+    }
+
+    #[test]
+    fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
+        let (config, warnings) = parse(
+            "keybind = cmd+t=new_tab\nkeybind = cmd+1=goto_tab:1\nkeybind = ctrl+a>c=new_tab\n\
+             keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.keybinds.is_empty());
+    }
+
+    #[test]
+    fn two_actions_for_one_shortcut_warn_and_the_last_wins() {
+        let (config, warnings) =
+            parse("keybind = cmd+j=copy\nfont-size = 14\nkeybind = CMD+J=paste\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 3: `keybind`: `cmd+j` is already bound to `copy` at line 1; `paste` replaces it"
+            ]
+        );
+        assert_eq!(
+            config.keybinds,
+            [bind_of("cmd+j=copy"), bind_of("cmd+j=paste")]
+        );
+    }
+
+    #[test]
+    fn what_is_not_a_conflict_does_not_warn() {
+        for text in [
+            // The same action again.
+            "keybind = cmd+j=copy\nkeybind = cmd+j=copy\n",
+            // A default is replaced: that is what the line is for.
+            "keybind = cmd+c=paste\n",
+            // An unbind after a bind, and a bind after an unbind.
+            "keybind = cmd+j=copy\nkeybind = cmd+j=unbind\nkeybind = cmd+j=paste\n",
+            // After a clear nothing was bound before.
+            "keybind = cmd+j=copy\nkeybind = clear\nkeybind = cmd+j=paste\n",
+            // After the reset line.
+            "keybind = cmd+j=copy\nkeybind =\nkeybind = cmd+j=paste\n",
+            // Different shortcuts.
+            "keybind = cmd+j=copy\nkeybind = cmd+shift+j=paste\n",
+        ] {
+            let (_, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text:?}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn a_conflict_across_files_names_the_file_of_the_first_line() {
+        let loaded = load_path_with(
+            Path::new("/c/main.conf"),
+            &env(&[]),
+            &files(&[
+                (
+                    "/c/main.conf",
+                    "keybind = cmd+j=copy\ninclude = more.conf\n",
+                ),
+                (
+                    "/c/more.conf",
+                    "\nkeybind = cmd+j=paste\nkeybind = cmd+k=unbind\n",
+                ),
+            ]),
+        );
+        assert_eq!(
+            messages(&loaded.warnings),
+            [
+                "/c/more.conf:2: `keybind`: `cmd+j` is already bound to `copy` at /c/main.conf:1; `paste` replaces it"
+            ]
+        );
+        assert_eq!(
+            loaded.config.unwrap().keybinds,
+            [
+                bind_of("cmd+j=copy"),
+                bind_of("cmd+j=paste"),
+                bind_of("cmd+k=unbind")
+            ]
+        );
+    }
+
+    #[test]
+    fn show_config_writes_the_lines_in_order_and_they_read_back_the_same() {
+        let (config, _) = parse(
+            "keybind = Cmd+Shift+Plus=increase_font_size\nkeybind = clear\nkeybind = alt+return=unbind\n",
+        );
+        let shown = effective(&config);
+        assert!(
+            shown.contains(
+                "keybind = cmd+shift+plus=increase_font_size\nkeybind = clear\nkeybind = alt+enter=unbind\n"
+            ),
+            "{shown}"
+        );
+        let (again, warnings) = parse(&shown);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(again.keybinds, config.keybinds);
+        assert!(effective(&Config::default()).contains("# keybind =\n"));
+    }
+
+    #[test]
+    fn the_template_has_keybind_and_it_reads_as_a_comment() {
+        let template = default_template();
+        assert!(template.contains("# keybind = cmd+k=unbind"));
+        let (config, warnings) = parse(&template);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.keybinds.is_empty());
+        assert!(!crate::keys::PENDING.contains(&"keybind"));
     }
 }

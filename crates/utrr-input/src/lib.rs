@@ -4,8 +4,10 @@ use std::borrow::Cow;
 
 mod keybinds;
 mod mouse;
+mod syntax;
 
 pub use keybinds::{Action, BindKey, BindMods, Keybinds, Platform, Trigger};
+pub use syntax::{Directive, KeybindEntry, KeybindError, parse_keybind, parse_trigger};
 
 pub use mouse::{MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel, encode_mouse};
 

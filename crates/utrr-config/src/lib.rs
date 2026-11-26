@@ -19,6 +19,7 @@ pub use load::{
     Loaded, candidate_paths, candidate_paths_with, load, load_path_with, load_with, parse,
     read_config, read_config_with,
 };
+pub use utrr_input::KeybindEntry;
 
 /// Something wrong in the configuration that did not stop it from being used.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -2148,6 +2148,9 @@ version = "0.0.1"
 [[package]]
 name = "utrr-config"
 version = "0.0.1"
+dependencies = [
+ "utrr-input",
+]
 
 [[package]]
 name = "utrr-font"

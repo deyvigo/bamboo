@@ -2,9 +2,11 @@
 //! the terminal.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning};
 use utrr_font::{Feature, Weights};
+use utrr_input::{Keybinds, Platform};
 use utrr_render::{BlinkStyle, Palette, Rgb};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 
@@ -30,6 +32,9 @@ pub struct Settings {
     pub scrollback_limit: usize,
     /// From how many lines a paste asks for confirmation; `0` never asks.
     pub paste_warn_lines: usize,
+    /// The keybindings: the defaults with the lines of `keybind` applied. It is built
+    /// again with each reload and shared.
+    pub keybinds: Arc<Keybinds>,
     /// The background of the selected cells (`selection-background`).
     pub selection: Rgb,
     /// Horizontal and vertical window padding, in points.
@@ -160,6 +165,8 @@ pub struct Changes {
     pub scrollback: bool,
     /// The size of a paste that asks for confirmation.
     pub paste_warn: bool,
+    /// The table of keybindings.
+    pub keybinds: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -200,6 +207,7 @@ impl Settings {
             scrollback: self.scrollback_lines != new.scrollback_lines
                 || self.scrollback_limit != new.scrollback_limit,
             paste_warn: self.paste_warn_lines != new.paste_warn_lines,
+            keybinds: self.keybinds != new.keybinds,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -233,6 +241,10 @@ impl Settings {
             scrollback_lines: config.scrollback_lines as usize,
             scrollback_limit: usize::try_from(config.scrollback_limit).unwrap_or(usize::MAX),
             paste_warn_lines: config.paste_warn_lines as usize,
+            keybinds: Arc::new(Keybinds::with_directives(
+                Keybinds::defaults(Platform::current()),
+                &config.keybinds,
+            )),
             selection: rgb(config.selection_background()),
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
@@ -751,6 +763,7 @@ mod tests {
                 ligatures_cursor: false,
                 scrollback: false,
                 paste_warn: false,
+                keybinds: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,
@@ -914,5 +927,72 @@ mod tests {
         assert_eq!(size_after_reload(14.0, 14.0, 18.0), 18.0);
         assert_eq!(size_after_reload(14.0, 20.0, 18.0), 20.0);
         assert_eq!(size_after_reload(14.0, 14.0, 14.0), 14.0);
+    }
+
+    // --- the keybindings (H7.2: R12, R13) ---
+
+    use utrr_input::Action;
+
+    fn default_keybinds() -> Keybinds {
+        Keybinds::defaults(Platform::current())
+    }
+
+    fn trigger(text: &str) -> utrr_input::Trigger {
+        utrr_input::parse_trigger(text).unwrap()
+    }
+
+    #[test]
+    fn without_keybind_lines_the_table_is_the_defaults() {
+        assert_eq!(*settings("").keybinds, default_keybinds());
+    }
+
+    #[test]
+    fn the_lines_of_keybind_change_the_table() {
+        let custom =
+            settings("keybind = cmd+k=unbind\nkeybind = cmd+j=copy\nkeybind = cmd+c=paste\n");
+        let binds = &custom.keybinds;
+        assert_eq!(binds.get(&trigger("cmd+k"), false), None);
+        assert_eq!(binds.get(&trigger("cmd+j"), false), Some(&Action::Copy));
+        assert_eq!(binds.get(&trigger("cmd+c"), false), Some(&Action::Paste));
+        let cleared = settings("keybind = clear\n");
+        assert!(cleared.keybinds.is_empty());
+    }
+
+    #[test]
+    fn a_reload_marks_the_keybinds_only_when_the_table_changes() {
+        let base = settings("");
+        // Repeating a default changes nothing.
+        let same = settings("keybind = cmd+c=copy\n");
+        assert!(!base.diff(&same).keybinds);
+        assert!(base.diff(&same).is_empty());
+        let changed = settings("keybind = cmd+k=unbind\n");
+        let changes = base.diff(&changed);
+        assert!(changes.keybinds);
+        assert_eq!(
+            changes,
+            Changes {
+                keybinds: true,
+                ..Changes::default()
+            }
+        );
+        // And back: taking the line out brings the default again.
+        assert!(changed.diff(&base).keybinds);
+    }
+
+    #[test]
+    fn a_bad_line_keeps_the_rest_of_the_table() {
+        let (config, warnings) =
+            utrr_config::parse("keybind = cmd+j=nonsense\nkeybind = cmd+l=paste\n");
+        assert_eq!(warnings.len(), 1);
+        let settings = Settings::from_config(&config);
+        assert_eq!(
+            settings.keybinds.get(&trigger("cmd+c"), false),
+            Some(&Action::Copy)
+        );
+        assert_eq!(settings.keybinds.get(&trigger("cmd+j"), false), None);
+        assert_eq!(
+            settings.keybinds.get(&trigger("cmd+l"), false),
+            Some(&Action::Paste)
+        );
     }
 }
