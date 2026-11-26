@@ -606,6 +606,61 @@ pub(crate) static KEYS: &[Key] = &[
         },
     },
     Key {
+        name: "tab-bar-background",
+        description: "The zone of the tabs, a pill along the top of the window. Without it, a tint of the background.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# tab-bar-background = #24283b",
+        apply: |config, value| {
+            config.tab_bar_background = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.tab_bar_background = None,
+        show: |config| match config.tab_bar_background {
+            Some(color) => vec![color.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
+        name: "tab-bar-border",
+        description: "The border of the active tab and the ring around the close button under the pointer. Without it, a tint of the text over the background.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# tab-bar-border = #565f89",
+        apply: |config, value| {
+            config.tab_bar_border = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.tab_bar_border = None,
+        show: |config| match config.tab_bar_border {
+            Some(color) => vec![color.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
+        name: "tab-bar-opacity",
+        description: "How opaque the zone of the tabs is: 1 is opaque and 0 is invisible. In a translucent window, it is what the window shows through it; in an opaque one, how much of its color lies over the terminal. Without it, half as transparent as background-opacity.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 1",
+        template: "# tab-bar-opacity = 0.9",
+        apply: |config, value| {
+            let opacity: f32 = value.parse().map_err(|_| Invalid)?;
+            if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+                return Err(Invalid);
+            }
+            config.tab_bar_opacity = Some(opacity);
+            Ok(())
+        },
+        reset: |config| config.tab_bar_opacity = None,
+        show: |config| match config.tab_bar_opacity {
+            Some(opacity) => vec![opacity.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
         name: "tab-title-format",
         description: "The title of each tab, unless the program in it sets one itself (OSC 0 or 2) and the format has no {title}. {process} is the program in the foreground, {cwd} its directory, {title} the one the program set and {index} the position of the tab.",
         reload: Reload::Live,

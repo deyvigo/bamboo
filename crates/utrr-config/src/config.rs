@@ -126,6 +126,13 @@ pub struct Config {
     /// The line under a tab in the background that wrote something; `None` is the
     /// color 4 of the palette.
     pub tab_activity_color: Option<Color>,
+    /// The zone of the tabs; `None` is a tint of the background.
+    pub tab_bar_background: Option<Color>,
+    /// The border of the active tab; `None` is a tint of the background.
+    pub tab_bar_border: Option<Color>,
+    /// How opaque the zone of the tabs is, from 0 to 1; `None` follows
+    /// `background-opacity`.
+    pub tab_bar_opacity: Option<f32>,
     /// The title of each tab, with its variables: a valid
     /// [`TitleFormat`](utrr_ui::TitleFormat).
     pub tab_title_format: String,
@@ -197,6 +204,9 @@ impl Default for Config {
             notice_duration: Duration::from_millis(500),
             tab_min_width: utrr_ui::TAB_MIN_WIDTH as u32,
             tab_activity_color: None,
+            tab_bar_background: None,
+            tab_bar_border: None,
+            tab_bar_opacity: None,
             tab_title_format: utrr_ui::DEFAULT_TITLE_FORMAT.to_string(),
         }
     }
