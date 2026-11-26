@@ -168,6 +168,11 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Goes back to the font size of the configuration file",
     ),
     (
+        "toggle_fullscreen",
+        Action::ToggleFullscreen,
+        "Enters or leaves full screen",
+    ),
+    (
         "open_config",
         Action::OpenConfig,
         "Opens the configuration file (not available yet)",
@@ -226,7 +231,6 @@ const LATER_ACTIONS: &[&str] = &[
     "resize_sidebar",
     "select_all",
     "jump_to_prompt",
-    "toggle_fullscreen",
     "toggle_background_opacity",
     "quit",
 ];

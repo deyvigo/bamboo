@@ -780,4 +780,24 @@ mod tests {
             "{err}"
         );
     }
+
+    #[test]
+    fn the_lists_have_toggle_fullscreen() {
+        let (_, out, _) = run_with(&["+list-actions"], "");
+        assert!(
+            out.lines()
+                .any(|line| line.starts_with("toggle_fullscreen ")
+                    && line.ends_with("Enters or leaves full screen")),
+            "{out}"
+        );
+        let (_, out, _) = run_with(&["+list-keybinds", "--default"], "");
+        let expected = match Platform::current() {
+            Platform::MacOs => "cmd+ctrl+f",
+            Platform::Linux => "f11",
+        };
+        assert!(
+            pairs(&out).contains(&(expected.to_string(), "toggle_fullscreen".to_string())),
+            "{out}"
+        );
+    }
 }

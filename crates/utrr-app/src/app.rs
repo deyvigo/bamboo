@@ -23,7 +23,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     keyboard::{Key as WinitKey, KeyLocation, ModifiersKeyState, ModifiersState, NamedKey},
     platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
-    window::{Window, WindowId},
+    window::{Fullscreen, Window, WindowId},
 };
 
 use crate::appearance;
@@ -174,6 +174,7 @@ impl Gui {
             },
         )?;
         appearance::set_background(&window, settings.background, settings.opacity);
+        appearance::pin_frames_to_top_left(&window);
         if settings.blur > 0 {
             appearance::set_blur(&window, settings.blur);
         }
@@ -728,6 +729,7 @@ impl Gui {
             Action::ResetFontSize => self.set_font_size(self.config_font_size),
             Action::ClearScreen => self.clear_screen(),
             Action::ReloadConfig => self.reload_config(),
+            Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::Search | Action::OpenConfig => {
                 tracing::debug!(?action, "action not implemented yet");
             }
@@ -736,6 +738,17 @@ impl Gui {
             | Action::ScrollToTop
             | Action::ScrollToBottom => {}
         }
+    }
+
+    /// Enters full screen on the monitor of the window, or leaves it. The state is the
+    /// window's, so the green button of macOS and this action never disagree. On macOS
+    /// winit makes it the native full screen, in a space of its own.
+    fn toggle_fullscreen(&self) {
+        let next = match self.window.fullscreen() {
+            Some(_) => None,
+            None => Some(Fullscreen::Borderless(None)),
+        };
+        self.window.set_fullscreen(next);
     }
 
     /// Changes the font size by `steps` points, within the limits.

@@ -1581,4 +1581,30 @@ mod tests {
         };
         assert!(effective(&config).contains("keybind = cmd+j=send_text:git status\\n\n"));
     }
+
+    // --- toggle_fullscreen (H7.7) ---
+
+    #[test]
+    fn toggle_fullscreen_is_an_action_like_any_other() {
+        let (config, warnings) = parse(
+            "keybind = cmd+enter=toggle_fullscreen\nkeybind = cmd+ctrl+f=unbind\n\
+             keybind = ctrl+a>f=toggle_fullscreen\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [
+                bind_of("cmd+enter=toggle_fullscreen"),
+                bind_of("cmd+ctrl+f=unbind"),
+                bind_of("ctrl+a>f=toggle_fullscreen"),
+            ]
+        );
+        let (_, warnings) = parse("keybind = cmd+j=toggle_fullscreen:1\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 1: `keybind`: `toggle_fullscreen` takes no argument in `cmd+j=toggle_fullscreen:1`"
+            ]
+        );
+    }
 }

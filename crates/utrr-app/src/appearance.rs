@@ -1,4 +1,5 @@
-//! What the window shows besides the grid: the color of its title bar and the blur behind.
+//! What the window shows besides the grid: the color of its title bar, the blur behind and
+//! where the last frame stays while the window changes size.
 //!
 //! The title bar is transparent, so it shows the color of the window itself: it is given
 //! the background of the terminal and its opacity, and the bar looks like the rest.
@@ -26,20 +27,26 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// The `NSWindow` of `window`, from its `NSView`.
+/// The `NSView` of `window`.
 ///
 /// # Safety
 /// `window` must be alive for as long as the result is used, and it is used on the main
 /// thread.
-unsafe fn ns_window(window: &Window) -> Option<&AnyObject> {
+unsafe fn ns_view(window: &Window) -> Option<&AnyObject> {
     let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
-    // SAFETY: `ns_view` is the `NSView` of a live window and `window` is a plain getter.
-    unsafe {
-        let view: &AnyObject = handle.ns_view.cast::<AnyObject>().as_ref();
-        msg_send![view, window]
-    }
+    // SAFETY: `ns_view` is the `NSView` of a live window.
+    unsafe { Some(handle.ns_view.cast::<AnyObject>().as_ref()) }
+}
+
+/// The `NSWindow` of `window`, from its `NSView`.
+///
+/// # Safety
+/// As in [`ns_view`].
+unsafe fn ns_window(window: &Window) -> Option<&AnyObject> {
+    // SAFETY: as the caller promises; `window` is a plain getter of the view.
+    unsafe { msg_send![ns_view(window)?, window] }
 }
 
 /// The number the window server knows `window` by.
@@ -86,5 +93,56 @@ pub fn set_blur(window: &Window, intensity: u32) {
     let status = unsafe { CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), number, radius) };
     if status != 0 {
         tracing::warn!(status, "background-blur: the system refused the blur");
+    }
+}
+
+/// Keeps the last frame at its size, pinned to the top left corner, while the window grows
+/// and the next frame is not drawn yet. By default the Metal layer stretches it to the new
+/// size, so entering full screen (or dragging the edge of the window) shows the text
+/// magnified for a moment. The part the old frame does not cover shows the window's own
+/// color, which is the background of the terminal (see [`set_background`]).
+///
+/// The layer is the `CAMetalLayer` that wgpu adds under the view's own layer, so call it
+/// after the renderer is created.
+pub fn pin_frames_to_top_left(window: &Window) {
+    // SAFETY: the view is the one of a live window, used on the main thread, and every
+    // call is a plain getter or setter of AppKit and Core Animation.
+    unsafe {
+        let Some(view) = ns_view(window) else {
+            tracing::warn!("frame gravity: the window has no NSView");
+            return;
+        };
+        let root: Option<&AnyObject> = msg_send![view, layer];
+        let Some(root) = root else {
+            tracing::warn!("frame gravity: the view has no layer");
+            return;
+        };
+        let metal = class!(CAMetalLayer);
+        let mut layers: Vec<&AnyObject> = vec![root];
+        let sublayers: Option<&AnyObject> = msg_send![root, sublayers];
+        if let Some(sublayers) = sublayers {
+            let count: usize = msg_send![sublayers, count];
+            for index in 0..count {
+                layers.push(msg_send![sublayers, objectAtIndex: index]);
+            }
+        }
+        let mut found = false;
+        for layer in layers {
+            let is_metal: bool = msg_send![layer, isKindOfClass: metal];
+            if !is_metal {
+                continue;
+            }
+            // The names of the gravity assume a layer whose contents are not flipped;
+            // when they are, the visual top is the layer's bottom.
+            let flipped: bool = msg_send![layer, contentsAreFlipped];
+            let name = if flipped { c"bottomLeft" } else { c"topLeft" };
+            let gravity: Option<&AnyObject> =
+                msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+            let _: () = msg_send![layer, setContentsGravity: gravity];
+            found = true;
+        }
+        if !found {
+            tracing::warn!("frame gravity: no Metal layer under the view");
+        }
     }
 }

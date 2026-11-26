@@ -26,6 +26,8 @@ pub enum Action {
     Search,
     ReloadConfig,
     OpenConfig,
+    /// Enters or leaves full screen (native on macOS).
+    ToggleFullscreen,
     /// These bytes, written to the shell as if they were typed.
     SendText(Box<[u8]>),
 }
@@ -143,6 +145,11 @@ impl BindMods {
         cmd: true,
         ..Self::NONE
     };
+    const CMD_CTRL: Self = Self {
+        cmd: true,
+        ctrl: true,
+        ..Self::NONE
+    };
     const CMD_SHIFT: Self = Self {
         cmd: true,
         shift: true,
@@ -225,7 +232,7 @@ pub enum Lookup<'a> {
 impl Keybinds {
     /// The default keybindings of `atajos.md`. On Linux the platform key is `ctrl+shift`.
     pub fn defaults(platform: Platform) -> Self {
-        use BindKey::{Backspace, Char, End, Home, Left, PageDown, PageUp, Right};
+        use BindKey::{Backspace, Char, End, Function, Home, Left, PageDown, PageUp, Right};
         use BindMods as M;
         let text = |bytes: &[u8]| Action::SendText(bytes.into());
         // Each row says what it is on macOS and what it is on Linux when that is not the
@@ -257,6 +264,11 @@ impl Keybinds {
             (Trigger::new(Char('0'), M::CMD), None, Action::ResetFontSize),
             (Trigger::new(Char('k'), M::CMD), None, Action::ClearScreen),
             (Trigger::new(Char('f'), M::CMD), None, Action::Search),
+            (
+                Trigger::new(Char('f'), M::CMD_CTRL),
+                Some(Trigger::new(Function(11), M::NONE)),
+                Action::ToggleFullscreen,
+            ),
             (
                 Trigger::new(Char(','), M::CMD),
                 Some(Trigger::new(Char(','), M::CTRL)),
@@ -462,7 +474,7 @@ fn cmd_as_ctrl_shift(trigger: Trigger) -> Trigger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use BindKey::{Backspace, Char, End, Home, Left, PageDown, PageUp, Right};
+    use BindKey::{Backspace, Char, End, Function, Home, Left, PageDown, PageUp, Right};
 
     /// Every shortcut of the table, with its steps.
     fn leaves(binds: &Keybinds) -> Vec<(Vec<Trigger>, Action)> {
@@ -519,6 +531,11 @@ mod tests {
             get(&binds, Char(','), BindMods::CMD_SHIFT),
             Some(Action::ReloadConfig)
         );
+        assert_eq!(
+            get(&binds, Char('f'), BindMods::CMD_CTRL),
+            Some(Action::ToggleFullscreen)
+        );
+        assert_eq!(get(&binds, Function(11), BindMods::NONE), None);
         assert_eq!(get(&binds, PageUp, BindMods::SHIFT), Some(Action::ScrollUp));
         assert_eq!(
             get(&binds, PageDown, BindMods::SHIFT),
@@ -956,5 +973,36 @@ mod tests {
         assert_eq!(first[0], "cmd+c=copy");
         assert_eq!(listed(&binds.clone()), first);
         assert!(listed(&Keybinds::with_directives(mac(), &[KeybindEntry::Clear])).is_empty());
+    }
+
+    // --- full screen (H7.7: R1, R2) ---
+
+    #[test]
+    fn full_screen_is_cmd_ctrl_f_on_macos_and_f11_on_linux() {
+        let linux = Keybinds::defaults(Platform::Linux);
+        assert_eq!(
+            get(&linux, Function(11), BindMods::NONE),
+            Some(Action::ToggleFullscreen)
+        );
+        assert_eq!(get(&linux, Char('f'), BindMods::CMD_CTRL), None);
+        assert_eq!(
+            get(
+                &linux,
+                Char('f'),
+                BindMods {
+                    ctrl: true,
+                    shift: true,
+                    ..BindMods::NONE
+                }
+            ),
+            Some(Action::Search),
+            "the platform key of linux is not involved"
+        );
+        assert!(!Action::ToggleFullscreen.main_screen_only());
+        assert_eq!(
+            mac().get(&Trigger::new(Char('f'), BindMods::CMD_CTRL), true),
+            Some(&Action::ToggleFullscreen),
+            "it works on the alternate screen too"
+        );
     }
 }
