@@ -8,6 +8,7 @@ use crate::palette::{self, Palette};
 
 mod tab_bar;
 use tab_bar::TabBar;
+pub use tab_bar::TabEdit;
 
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
 /// underline color with the decorations.

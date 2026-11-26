@@ -9,12 +9,13 @@ use utrr_input::{
     Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome, Sequencer,
     Trigger,
 };
+use utrr_render::TabEdit;
 use utrr_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding, tab_bar_height,
 };
 use utrr_term::{SelectionMove, Terminal};
-use utrr_ui::{Hit, TabStrip, Tabs};
+use utrr_ui::{EditKey, EditOutcome, Hit, LineEdit, TabStrip, Tabs};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -32,7 +33,8 @@ use crate::closing;
 use crate::dialog;
 use crate::notices::Notices;
 use crate::paste;
-use crate::pointer::{self, Pointer, Selector};
+use crate::pointer::{self, MULTI_CLICK, Pointer, Selector};
+use crate::renaming::{RenameInput, Renaming, rename_input};
 use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
@@ -133,6 +135,13 @@ struct Gui {
     selector: Selector,
     /// A button went down on the tab bar: its release is the bar's too.
     bar_press: bool,
+    /// When and on which tab the left button last went down on the bar, for a double
+    /// click.
+    last_bar_click: Option<(Instant, usize)>,
+    /// The tab being dragged along the bar while the left button is held.
+    bar_drag: Option<usize>,
+    /// The name of a tab being edited in the bar.
+    renaming: Option<Renaming>,
     clipboard: SystemClipboard,
 }
 
@@ -257,6 +266,9 @@ impl Gui {
             pointer: Pointer::default(),
             selector: Selector::default(),
             bar_press: false,
+            last_bar_click: None,
+            bar_drag: None,
+            renaming: None,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
@@ -767,6 +779,11 @@ impl Gui {
     /// whether any tab is left.
     fn remove_tab(&mut self, index: usize) -> bool {
         let was_active = index == self.tabs.active_index();
+        let id = self.tabs.get(index).map(|session| session.id);
+        if self.renaming.as_ref().map(|renaming| renaming.id) == id {
+            // Its name was being edited: the edit goes with it.
+            self.renaming = None;
+        }
         drop(self.tabs.remove(index));
         if self.tabs.is_empty() {
             return false;
@@ -811,27 +828,151 @@ impl Gui {
         self.window.request_redraw();
     }
 
-    /// Gives the renderer the tabs as they are now.
+    /// Gives the renderer the tabs as they are now, with the name being edited.
     fn refresh_tab_bar(&mut self) {
+        let editing = self.renaming.as_ref().and_then(|renaming| {
+            let index = self.tabs.position(|session| session.id == renaming.id)?;
+            Some((index, &renaming.edit))
+        });
         let labels: Vec<&str> = self
             .tabs
             .iter()
-            .map(|session| session.title.as_str())
+            .enumerate()
+            .map(|(index, session)| match editing {
+                Some((editing, edit)) if editing == index => edit.text(),
+                _ => session.label(),
+            })
             .collect();
         self.renderer.set_tab_bar(&labels, self.tabs.active_index());
+        self.renderer
+            .set_tab_edit(editing.map(|(index, edit)| TabEdit {
+                index,
+                cursor: edit.cursor_chars(),
+                selected: edit.all_selected(),
+            }));
         self.window.request_redraw();
     }
 
-    /// The left button went down on the tab bar: a tab becomes active, or the `+` opens
-    /// one.
+    /// The left button went down on the tab bar: a tab becomes active and can be dragged,
+    /// a second press on it soon after edits its name, and the `+` opens a tab.
     fn tab_bar_click(&mut self) {
+        let now = Instant::now();
+        match self.bar_hit() {
+            Some(Hit::Tab(index)) => {
+                self.activate_tab(index);
+                let double = self
+                    .last_bar_click
+                    .is_some_and(|(at, tab)| tab == index && now.duration_since(at) <= MULTI_CLICK);
+                if double {
+                    self.last_bar_click = None;
+                    self.start_rename(index);
+                } else {
+                    self.last_bar_click = Some((now, index));
+                    self.bar_drag = Some(index);
+                }
+            }
+            Some(Hit::NewTab) => {
+                self.last_bar_click = None;
+                self.new_tab();
+            }
+            None => self.last_bar_click = None,
+        }
+    }
+
+    /// What of the bar is under the pointer.
+    fn bar_hit(&self) -> Option<Hit> {
         let width = self.renderer.cell_metrics().width.max(1);
         let col = (self.position.0.max(0.0) / f64::from(width)) as usize;
         let columns = self.window.inner_size().width.div_ceil(width) as usize;
-        match TabStrip::layout(self.tabs.len(), columns).hit(col) {
-            Some(Hit::Tab(index)) => self.activate_tab(index),
-            Some(Hit::NewTab) => self.new_tab(),
-            None => {}
+        TabStrip::layout(self.tabs.len(), columns).hit(col)
+    }
+
+    /// The pointer moved with a tab held: over another tab, the held one takes its place.
+    fn drag_tab(&mut self) {
+        let Some(from) = self.bar_drag else {
+            return;
+        };
+        if let Some(Hit::Tab(to)) = self.bar_hit()
+            && to != from
+            && self.tabs.move_tab(from, to)
+        {
+            self.bar_drag = Some(to);
+            // The `{index}` of the tabs in between changed.
+            self.update_tab_titles();
+            self.refresh_tab_bar();
+        }
+    }
+
+    /// Opens the name of the tab at `index` for editing in the bar, unless one is being
+    /// edited already.
+    fn start_rename(&mut self, index: usize) {
+        if self.renaming.is_some() {
+            return;
+        }
+        let Some(renaming) = self.tabs.get(index).map(|session| Renaming {
+            id: session.id,
+            edit: LineEdit::new(session.label()),
+        }) else {
+            return;
+        };
+        self.cancel_sequence();
+        self.renaming = Some(renaming);
+        self.refresh_tab_bar();
+    }
+
+    /// Keeps the name being edited: a text with more than blanks names the tab, and an
+    /// empty one gives it back its title.
+    fn commit_rename(&mut self, text: &str) {
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        let name = Some(text.trim()).filter(|name| !name.is_empty());
+        if let Some(index) = self.tabs.position(|session| session.id == renaming.id)
+            && let Some(session) = self.tabs.get_mut(index)
+        {
+            session.name = name.map(str::to_owned);
+        }
+        self.refresh_tab_bar();
+    }
+
+    /// Keeps the name being edited, if any: a click elsewhere ends the edit.
+    fn finish_rename(&mut self) {
+        if let Some(text) = self
+            .renaming
+            .as_ref()
+            .map(|renaming| renaming.edit.text().to_owned())
+        {
+            self.commit_rename(&text);
+        }
+    }
+
+    /// A key while a name is being edited: it goes to the field.
+    fn rename_key(&mut self, event: &KeyEvent) {
+        let input = rename_input(event, self.modifiers);
+        let pasted;
+        let key = match input {
+            Some(RenameInput::Key(key)) => key,
+            Some(RenameInput::Paste) => {
+                pasted = clipboard::Clipboard::get(&mut self.clipboard).unwrap_or_default();
+                EditKey::Text(&pasted)
+            }
+            None => return,
+        };
+        self.edit_name(key);
+    }
+
+    /// Gives `key` to the field of the name being edited.
+    fn edit_name(&mut self, key: EditKey<'_>) {
+        let Some(renaming) = self.renaming.as_mut() else {
+            return;
+        };
+        match renaming.edit.key(key) {
+            EditOutcome::Editing => self.refresh_tab_bar(),
+            EditOutcome::Commit(text) => self.commit_rename(&text),
+            EditOutcome::Cancel => {
+                self.renaming = None;
+                self.refresh_tab_bar();
+            }
         }
     }
 
@@ -846,6 +987,10 @@ impl Gui {
     }
 
     fn handle_key(&mut self, event: &KeyEvent) {
+        if self.renaming.is_some() {
+            self.rename_key(event);
+            return;
+        }
         let mods = self.key_modifiers();
         // The combination comes from the event, not from `translate_key`: with the
         // platform key held the event has no text, and the shortcuts must still work.
@@ -1000,6 +1145,7 @@ impl Gui {
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::NewTab => self.new_tab(),
             Action::CloseTab => self.close_tab(),
+            Action::RenameTab => self.start_rename(self.tabs.active_index()),
             Action::NextTab => self.activate_tab(self.tabs.next_index()),
             Action::PreviousTab => self.activate_tab(self.tabs.previous_index()),
             Action::GotoTab(position) => {
@@ -1101,6 +1247,10 @@ impl Gui {
 
     fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.position = (position.x, position.y);
+        if self.bar_drag.is_some() {
+            self.drag_tab();
+            return;
+        }
         if self.selector.dragging() {
             let metrics = self.renderer.cell_metrics();
             let (cell, edge) = pointer::drag_target(
@@ -1127,11 +1277,23 @@ impl Gui {
             winit::event::MouseButton::Right => MouseButton::Right,
             _ => return,
         };
+        let on_bar = self.position.1 < f64::from(self.renderer.tab_bar_height());
+        if state == ElementState::Pressed && self.renaming.is_some() {
+            // A press on the field leaves it as it is; anywhere else it keeps the name
+            // and then does what it does.
+            let editing = self
+                .renaming
+                .as_ref()
+                .and_then(|renaming| self.tabs.position(|session| session.id == renaming.id));
+            if on_bar && editing.is_some() && self.bar_hit() == editing.map(Hit::Tab) {
+                self.bar_press = true;
+                return;
+            }
+            self.finish_rename();
+        }
         // The bar takes its clicks: they neither select nor reach the program.
         match state {
-            ElementState::Pressed
-                if self.position.1 < f64::from(self.renderer.tab_bar_height()) =>
-            {
+            ElementState::Pressed if on_bar => {
                 self.bar_press = true;
                 if button == MouseButton::Left {
                     self.tab_bar_click();
@@ -1140,6 +1302,7 @@ impl Gui {
             }
             ElementState::Released if self.bar_press => {
                 self.bar_press = false;
+                self.bar_drag = None;
                 return;
             }
             _ => {}
@@ -1548,6 +1711,9 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => gui.cursor_moved(position),
             WindowEvent::MouseInput { state, button, .. } => gui.mouse_input(state, button),
             WindowEvent::MouseWheel { delta, .. } => gui.mouse_wheel(delta),
+            WindowEvent::Ime(Ime::Commit(text)) if gui.renaming.is_some() => {
+                gui.edit_name(EditKey::Text(&text));
+            }
             WindowEvent::Ime(Ime::Commit(text)) => gui.write_to_shell(text.as_bytes()),
             WindowEvent::RedrawRequested => gui.redraw(),
             _ => {}

@@ -8,6 +8,7 @@ mod dialog;
 mod notices;
 mod paste;
 mod pointer;
+mod renaming;
 mod session;
 mod settings;
 mod shared;

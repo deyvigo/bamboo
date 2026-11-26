@@ -68,6 +68,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H8.2 Cerrar pestañas | [H8.2-close-tabs](H8.2-close-tabs/spec.md) | Verificada |
 | H8.3 Cambiar de pestaña | [H8.3-switch-tabs](H8.3-switch-tabs/spec.md) | Verificada |
 | H8.4 Títulos | [H8.4-tab-titles](H8.4-tab-titles/spec.md) | Verificada |
+| H8.5 Renombrar y reordenar | [H8.5-rename-reorder-tabs](H8.5-rename-reorder-tabs/spec.md) | En curso |
 
 ### Estados
 

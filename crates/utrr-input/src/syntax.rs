@@ -142,6 +142,11 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Shows the tab on the left, or the last one before the first",
     ),
     (
+        "rename_tab",
+        Action::RenameTab,
+        "Edits the name of the active tab in the bar",
+    ),
+    (
         "copy",
         Action::Copy,
         "Copies the selection to the clipboard",
@@ -254,7 +259,6 @@ pub(crate) fn action_rank(action: &Action) -> usize {
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "rename_tab",
     "new_workspace",
     "close_workspace",
     "rename_workspace",
@@ -730,7 +734,7 @@ mod tests {
     #[test]
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
-            "cmd+shift+r=rename_tab",
+            "cmd+shift+b=toggle_sidebar",
             "cmd+ctrl+1=goto_workspace:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
@@ -1005,6 +1009,7 @@ mod tests {
         let at = |name: &str| listed.iter().position(|listed| *listed == name).unwrap();
         assert_eq!(at("goto_tab:<n>"), at("previous_tab") + 1);
         assert_eq!(at("next_tab"), at("close_tab") + 1);
+        assert_eq!(at("rename_tab"), at("goto_tab:<n>") + 1);
     }
 
     // --- descriptions (H7.5: R1, R2) ---

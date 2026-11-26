@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
-            "shell = /bin/zsh\nkeybind = cmd+shift+r=rename_tab\nsidebar-width = 220\nmacos-option-as-alt = left\n\
+            "shell = /bin/zsh\nkeybind = cmd+shift+b=toggle_sidebar\nsidebar-width = 220\nmacos-option-as-alt = left\n\
              font-features = calt, liga\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn a_key_that_is_documented_but_not_applied_is_neither_reported_nor_proposed() {
-        let (_, warnings) = parse("keybind = cmd+shift+r=rename_tab\nshell = zsh\n");
+        let (_, warnings) = parse("keybind = cmd+shift+b=toggle_sidebar\nshell = zsh\n");
         assert!(warnings.is_empty());
         // A typo of one of them is not proposed either: only the applied keys are.
         assert_eq!(only_warning("shel = zsh"), "unknown key `shel`".to_string());
@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
         let (config, warnings) = parse(
-            "keybind = cmd+shift+r=rename_tab\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=new_workspace\n\
+            "keybind = cmd+shift+b=toggle_sidebar\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=new_workspace\n\
              keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1634,6 +1634,22 @@ mod tests {
         assert_eq!(
             messages(&warnings),
             ["line 1: `keybind`: `new_tab` takes no argument in `cmd+j=new_tab:2`"]
+        );
+    }
+
+    // --- renaming tabs (H8.5: R2) ---
+
+    #[test]
+    fn rename_tab_is_an_action_like_any_other() {
+        let (config, warnings) =
+            parse("keybind = ctrl+a>r=rename_tab\nkeybind = cmd+shift+r=unbind\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [
+                bind_of("ctrl+a>r=rename_tab"),
+                bind_of("cmd+shift+r=unbind")
+            ]
         );
     }
 
