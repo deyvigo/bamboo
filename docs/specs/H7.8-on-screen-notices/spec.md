@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h78-avisos-en-pantalla)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Un aviso pequeño abajo a la derecha de la ventana, dibujado encima del terminal, para lo que pasa y no tiene otro sitio donde verse. Esta historia lo usa para dos cosas: los pasos de una secuencia pendiente ([H7.3](../H7.3-key-sequences/spec.md)), que hoy van en el título de la ventana, y un «Copied» breve al copiar la selección.
@@ -42,12 +42,12 @@ Un aviso pequeño abajo a la derecha de la ventana, dibujado encima del terminal
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Mientras hay una secuencia pendiente el aviso muestra los pasos y desaparece al acabar | R6 a R8 | Tests de `Notices`: la secuencia tiene prioridad, desaparece al quitarla. Manual: `keybind = ctrl+a>c=copy`, pulsar `ctrl+a` (aviso `ctrl+a …`), después `c`, `x`, `escape` y esperar el plazo (el aviso se va); el título ya no cambia | Pendiente |
-| Al copiar la selección aparece «Copied» y desaparece solo | R6, R7, R9, R10, R13 | Tests de `utrr-config`: la clave (defecto, unidades, rango, `0`, errores, `+show-config`, plantilla). Tests de `Notices`: el plazo es la duración, `expire` antes y después, un aviso nuevo renueva el plazo. Manual: copiar con `cmd+c` y sin selección; `notice-duration = 2s` y `0` al guardar | Pendiente |
+| Mientras hay una secuencia pendiente el aviso muestra los pasos y desaparece al acabar | R6 a R8 | Tests de `Notices`: la secuencia tiene prioridad, desaparece al quitarla. Manual: `keybind = ctrl+a>c=copy`, pulsar `ctrl+a` (aviso `ctrl+a …`), después `c`, `x`, `escape` y esperar el plazo (el aviso se va); el título ya no cambia | Cumplido |
+| Al copiar la selección aparece «Copied» y desaparece solo | R6, R7, R9, R10, R13 | Tests de `utrr-config`: la clave (defecto, unidades, rango, `0`, errores, `+show-config`, plantilla). Tests de `Notices`: el plazo es la duración, `expire` antes y después, un aviso nuevo renueva el plazo. Manual: copiar con `cmd+c` y sin selección; `notice-duration = 2s` y `0` al guardar | Cumplido |
 | Se dibuja encima sin cambiar el terminal, su selección ni su tamaño; se ve con cualquier fondo y con `background-opacity` menor que 1 | R1 a R4 | Tests del renderer (dibujo fuera de pantalla): los píxeles del aviso abajo a la derecha con los colores invertidos y opacos con opacidad 0,5; quitarlo deja los píxeles de antes sin reconstruir filas; texto largo cortado con `…`; rejilla estrecha; tras vaciar el atlas el aviso sigue bien | Cumplido ||
 | Sin aviso no hay coste | R5, R10, R11 | Tests del renderer: sin aviso no hay buffer ni dibujo. Tests de `Notices`: sin aviso breve no hay plazo | Cumplido ||
 | Documentación | R12 | `atajos.md`, `memoria.md`, spec de H7.3 | Cumplido ||
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones (aprobadas)
 1. **El aviso son celdas de la rejilla** (R1, R2): la última fila, alineado a la derecha, con esquinas rectas. Reutiliza el shader, el atlas y el formato de las instancias (como el cursor), así que el texto sale igual de nítido que el del terminal y no hay shader nuevo. A cambio, mientras se ve tapa el final de la última fila (que suele ser el prompt). La alternativa, una «pastilla» flotante con esquinas redondeadas y su propio margen, necesita otro pipeline y otra forma de posicionar el texto, para un aviso que dura un segundo.
