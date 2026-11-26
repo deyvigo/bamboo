@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h74-enviar-texto)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Un atajo puede escribir texto en el shell: `keybind = cmd+g=send_text:git status\n`. La acción `SendText` ya existe desde [H7.1](../H7.1-default-keybinds/spec.md) (los atajos de edición de macOS la usan) y la aplicación ya sabe ejecutarla; lo que falta es **leerla del `.conf`**. Hoy [H7.2](../H7.2-keybind-config/spec.md) avisa «`send_text` is not available yet». Esta historia lee el texto con sus escapes (`\x1b`, `\n`, `\t`…), lo escribe de vuelta en forma canónica y lo documenta.
@@ -47,10 +47,10 @@ Un atajo puede escribir texto en el shell: `keybind = cmd+g=send_text:git status
 | `send_text:<texto>` admite escapes (`\x1b`, `\n`, `\t`) | R1, R2, R3 | Tests de `utrr-input`: cada escape de R2, mayúsculas en `\xNN`, texto con `=`, `:`, `>`, `+`, espacios y UTF-8; el nombre sin distinguir mayúsculas; cada error de R3 | Cumplido |
 | Forma canónica | R4, R7 | Tests de `utrr-input`: ida y vuelta de textos con bytes de control, `\`, UTF-8, bytes no UTF-8, espacio final y ` #`; los atajos por defecto se escriben como en `atajos.md`. Test de `utrr-config`: `+show-config` y `strip_comment` sobre la forma canónica dan el mismo texto | Cumplido |
 | Se aplica como cualquier atajo | R5, R6 | Tests de `utrr-config`: la línea ya no avisa y entra en `config.keybinds`; en una secuencia; conflicto con textos distintos y no con el mismo escrito distinto; los errores de R3 avisan en su línea | Cumplido |
-| Se ve en la ventana real | R8 | Manual: `keybind = cmd+g=send_text:echo hola\n` (se ejecuta), `keybind = ctrl+a>l=send_text:ls -la\n`, `send_text:\x1b[A` (la flecha arriba del historial del shell), con la vista desplazada (vuelve al final) y dentro de `vim` | Pendiente |
+| Se ve en la ventana real | R8 | Manual: `keybind = cmd+g=send_text:echo hola\n` (se ejecuta), `keybind = ctrl+a>l=send_text:ls -la\n`, `send_text:\x1b[A` (la flecha arriba del historial del shell), con la vista desplazada (vuelve al final) y dentro de `vim` | Cumplido |
 | Memoria | R9 | Test de `heap_bytes` con un `send_text` largo del usuario | Cumplido |
 | Documentación | R10 | `atajos.md`, `configuracion.md`, `utrr.conf`, `memoria.md` | Cumplido |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 El test de H7.2 que fijaba el aviso «`send_text` is not available yet» se actualiza: `cmd+j=send_text:a` se aplica.
 
