@@ -11,8 +11,8 @@ mod title;
 
 pub use edit::{EDIT_MAX_CHARS, EditKey, EditMods, EditOutcome, LineEdit};
 pub use strip::{
-    ARROW_WIDTH, Hit, NEW_TAB_WIDTH, Span, StripOptions, TAB_MAX_WIDTH, TAB_MIN_WIDTH,
-    TAB_MIN_WIDTH_FLOOR, TabStrip,
+    BAR_INSET_PT, Hit, NEW_TAB_GAP_PT, Range, STRIP_MARGIN_PT, Stack, StripBar, StripOptions,
+    TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_MIN_WIDTH_FLOOR, TAB_PADDING_PT, TabPlace, TabStrip,
 };
 pub use tabs::Tabs;
 pub use title::{
