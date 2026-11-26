@@ -10,7 +10,8 @@ mod syntax;
 pub use keybinds::{Action, BindKey, BindMods, Keybinds, Lookup, Platform, Trigger};
 pub use sequencer::{Outcome, Sequencer};
 pub use syntax::{
-    Directive, KeybindEntry, KeybindError, Steps, parse_keybind, parse_sequence, parse_trigger,
+    Directive, KeybindEntry, KeybindError, Steps, actions, parse_keybind, parse_sequence,
+    parse_trigger,
 };
 
 pub use mouse::{MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel, encode_mouse};

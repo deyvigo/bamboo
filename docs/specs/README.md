@@ -61,6 +61,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H7.2 Redefinición | [H7.2-keybind-config](H7.2-keybind-config/spec.md) | Verificada |
 | H7.3 Secuencias leader | [H7.3-key-sequences](H7.3-key-sequences/spec.md) | Verificada |
 | H7.4 Enviar texto | [H7.4-send-text](H7.4-send-text/spec.md) | Verificada |
+| H7.5 Introspección | [H7.5-keybind-introspection](H7.5-keybind-introspection/spec.md) | En curso |
 
 ### Estados
 

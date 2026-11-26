@@ -143,6 +143,12 @@ pub fn title_with_sequence(base: &str, pending: Option<&str>) -> String {
 pub const MIN_FONT_SIZE_PT: f32 = 6.0;
 pub const MAX_FONT_SIZE_PT: f32 = 72.0;
 
+/// The keybindings of the platform with the lines of `keybind` of `config` on top: the
+/// table the window uses, and the one `utrr +list-keybinds` prints.
+pub fn keybinds_of(config: &Config) -> Keybinds {
+    Keybinds::with_directives(Keybinds::defaults(Platform::current()), &config.keybinds)
+}
+
 /// The size one step of `increase_font_size` (`+1`) or `decrease_font_size` (`-1`) gives.
 pub fn stepped_font_size(current: f32, steps: i32) -> f32 {
     (current + steps as f32).clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT)
@@ -259,10 +265,7 @@ impl Settings {
             paste_warn_lines: config.paste_warn_lines as usize,
             sequence_timeout: Some(config.keybind_sequence_timeout)
                 .filter(|timeout| !timeout.is_zero()),
-            keybinds: Arc::new(Keybinds::with_directives(
-                Keybinds::defaults(Platform::current()),
-                &config.keybinds,
-            )),
+            keybinds: Arc::new(keybinds_of(config)),
             selection: rgb(config.selection_background()),
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
