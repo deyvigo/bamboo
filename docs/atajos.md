@@ -175,7 +175,33 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 | Texto | `send_text:<texto>` |
 | Control | `unbind` |
 
-`utrr +list-actions` imprime la lista vigente y `utrr +list-keybinds` los atajos activos.
+## Listar acciones y atajos
+
+`utrr +list-actions` imprime las acciones que se pueden poner en un atajo, una por línea y con lo que hacen. Las que aún no hacen nada salen marcadas «(not available yet)» y las de desplazamiento «(main screen only)». No lee la configuración.
+
+```
+$ utrr +list-actions
+copy                Copies the selection to the clipboard
+paste               Pastes the clipboard
+…
+send_text:<text>    Writes <text> to the shell, with \xNN, \n, \r, \t and \\ escapes
+unbind              Leaves the shortcut without an action, so the key goes to the program
+```
+
+`utrr +list-keybinds` imprime los atajos activos, los que usaría la ventana: los de por defecto de la plataforma con tus líneas `keybind` aplicadas encima. Con `--default` imprime solo los de por defecto, sin leer el archivo. Los avisos de la configuración van a la salida de errores.
+
+```
+$ utrr +list-keybinds
+cmd+c            copy
+ctrl+a>c         copy
+cmd+v            paste
+…
+cmd+backspace    send_text:\x15
+```
+
+- Los atajos van **agrupados por acción**, en el orden de la tabla de arriba (los `send_text` al final), y dentro de cada acción por orden alfabético. Para buscar una tecla: `utrr +list-keybinds | grep cmd+k`.
+- Atajo y acción salen en forma canónica: cada línea es un `keybind` cambiando los espacios por `=` (`keybind = ctrl+a>c=copy`).
+- Las acciones de incrementos futuros no salen en ninguna de las dos listas: se aceptan en el `.conf` y no hacen nada.
 
 ## Codificación hacia el PTY
 

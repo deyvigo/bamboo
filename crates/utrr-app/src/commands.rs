@@ -1,10 +1,14 @@
 //! The commands of the command line (`utrr +show-config`, `utrr +validate-config`,
-//! `utrr +list-fonts`), which print and exit without opening a window.
+//! `utrr +list-fonts`, `utrr +list-actions`, `utrr +list-keybinds`), which print and exit
+//! without opening a window.
 
 use std::io::{self, Write};
 use std::path::Path;
 
 use utrr_config::Loaded;
+use utrr_input::{Keybinds, Platform, Steps};
+
+use crate::settings::keybinds_of;
 
 /// Where the commands read from: the search for the configuration file and the file
 /// system, which the tests replace.
@@ -27,13 +31,88 @@ pub fn run(args: &[String], sources: &Sources, out: &mut dyn Write, err: &mut dy
         "+show-config" => show_config(options, sources.load, out, err),
         "+validate-config" => validate_config(options, sources, out, err),
         "+list-fonts" => list_fonts(options, sources.families, out, err),
+        "+list-actions" => list_actions(options, out, err),
+        "+list-keybinds" => list_keybinds(options, sources.load, out, err),
         other => {
             let _ = writeln!(err, "utrr: unknown action `{other}`");
             let _ = writeln!(
                 err,
-                "available actions: +show-config [--default], +validate-config [FILE], +list-fonts"
+                "available actions: +show-config [--default], +validate-config [FILE], \
+                 +list-fonts, +list-actions, +list-keybinds [--default]"
             );
             2
+        }
+    }
+}
+
+/// `utrr +list-actions`: the actions a shortcut can have, one per line, with what they do.
+fn list_actions(options: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    if let Some(option) = options.first() {
+        let _ = writeln!(
+            err,
+            "utrr: `+list-actions` takes no argument, got `{option}`"
+        );
+        let _ = writeln!(err, "usage: utrr +list-actions");
+        return 2;
+    }
+    let rows: Vec<(String, String)> = utrr_input::actions()
+        .map(|(name, description)| (name.to_string(), description.to_string()))
+        .collect();
+    write_output(&columns(&rows), out, err)
+}
+
+/// `utrr +list-keybinds [--default]`: the shortcuts the window would use, one per line
+/// with their action, or only the defaults with `--default`.
+fn list_keybinds(
+    options: &[String],
+    load: &dyn Fn() -> Loaded,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let binds = match options {
+        [] => {
+            let loaded = load();
+            for warning in loaded.warnings {
+                let _ = writeln!(err, "utrr: warning: {warning}");
+            }
+            keybinds_of(&loaded.config.unwrap_or_default())
+        }
+        [option] if option == "--default" => Keybinds::defaults(Platform::current()),
+        [option, ..] => {
+            let _ = writeln!(err, "utrr: unknown option `{option}` for +list-keybinds");
+            let _ = writeln!(err, "usage: utrr +list-keybinds [--default]");
+            return 2;
+        }
+    };
+    let rows: Vec<(String, String)> = binds
+        .entries()
+        .into_iter()
+        .map(|(steps, action)| (Steps(&steps).to_string(), action.to_string()))
+        .collect();
+    write_output(&columns(&rows), out, err)
+}
+
+/// The rows as two columns: the first padded to the longest one and two spaces more.
+fn columns(rows: &[(String, String)]) -> String {
+    let width = rows
+        .iter()
+        .map(|(first, _)| first.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 2;
+    rows.iter()
+        .map(|(first, second)| format!("{first:<width$}{second}\n"))
+        .collect()
+}
+
+/// Writes the whole output. A reader that closes early (`| head`) is not a failure.
+fn write_output(text: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    match out.write_all(text.as_bytes()) {
+        Ok(()) => 0,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(error) => {
+            let _ = writeln!(err, "utrr: cannot write the output: {error}");
+            1
         }
     }
 }
@@ -131,14 +210,7 @@ fn show_config(
             return 2;
         }
     };
-    match out.write_all(text.as_bytes()) {
-        Ok(()) => 0,
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
-        Err(error) => {
-            let _ = writeln!(err, "utrr: cannot write the output: {error}");
-            1
-        }
-    }
+    write_output(&text, out, err)
 }
 
 #[cfg(test)]
@@ -544,5 +616,168 @@ mod tests {
         assert!(out.contains("background = #282a36\n"), "{out}");
         assert!(out.contains("font-size = 21\n"), "{out}");
         assert!(!out.contains("theme") && !out.contains("include"), "{out}");
+    }
+
+    // --- +list-actions and +list-keybinds (H7.5) ---
+
+    #[test]
+    fn list_actions_prints_each_action_with_its_description_in_a_column() {
+        let (code, out, err) = run_with(&["+list-actions"], "bogus\n");
+        assert_eq!(code, 0);
+        assert!(err.is_empty(), "the file is not read: {err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), utrr_input::actions().count());
+        assert!(lines[0].starts_with("copy "), "{out}");
+        assert!(lines[0].ends_with("Copies the selection to the clipboard"));
+        // Every description starts in the same column.
+        let column = |line: &str, description: &str| line.len() - description.len();
+        let starts: Vec<usize> = lines
+            .iter()
+            .zip(utrr_input::actions())
+            .map(|(line, (name, description))| {
+                assert!(line.starts_with(name), "{line}");
+                column(line, description)
+            })
+            .collect();
+        assert!(starts.windows(2).all(|pair| pair[0] == pair[1]), "{out}");
+        let longest = utrr_input::actions()
+            .map(|(name, _)| name.len())
+            .max()
+            .unwrap();
+        assert_eq!(starts[0], longest + 2);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("send_text:<text> ")
+                    && line.ends_with(
+                        "Writes <text> to the shell, with \\xNN, \\n, \\r, \\t and \\\\ escapes"
+                    )),
+            "{out}"
+        );
+        assert!(out.contains("(not available yet)"));
+    }
+
+    #[test]
+    fn list_actions_takes_no_arguments() {
+        let (code, out, err) = run_with(&["+list-actions", "--all"], "");
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("takes no argument"), "{err}");
+    }
+
+    /// The shortcut and the action of each line of `+list-keybinds`.
+    fn pairs(out: &str) -> Vec<(String, String)> {
+        out.lines()
+            .map(|line| {
+                let (shortcut, action) = line.split_once(' ').expect("two columns");
+                (shortcut.to_string(), action.trim_start().to_string())
+            })
+            .collect()
+    }
+
+    fn default_pairs() -> Vec<(String, String)> {
+        Keybinds::defaults(Platform::current())
+            .entries()
+            .into_iter()
+            .map(|(steps, action)| (Steps(&steps).to_string(), action.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn list_keybinds_prints_the_defaults_without_a_file() {
+        let (code, out, err) = run_with(&["+list-keybinds"], "");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(pairs(&out), default_pairs());
+        assert!(out.lines().any(|line| line.ends_with(" copy")), "{out}");
+    }
+
+    #[test]
+    fn list_keybinds_applies_the_lines_of_the_file() {
+        let (code, out, err) = run_with(
+            &["+list-keybinds"],
+            "keybind = clear\nkeybind = cmd+j=paste\nkeybind = ctrl+a>c=copy\n\
+             keybind = cmd+g=send_text:git status\\n\nkeybind = cmd+k=copy\nkeybind = cmd+k=unbind\n",
+        );
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(
+            out,
+            "ctrl+a>c  copy\n\
+             cmd+j     paste\n\
+             cmd+g     send_text:git status\\n\n"
+        );
+    }
+
+    #[test]
+    fn each_line_of_list_keybinds_reads_back_as_a_keybind() {
+        let file =
+            "keybind = ctrl+a>b>c=reload_config\nkeybind = cmd+g=send_text:echo \\x23 hi\\n\n";
+        let (_, out, _) = run_with(&["+list-keybinds"], file);
+        let lines: String = pairs(&out)
+            .iter()
+            .map(|(shortcut, action)| format!("keybind = {shortcut}={action}\n"))
+            .collect();
+        let (config, warnings) = utrr_config::parse(&format!("keybind = clear\n{lines}"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let (expected, _) = utrr_config::parse(file);
+        assert_eq!(
+            crate::settings::keybinds_of(&config),
+            crate::settings::keybinds_of(&expected)
+        );
+    }
+
+    #[test]
+    fn list_keybinds_default_ignores_the_file() {
+        let (code, out, err) =
+            run_with(&["+list-keybinds", "--default"], "keybind = clear\nbogus\n");
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(pairs(&out), default_pairs());
+    }
+
+    #[test]
+    fn list_keybinds_reports_the_warnings_on_the_error_output_only() {
+        let (code, out, err) = run_with(
+            &["+list-keybinds"],
+            "keybind = clear\nkeybind = cmd+foo=copy\nkeybind = cmd+j=copy\n",
+        );
+        assert_eq!(code, 0);
+        assert!(
+            err.starts_with("utrr: warning: /home/me/utrr.conf:2:"),
+            "{err}"
+        );
+        assert_eq!(out, "cmd+j  copy\n");
+    }
+
+    #[test]
+    fn list_keybinds_with_an_empty_table_prints_nothing() {
+        let (code, out, err) = run_with(&["+list-keybinds"], "keybind = clear\n");
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    }
+
+    #[test]
+    fn a_wrong_use_of_list_keybinds_fails_with_code_2() {
+        for args in [
+            &["+list-keybinds", "--nope"][..],
+            &["+list-keybinds", "--default", "extra"],
+        ] {
+            let (code, out, err) = run_with(args, "");
+            assert_eq!(code, 2, "{args:?}");
+            assert!(out.is_empty());
+            assert!(
+                err.contains("usage: utrr +list-keybinds [--default]"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_unknown_action_message_lists_every_command() {
+        let (_, _, err) = run_with(&["+nothing"], "");
+        assert!(
+            err.contains(
+                "+show-config [--default], +validate-config [FILE], +list-fonts, \
+                 +list-actions, +list-keybinds [--default]"
+            ),
+            "{err}"
+        );
     }
 }

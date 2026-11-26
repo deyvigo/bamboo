@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 
-use crate::{Directive, Key, KeybindEntry, Modifiers};
+use crate::syntax::action_rank;
+use crate::{Directive, Key, KeybindEntry, Modifiers, Steps};
 
 /// What a keybinding does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,6 +344,36 @@ impl Keybinds {
             Lookup::Action(action) => Some(action),
             _ => None,
         }
+    }
+
+    /// Every shortcut with its action, the sequences too, grouped by action in the order
+    /// of `atajos.md` (the texts of `send_text` last, by their bytes) and, within an
+    /// action, by the text of the shortcut.
+    pub fn entries(&self) -> Vec<(Vec<Trigger>, &Action)> {
+        fn walk<'a>(
+            level: &'a HashMap<Trigger, Node>,
+            path: &mut Vec<Trigger>,
+            out: &mut Vec<(Vec<Trigger>, &'a Action)>,
+        ) {
+            for (trigger, node) in level {
+                path.push(*trigger);
+                match node {
+                    Node::Action(action) => out.push((path.clone(), action)),
+                    Node::Prefix(children) => walk(children, path, out),
+                }
+                path.pop();
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut Vec::new(), &mut out);
+        out.sort_by_cached_key(|(steps, action)| {
+            let text = match action {
+                Action::SendText(bytes) => bytes.to_vec(),
+                _ => Vec::new(),
+            };
+            (action_rank(action), text, Steps(steps).to_string())
+        });
+        out
     }
 
     /// How many shortcuts (actions) the table has.
@@ -881,5 +912,49 @@ mod tests {
             &[bind_seq("cmd+j", Action::SendText(text.as_slice().into()))],
         );
         assert!(binds.heap_bytes() >= small + 1000, "{}", binds.heap_bytes());
+    }
+
+    // --- entries (H7.5: R3, R6) ---
+
+    fn listed(binds: &Keybinds) -> Vec<String> {
+        binds
+            .entries()
+            .into_iter()
+            .map(|(steps, action)| format!("{}={action}", Steps(&steps)))
+            .collect()
+    }
+
+    #[test]
+    fn entries_group_by_action_and_then_by_shortcut() {
+        let binds = empty_with(&[
+            bind_seq("cmd+j", Action::SendText(b"b".as_slice().into())),
+            bind_seq("ctrl+a>c", Action::Copy),
+            bind_seq("cmd+v", Action::Paste),
+            bind_seq("cmd+c", Action::Copy),
+            bind_seq("cmd+k", Action::SendText(b"a".as_slice().into())),
+            bind_seq("ctrl+a>b>x", Action::ReloadConfig),
+        ]);
+        assert_eq!(
+            listed(&binds),
+            [
+                "cmd+c=copy",
+                "ctrl+a>c=copy",
+                "cmd+v=paste",
+                "ctrl+a>b>x=reload_config",
+                "cmd+k=send_text:a",
+                "cmd+j=send_text:b",
+            ]
+        );
+        assert_eq!(binds.entries().len(), binds.len());
+    }
+
+    #[test]
+    fn entries_of_the_defaults_are_all_there_and_stable() {
+        let binds = mac();
+        let first = listed(&binds);
+        assert_eq!(first.len(), binds.len());
+        assert_eq!(first[0], "cmd+c=copy");
+        assert_eq!(listed(&binds.clone()), first);
+        assert!(listed(&Keybinds::with_directives(mac(), &[KeybindEntry::Clear])).is_empty());
     }
 }

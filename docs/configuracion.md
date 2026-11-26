@@ -121,8 +121,8 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `utrr +show-config [--default]` | Imprime la configuración efectiva, o una plantilla comentada con los defaults |
 | `utrr +validate-config [RUTA]` | Valida el archivo en uso, o `RUTA`, e informa de cada error como `RUTA:LÍNEA: mensaje`. Código 0 sin errores, 1 con errores y 2 si se usa mal |
 | `utrr +list-fonts` | Lista las familias disponibles |
-| `utrr +list-actions` | Lista las acciones asignables a atajos |
-| `utrr +list-keybinds` | Lista los atajos activos |
+| `utrr +list-actions` | Lista las acciones asignables a atajos, con lo que hacen |
+| `utrr +list-keybinds [--default]` | Lista los atajos activos (los de por defecto con las líneas `keybind` del archivo), o solo los de por defecto. Ver [atajos.md](atajos.md#listar-acciones-y-atajos) |
 
 ## Aplicación de cambios
 

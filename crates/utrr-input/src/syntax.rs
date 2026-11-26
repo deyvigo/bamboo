@@ -113,22 +113,97 @@ const KEY_NAMES: &[(&str, BindKey)] = &[
     ("esc", BindKey::Escape),
 ];
 
-/// The actions that take no argument, with their names.
-const ACTIONS: &[(&str, Action)] = &[
-    ("copy", Action::Copy),
-    ("paste", Action::Paste),
-    ("scroll_up", Action::ScrollUp),
-    ("scroll_down", Action::ScrollDown),
-    ("scroll_to_top", Action::ScrollToTop),
-    ("scroll_to_bottom", Action::ScrollToBottom),
-    ("increase_font_size", Action::IncreaseFontSize),
-    ("decrease_font_size", Action::DecreaseFontSize),
-    ("reset_font_size", Action::ResetFontSize),
-    ("clear_screen", Action::ClearScreen),
-    ("search", Action::Search),
-    ("reload_config", Action::ReloadConfig),
-    ("open_config", Action::OpenConfig),
+/// The actions that take no argument, with their names and what they do, in the order of
+/// `atajos.md`. The order is the one of `+list-actions` and `+list-keybinds`.
+const ACTIONS: &[(&str, Action, &str)] = &[
+    (
+        "copy",
+        Action::Copy,
+        "Copies the selection to the clipboard",
+    ),
+    ("paste", Action::Paste, "Pastes the clipboard"),
+    (
+        "clear_screen",
+        Action::ClearScreen,
+        "Clears the history and asks the shell to clear the screen",
+    ),
+    (
+        "scroll_up",
+        Action::ScrollUp,
+        "Scrolls one page towards older output (main screen only)",
+    ),
+    (
+        "scroll_down",
+        Action::ScrollDown,
+        "Scrolls one page towards the live screen (main screen only)",
+    ),
+    (
+        "scroll_to_top",
+        Action::ScrollToTop,
+        "Scrolls to the oldest line of the history (main screen only)",
+    ),
+    (
+        "scroll_to_bottom",
+        Action::ScrollToBottom,
+        "Scrolls back to the live screen (main screen only)",
+    ),
+    (
+        "search",
+        Action::Search,
+        "Searches the output (not available yet)",
+    ),
+    (
+        "increase_font_size",
+        Action::IncreaseFontSize,
+        "Makes the font one point bigger",
+    ),
+    (
+        "decrease_font_size",
+        Action::DecreaseFontSize,
+        "Makes the font one point smaller",
+    ),
+    (
+        "reset_font_size",
+        Action::ResetFontSize,
+        "Goes back to the font size of the configuration file",
+    ),
+    (
+        "open_config",
+        Action::OpenConfig,
+        "Opens the configuration file (not available yet)",
+    ),
+    (
+        "reload_config",
+        Action::ReloadConfig,
+        "Reads the configuration file again",
+    ),
 ];
+
+/// The actions a shortcut can have, with what they do, for `+list-actions`: those without
+/// an argument, then `send_text` and `unbind`.
+pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
+    ACTIONS
+        .iter()
+        .map(|(name, _, description)| (*name, *description))
+        .chain([
+            (
+                "send_text:<text>",
+                "Writes <text> to the shell, with \\xNN, \\n, \\r, \\t and \\\\ escapes",
+            ),
+            (
+                "unbind",
+                "Leaves the shortcut without an action, so the key goes to the program",
+            ),
+        ])
+}
+
+/// Where an action goes in the lists: its place in [`ACTIONS`], and `send_text` after them.
+pub(crate) fn action_rank(action: &Action) -> usize {
+    ACTIONS
+        .iter()
+        .position(|(_, known, _)| known == action)
+        .unwrap_or(ACTIONS.len())
+}
 
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
@@ -188,7 +263,7 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
     if LATER_ACTIONS.contains(&lower.as_str()) {
         return Ok(None);
     }
-    let Some((known, action)) = ACTIONS.iter().find(|(known, _)| *known == lower) else {
+    let Some((known, action, _)) = ACTIONS.iter().find(|(known, _, _)| *known == lower) else {
         return Err(KeybindError::UnknownAction {
             suggestion: suggest(&lower),
             name: name.to_string(),
@@ -212,7 +287,7 @@ fn no_argument(name: &'static str, argument: Option<&str>) -> Result<(), Keybind
 fn suggest(name: &str) -> Option<&'static str> {
     ACTIONS
         .iter()
-        .map(|(known, _)| (*known, distance(name, known)))
+        .map(|(known, _, _)| (*known, distance(name, known)))
         .filter(|(_, distance)| *distance <= 2)
         .min_by_key(|(_, distance)| *distance)
         .map(|(known, _)| known)
@@ -398,8 +473,8 @@ impl fmt::Display for Action {
             f.write_str("send_text:")?;
             return write_text(f, bytes);
         }
-        match ACTIONS.iter().find(|(_, action)| action == self) {
-            Some((name, _)) => f.write_str(name),
+        match ACTIONS.iter().find(|(_, action, _)| action == self) {
+            Some((name, _, _)) => f.write_str(name),
             None => unreachable!("every action without text has a name"),
         }
     }
@@ -608,7 +683,7 @@ mod tests {
 
     #[test]
     fn every_action_and_key_reads_back_from_its_text() {
-        for (name, action) in ACTIONS {
+        for (name, action, _) in ACTIONS {
             assert_eq!(&action.to_string(), name);
             assert_eq!(bind(&format!("cmd+j={name}")).1, *action);
         }
@@ -834,6 +909,41 @@ mod tests {
             assert_eq!(bind(&text).1, action, "{text}");
             // As a line of the configuration file: trimmed at the end.
             assert_eq!(bind(text.trim_end()).1, action, "{text}");
+        }
+    }
+
+    // --- descriptions (H7.5: R1, R2) ---
+
+    #[test]
+    fn every_action_has_a_description_and_reads_back_from_its_name() {
+        let listed: Vec<(&str, &str)> = actions().collect();
+        assert_eq!(listed.len(), ACTIONS.len() + 2);
+        for (name, description) in &listed {
+            assert!(!description.is_empty(), "{name}");
+            assert!(!description.ends_with('.'), "{name}");
+        }
+        for (name, action, _) in ACTIONS {
+            assert_eq!(bind(&format!("cmd+j={name}")).1, *action);
+        }
+        assert_eq!(listed[0].0, "copy");
+        assert_eq!(listed[listed.len() - 2].0, "send_text:<text>");
+        assert_eq!(listed[listed.len() - 1].0, "unbind");
+    }
+
+    #[test]
+    fn the_descriptions_say_what_does_not_work_yet_and_where() {
+        for (name, action, description) in ACTIONS {
+            let later = matches!(action, Action::Search | Action::OpenConfig);
+            assert_eq!(
+                description.ends_with("(not available yet)"),
+                later,
+                "{name}"
+            );
+            assert_eq!(
+                description.ends_with("(main screen only)"),
+                action.main_screen_only(),
+                "{name}"
+            );
         }
     }
 }
