@@ -112,7 +112,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Clave | Tipo | Descripción |
 |---|---|---|
 | `keybind` | `atajo=acción`, `atajo=unbind` o `clear` (repetible) | Ver [atajos.md](atajos.md). Redefine, desactiva o quita atajos; se aplica al guardar |
-| `keybind-sequence-timeout` | duración, defecto `1000ms` | Espera máxima entre pasos de una secuencia |
+| `keybind-sequence-timeout` | duración de `0` a `60s` (`ms` o `s`; sin unidad, milisegundos), defecto `1000ms` | Espera máxima entre pasos de una secuencia de atajos; `0` espera sin límite. Si se agota, las teclas pulsadas van al programa. Se aplica al guardar |
 
 ## Comandos de línea
 

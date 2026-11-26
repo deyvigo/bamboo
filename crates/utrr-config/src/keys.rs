@@ -3,6 +3,8 @@
 
 use crate::config::default_features;
 use crate::config::default_palette;
+use std::time::Duration;
+
 use utrr_input::parse_keybind;
 
 use crate::{BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor};
@@ -57,7 +59,6 @@ pub(crate) const PENDING: &[&str] = &[
     "shell-integration",
     "working-directory",
     "macos-option-as-alt",
-    "keybind-sequence-timeout",
 ];
 
 /// The distance of edition between two names: how many characters have to be inserted,
@@ -200,6 +201,43 @@ fn size_text(bytes: u64) -> String {
         .unwrap_or(("B", 1));
     format!("{}{name}", bytes / factor)
 }
+
+/// A duration: whole digits and an optional unit, `ms` or `s` in any case (milliseconds
+/// without one), up to `max_ms`.
+fn duration(text: &str, max_ms: u64) -> Result<Duration, Invalid> {
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits);
+    let factor = match unit.trim_start().to_ascii_lowercase().as_str() {
+        "" | "ms" => 1,
+        "s" => 1000,
+        _ => return Err(Invalid),
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(factor))
+        .filter(|ms| *ms <= max_ms)
+        .map(Duration::from_millis)
+        .ok_or(Invalid)
+}
+
+/// The text that [`duration`] reads back: seconds when they are exact, milliseconds
+/// otherwise.
+fn duration_text(duration: Duration) -> String {
+    let ms = duration.as_millis();
+    if ms != 0 && ms.is_multiple_of(1000) {
+        format!("{}s", ms / 1000)
+    } else if ms == 0 {
+        "0".to_string()
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+/// The longest wait between the steps of a sequence of shortcuts.
+const SEQUENCE_TIMEOUT_MAX_MS: u64 = 60_000;
 
 /// The most rows of history `scrollback-lines` takes.
 const SCROLLBACK_MAX: u32 = 1_000_000;
@@ -499,6 +537,22 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.keybinds.clear(),
         show: |config| config.keybinds.iter().map(ToString::to_string).collect(),
+    },
+    Key {
+        name: "keybind-sequence-timeout",
+        description: "How long a sequence of shortcuts (`ctrl+a>c`) waits for its next step. When it runs out, the keys already pressed go to the program. 0 waits for ever.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a duration from 0 to 60s: digits and ms or s (milliseconds without a unit)",
+        template: "keybind-sequence-timeout = 1000ms",
+        apply: |config, value| {
+            config.keybind_sequence_timeout = duration(value, SEQUENCE_TIMEOUT_MAX_MS)?;
+            Ok(())
+        },
+        reset: |config| {
+            config.keybind_sequence_timeout = Config::default().keybind_sequence_timeout;
+        },
+        show: |config| vec![duration_text(config.keybind_sequence_timeout)],
     },
     Key {
         name: "palette",

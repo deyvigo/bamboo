@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use crate::shared::{self, Shared};
 use utrr_font::Font;
 use utrr_input::{
-    Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Trigger,
+    Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome, Sequencer,
+    Trigger,
 };
 use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
@@ -33,7 +34,7 @@ use crate::paste;
 use crate::pointer::{self, Pointer, Selector};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
-    window_title_with_fonts,
+    title_with_sequence, window_title_with_fonts,
 };
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
@@ -90,6 +91,8 @@ struct Gui {
     settings: Settings,
     /// The `font-size` of the configuration file, which `reset_font_size` goes back to.
     config_font_size: f32,
+    /// The steps of the sequence of shortcuts that waits for its next step, if any.
+    sequencer: Sequencer,
     /// Keeps the watch on the configuration file alive; `None` when it could not start.
     config_watcher: Option<ConfigWatcher>,
     /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
@@ -210,6 +213,7 @@ impl Gui {
             pty,
             settings: settings.clone(),
             config_font_size: settings.font_size_pt,
+            sequencer: Sequencer::new(),
             config_watcher,
             config_pending,
             config_debounce: Debounce::new(CONFIG_QUIET),
@@ -297,10 +301,13 @@ impl Gui {
     /// Sets the title the mistakes of the configuration and the missing font families
     /// make. The window is only touched when the title changes.
     fn refresh_title(&mut self) {
-        let title = window_title_with_fonts(
-            &self.config_warnings,
-            &self.missing_fonts,
-            self.main_config.as_deref(),
+        let title = title_with_sequence(
+            &window_title_with_fonts(
+                &self.config_warnings,
+                &self.missing_fonts,
+                self.main_config.as_deref(),
+            ),
+            self.sequencer.pending_text().as_deref(),
         );
         if title != self.title {
             self.window.set_title(&title);
@@ -405,6 +412,10 @@ impl Gui {
             self.update_grid(self.window.inner_size());
         }
         self.settings = new;
+        if changes.keybinds {
+            // The table has changed: the steps waiting may not exist any more.
+            self.cancel_sequence();
+        }
         self.window.request_redraw();
         changes
     }
@@ -531,6 +542,9 @@ impl Gui {
 
     fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+        if !focused {
+            self.cancel_sequence();
+        }
         let modes = lock(&self.terminal).input_modes();
         if let Some(report) = pointer::focus_bytes(focused, modes) {
             self.write_to_shell(report);
@@ -572,6 +586,11 @@ impl Gui {
         // platform key held the event has no text, and the shortcuts must still work.
         let trigger = trigger_of(event, mods);
         let key = translate_key(event, mods);
+        if trigger.is_none() && key.is_none() {
+            // A modifier on its own, or a key that means nothing: it does not touch a
+            // sequence that waits.
+            return;
+        }
         let (input_modes, alternate, rows) = {
             let terminal = lock(&self.terminal);
             (
@@ -593,21 +612,98 @@ impl Gui {
                 return;
             }
         }
+        let modes = pointer::key_modes(input_modes);
+        let bytes_of = |key: Option<Key<'_>>| {
+            key.and_then(|key| utrr_input::encode(key, mods, modes))
+                .map(std::borrow::Cow::into_owned)
+        };
         // The keybindings come before the encoding of the key.
-        if let Some(trigger) = trigger
-            && let Some(action) = self.settings.keybinds.get(&trigger, alternate).cloned()
-        {
-            self.apply_action(&action, rows);
+        let Some(trigger) = trigger else {
+            // A key that has no shortcut (the numeric keypad) ends a sequence that waits.
+            self.give_back_sequence();
+            self.type_key(key, mods, modes);
             return;
+        };
+        loop {
+            let outcome = self.sequencer.press(
+                &self.settings.keybinds,
+                trigger,
+                || bytes_of(key),
+                alternate,
+                Instant::now(),
+                self.settings.sequence_timeout,
+            );
+            match outcome {
+                Outcome::Action(action) => {
+                    let action = action.clone();
+                    self.refresh_title();
+                    self.apply_action(&action, rows);
+                    return;
+                }
+                Outcome::Pending => {
+                    self.refresh_title();
+                    return;
+                }
+                Outcome::Cancelled { replay, consumed } => {
+                    self.write_replay(&replay);
+                    self.refresh_title();
+                    if consumed {
+                        return;
+                    }
+                    // The key that broke the sequence is handled again, as a new one.
+                }
+                Outcome::Unbound => break,
+            }
         }
+        self.type_key(key, mods, modes);
+    }
+
+    /// Sends a key to the shell as the bytes it encodes to, if any.
+    fn type_key(&mut self, key: Option<Key<'_>>, mods: Modifiers, modes: utrr_input::KeyModes) {
         let Some(key) = key else {
             return;
         };
-        let modes = pointer::key_modes(input_modes);
         if let Some(bytes) = utrr_input::encode(key, mods, modes) {
             self.show_what_is_typed();
             self.write_to_shell(&bytes);
         }
+    }
+
+    /// Writes to the shell the keys of a sequence that did not complete, as if they had
+    /// just been typed.
+    fn write_replay(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.show_what_is_typed();
+            self.write_to_shell(bytes);
+        }
+    }
+
+    /// Ends the sequence that waits and sends its keys to the shell.
+    fn give_back_sequence(&mut self) {
+        if self.sequencer.is_pending() {
+            let bytes = self.sequencer.flush();
+            self.write_replay(&bytes);
+            self.refresh_title();
+        }
+    }
+
+    /// Ends the sequence that waits without sending anything: the window lost the focus or
+    /// the table of shortcuts changed.
+    fn cancel_sequence(&mut self) {
+        if self.sequencer.is_pending() {
+            self.sequencer.cancel();
+            self.refresh_title();
+        }
+    }
+
+    /// Ends the sequence that waits when its time is up, sending its keys to the shell.
+    /// Gives when it runs out next, if there is one.
+    fn advance_sequence(&mut self) -> Option<Instant> {
+        if let Some(bytes) = self.sequencer.expire(Instant::now()) {
+            self.write_replay(&bytes);
+            self.refresh_title();
+        }
+        self.sequencer.deadline()
     }
 
     /// Does what a keybinding asks for. `rows` is the height of the screen, for a page.
@@ -1195,10 +1291,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // Wake up only for the next blink or the end of a burst of changes to the
         // configuration file; with nothing pending, sleep until an event.
-        let deadline = match (gui.advance_blink(), gui.config_debounce.deadline()) {
-            (Some(blink), Some(reload)) => Some(blink.min(reload)),
-            (blink, reload) => blink.or(reload),
-        };
+        let deadline = [
+            gui.advance_blink(),
+            gui.config_debounce.deadline(),
+            gui.advance_sequence(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         event_loop.set_control_flow(match deadline {
             Some(deadline) => ControlFlow::WaitUntil(deadline),
             None => ControlFlow::Wait,

@@ -1,10 +1,9 @@
 //! Reads a configuration file and the files it brings in with `include` and `theme`.
 
-use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use utrr_input::{Action, Directive, KeybindEntry, Trigger, parse_keybind};
+use utrr_input::{Action, Directive, KeybindEntry, Steps, Trigger, parse_keybind};
 
 use crate::keys::{PENDING, find, suggest, suggest_among};
 use crate::themes;
@@ -89,6 +88,14 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, line)| !line.is_empty())
 }
 
+/// A sequence a line of `keybind` bound, and where, to tell when a later line clashes.
+struct BoundSequence {
+    steps: Vec<Trigger>,
+    file: Option<PathBuf>,
+    line: usize,
+    action: Action,
+}
+
 pub(crate) struct Loader<'a> {
     env: &'a dyn Fn(&str) -> Option<String>,
     read: &'a dyn Fn(&Path) -> io::Result<String>,
@@ -101,7 +108,7 @@ pub(crate) struct Loader<'a> {
     pub files: Vec<PathBuf>,
     /// What the lines of `keybind` since the last `clear` bound, and where, to tell when
     /// a later line binds the same shortcut to another action.
-    keybinds: HashMap<Trigger, (Option<PathBuf>, usize, Action)>,
+    keybinds: Vec<BoundSequence>,
 }
 
 impl<'a> Loader<'a> {
@@ -114,7 +121,7 @@ impl<'a> Loader<'a> {
             warnings: Vec::new(),
             stack: Vec::new(),
             files: Vec::new(),
-            keybinds: HashMap::new(),
+            keybinds: Vec::new(),
         }
     }
 
@@ -129,7 +136,7 @@ impl<'a> Loader<'a> {
             warnings: Vec::new(),
             stack: Vec::new(),
             files: Vec::new(),
-            keybinds: HashMap::new(),
+            keybinds: Vec::new(),
         }
     }
 
@@ -239,9 +246,9 @@ impl<'a> Loader<'a> {
     }
 
     /// Looks at a line of `keybind` before it is applied. Says whether it can be applied:
-    /// a value that is not understood warns with the reason and says no. A shortcut that
-    /// an earlier line bound to another action warns too, and the line still applies: the
-    /// last one wins.
+    /// a value that is not understood warns with the reason and says no. A sequence that
+    /// an earlier line bound to another action, or that starts or continues one of them,
+    /// warns too, and the line still applies: the last one wins.
     fn check_keybind(&mut self, value: &str, file: Option<&Path>, number: usize) -> bool {
         let entry = match parse_keybind(value) {
             Ok(entry) => entry,
@@ -252,24 +259,45 @@ impl<'a> Loader<'a> {
         };
         match entry {
             Some(KeybindEntry::Clear) => self.keybinds.clear(),
-            Some(KeybindEntry::Directive(Directive::Unbind(trigger))) => {
-                self.keybinds.remove(&trigger);
-            }
-            Some(KeybindEntry::Directive(Directive::Bind(trigger, action))) => {
-                if let Some((old_file, old_line, old)) = self.keybinds.get(&trigger)
-                    && *old != action
-                {
-                    let place = match old_file {
-                        Some(file) => format!("{}:{old_line}", file.display()),
-                        None => format!("line {old_line}"),
-                    };
-                    let message = format!(
-                        "`keybind`: `{trigger}` is already bound to `{old}` at {place}; `{action}` replaces it"
-                    );
-                    self.warn(file, number, message);
-                }
+            Some(KeybindEntry::Directive(Directive::Unbind(steps))) => {
                 self.keybinds
-                    .insert(trigger, (file.map(Path::to_path_buf), number, action));
+                    .retain(|bound| !bound.steps.starts_with(&steps));
+            }
+            Some(KeybindEntry::Directive(Directive::Bind(steps, action))) => {
+                let related = |bound: &BoundSequence| {
+                    bound.steps.starts_with(&steps) || steps.starts_with(&bound.steps)
+                };
+                if let Some(old) = self.keybinds.iter().find(|bound| related(bound)) {
+                    let place = match &old.file {
+                        Some(file) => format!("{}:{}", file.display(), old.line),
+                        None => format!("line {}", old.line),
+                    };
+                    let (new_text, old_text) = (Steps(&steps), Steps(&old.steps));
+                    let message = if old.steps == steps {
+                        (old.action != action).then(|| {
+                            format!(
+                                "`keybind`: `{new_text}` is already bound to `{}` at {place}; `{action}` replaces it",
+                                old.action
+                            )
+                        })
+                    } else {
+                        Some(format!(
+                            "`keybind`: `{new_text}` conflicts with `{old_text}`, bound to `{}` at {place}; the last one wins",
+                            old.action
+                        ))
+                    };
+                    if let Some(message) = message {
+                        self.warn(file, number, message);
+                    }
+                }
+                // What the new line replaces in the table is not there any more.
+                self.keybinds.retain(|bound| !related(bound));
+                self.keybinds.push(BoundSequence {
+                    steps,
+                    file: file.map(Path::to_path_buf),
+                    line: number,
+                    action,
+                });
             }
             None => {}
         }

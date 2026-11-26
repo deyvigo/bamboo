@@ -59,6 +59,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H6.5 Reflow | [H6.5-reflow](H6.5-reflow/spec.md) | Verificada |
 | H7.1 Atajos por defecto | [H7.1-default-keybinds](H7.1-default-keybinds/spec.md) | Verificada |
 | H7.2 Redefinición | [H7.2-keybind-config](H7.2-keybind-config/spec.md) | Verificada |
+| H7.3 Secuencias leader | [H7.3-key-sequences](H7.3-key-sequences/spec.md) | Verificada |
 
 ### Estados
 

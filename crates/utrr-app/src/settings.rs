@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning};
 use utrr_font::{Feature, Weights};
@@ -35,6 +36,9 @@ pub struct Settings {
     /// The keybindings: the defaults with the lines of `keybind` applied. It is built
     /// again with each reload and shared.
     pub keybinds: Arc<Keybinds>,
+    /// How long a sequence of shortcuts waits for its next step (`keybind-sequence-timeout`);
+    /// `None` waits for ever.
+    pub sequence_timeout: Option<Duration>,
     /// The background of the selected cells (`selection-background`).
     pub selection: Rgb,
     /// Horizontal and vertical window padding, in points.
@@ -126,6 +130,15 @@ pub fn window_title_with_fonts(
     }
 }
 
+/// The title of the window while a sequence of shortcuts waits for its next step: the title
+/// there is, then `·` and the steps pressed (`ctrl+a …`). Without a sequence it is `base`.
+pub fn title_with_sequence(base: &str, pending: Option<&str>) -> String {
+    match pending {
+        Some(steps) => format!("{base} · {steps}"),
+        None => base.to_string(),
+    }
+}
+
 /// The smallest and the largest size the font keybindings reach, in points.
 pub const MIN_FONT_SIZE_PT: f32 = 6.0;
 pub const MAX_FONT_SIZE_PT: f32 = 72.0;
@@ -167,6 +180,8 @@ pub struct Changes {
     pub paste_warn: bool,
     /// The table of keybindings.
     pub keybinds: bool,
+    /// How long a sequence of shortcuts waits.
+    pub sequence_timeout: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -208,6 +223,7 @@ impl Settings {
                 || self.scrollback_limit != new.scrollback_limit,
             paste_warn: self.paste_warn_lines != new.paste_warn_lines,
             keybinds: self.keybinds != new.keybinds,
+            sequence_timeout: self.sequence_timeout != new.sequence_timeout,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -241,6 +257,8 @@ impl Settings {
             scrollback_lines: config.scrollback_lines as usize,
             scrollback_limit: usize::try_from(config.scrollback_limit).unwrap_or(usize::MAX),
             paste_warn_lines: config.paste_warn_lines as usize,
+            sequence_timeout: Some(config.keybind_sequence_timeout)
+                .filter(|timeout| !timeout.is_zero()),
             keybinds: Arc::new(Keybinds::with_directives(
                 Keybinds::defaults(Platform::current()),
                 &config.keybinds,
@@ -764,6 +782,7 @@ mod tests {
                 scrollback: false,
                 paste_warn: false,
                 keybinds: false,
+                sequence_timeout: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,
@@ -993,6 +1012,63 @@ mod tests {
         assert_eq!(
             settings.keybinds.get(&trigger("cmd+l"), false),
             Some(&Action::Paste)
+        );
+    }
+
+    // --- sequences of shortcuts (H7.3) ---
+
+    #[test]
+    fn the_sequence_timeout_comes_from_the_file() {
+        assert_eq!(
+            settings("").sequence_timeout,
+            Some(Duration::from_millis(1000))
+        );
+        assert_eq!(
+            settings("keybind-sequence-timeout = 2s\n").sequence_timeout,
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            settings("keybind-sequence-timeout = 0\n").sequence_timeout,
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_timeout_or_a_new_sequence_is_a_change() {
+        let base = settings("");
+        let changes = base.diff(&settings("keybind-sequence-timeout = 3s\n"));
+        assert_eq!(
+            changes,
+            Changes {
+                sequence_timeout: true,
+                ..Changes::default()
+            }
+        );
+        let changes = base.diff(&settings("keybind = ctrl+a>c=copy\n"));
+        assert_eq!(
+            changes,
+            Changes {
+                keybinds: true,
+                ..Changes::default()
+            }
+        );
+        assert!(
+            base.diff(&settings("keybind-sequence-timeout = 1000ms\n"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_title_shows_the_sequence_that_waits() {
+        assert_eq!(title_with_sequence("uTrr", None), "uTrr");
+        assert_eq!(
+            title_with_sequence("uTrr", Some("ctrl+a …")),
+            "uTrr · ctrl+a …"
+        );
+        let errors = "uTrr: configuration error, line 2: unknown key `x`";
+        assert_eq!(
+            title_with_sequence(errors, Some("ctrl+a ctrl+b …")),
+            format!("{errors} · ctrl+a ctrl+b …")
         );
     }
 }
