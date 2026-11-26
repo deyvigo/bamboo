@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h88-estilo-de-la-barra)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 La barra de pestañas deja de ser una fila de celdas y se dibuja en píxeles: pestañas con las esquinas redondeadas, la activa con el borde resaltado, el título centrado con el atajo de la pestaña a su derecha y una `×` para cerrarla al pasar el ratón, y el `+` a la derecha del todo. Con muchas pestañas la barra se desplaza con suavidad: las que salen por un borde se apilan en él y la activa se queda fija en el borde. Sustituye las flechas ` ‹ ` ` › ` y el desplazamiento de pestaña en pestaña de [H8.7](../H8.7-many-tabs/spec.md).
@@ -47,15 +47,15 @@ La barra de pestañas deja de ser una fila de celdas y se dibuja en píxeles: pe
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Título de la ventana | R14b | Manual: cambiar de pestaña, lanzar un programa que ponga título, renombrar | Pendiente |
-| Colores y opacidad de la barra en el `.conf` | R8b | Tests de las claves (leer, mostrar, restablecer, valores no válidos), de `Settings` (cambio de colores) y de `BarColors` con estilo (ventana translúcida y opaca). Manual: cambiar las tres claves con la app abierta | Pendiente |
-| Pestañas redondeadas; activa con borde, inactivas sin nada | R7, R8 | Tests de la barra (fondo de la activa con esquinas, borde, inactivas del color de la barra). Tests de la opacidad de la barra con `background-opacity`. Manual: tema claro y oscuro, con `background-opacity` | Pendiente |
-| Animación al abrir y cerrar | R10b | Tests de `transition` (crece desde el centro, encoge y se desvanece, las demás se deslizan, termina en la disposición). Manual: `cmd+t` y `cmd+w` | Pendiente |
-| Título centrado, atajo a la derecha, `×` al pasar el ratón | R9, R12, R14 | Tests de `trigger_for` y `symbols`. Tests de la disposición del texto (centrado, atajo, sin atajo en una estrecha, `×` solo con hover). Manual: pasar el ratón y cerrar con la `×`, con y sin programa en marcha | Pendiente |
-| Desplazamiento con pilas y la activa fija | R1 a R6, R10, R11, R13 | Tests de `TabStrip` (una pestaña ocupa todo el ancho; sin desborde; pilas contra el borde sin asomar; orden delante/detrás; activa fija en los dos bordes y las demás parándose a su lado; `visible`; `hit` de pestaña, `×`, pilas y `+`; `scroll_showing`). Manual: 30 pestañas; rueda, trackpad, `cmd+1`/`cmd+9`, `cmd+t`, reducir la ventana | Pendiente |
-| `+` a la derecha del todo | R1, R15 | Tests de `TabStrip` (el `+` pegado al margen con 1 y con 30 pestañas) | Pendiente |
-| Documentación | R16 | `interfaz.md`, `memoria.md`, tabla de specs | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Título de la ventana | R14b | Manual: cambiar de pestaña, lanzar un programa que ponga título, renombrar | Cumplido |
+| Colores y opacidad de la barra en el `.conf` | R8b | Tests de las claves (leer, mostrar, restablecer, valores no válidos), de `Settings` (cambio de colores) y de `BarColors` con estilo (ventana translúcida y opaca). Manual: cambiar las tres claves con la app abierta | Cumplido |
+| Pestañas redondeadas; activa con borde, inactivas sin nada | R7, R8 | Tests de la barra (fondo de la activa con esquinas, borde, inactivas del color de la barra). Tests de la opacidad de la barra con `background-opacity`. Manual: tema claro y oscuro, con `background-opacity` | Cumplido |
+| Animación al abrir y cerrar | R10b | Tests de `transition` (crece desde el centro, encoge y se desvanece, las demás se deslizan, termina en la disposición). Manual: `cmd+t` y `cmd+w` | Cumplido |
+| Título centrado, atajo a la derecha, `×` al pasar el ratón | R9, R12, R14 | Tests de `trigger_for` y `symbols`. Tests de la disposición del texto (centrado, atajo, sin atajo en una estrecha, `×` solo con hover). Manual: pasar el ratón y cerrar con la `×`, con y sin programa en marcha | Cumplido |
+| Desplazamiento con pilas y la activa fija | R1 a R6, R10, R11, R13 | Tests de `TabStrip` (una pestaña ocupa todo el ancho; sin desborde; pilas contra el borde sin asomar; orden delante/detrás; activa fija en los dos bordes y las demás parándose a su lado; `visible`; `hit` de pestaña, `×`, pilas y `+`; `scroll_showing`). Manual: 30 pestañas; rueda, trackpad, `cmd+1`/`cmd+9`, `cmd+t`, reducir la ventana | Cumplido |
+| `+` a la derecha del todo | R1, R15 | Tests de `TabStrip` (el `+` pegado al margen con 1 y con 30 pestañas) | Cumplido |
+| Documentación | R16 | `interfaz.md`, `memoria.md`, tabla de specs | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
 1. **Píxeles en lugar de celdas**: las esquinas redondeadas, el título centrado y el desplazamiento suave no caben en una rejilla. La disposición sigue siendo una función pura de `utrr-ui` que comparten el renderer y el clic, ahora en `f32`.

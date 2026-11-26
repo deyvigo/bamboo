@@ -8,4 +8,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: animación, hover, `×`, pilas (R13 a R15)
 - [x] Documentación (R16)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual
