@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h84-títulos)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Cada pestaña muestra un título útil en lugar del nombre de la shell ([H8.1](../H8.1-open-tabs/spec.md) R9), como en Ghostty: en el prompt, el que forma `tab-title-format` (defecto `{process} · {cwd}`, que ahí es solo el directorio); con un programa en marcha, el título que este pone con OSC 0/2 (con oh-my-zsh, la línea de órdenes entera) o, si no pone ninguno, el formato con su nombre. El título se actualiza solo cuando cambia.
@@ -38,10 +38,10 @@ Cada pestaña muestra un título útil en lugar del nombre de la shell ([H8.1](.
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| El título sigue `tab-title-format` | R2 a R4, R6, R7 | Tests de `TitleFormat`: variables, desconocida, llaves sueltas, `~`, vacío. Tests de `utrr-config`: la clave (defecto, inválida, `+show-config`, plantilla, fuera de `PENDING`). Tests de `utrr-pty`: con la shell en el prompt da la shell y su directorio; tras `cd /tmp` el directorio cambia; con `sleep` da `sleep`. Manual: `vim`, `cargo run` y `cd` se ven en la pestaña; `tab-title-format = {index}: {process}` al guardar; una pestaña en segundo plano con `sleep 2; cd /tmp` cambia sola | Pendiente |
-| Se actualiza con OSC 0/2 | R1, R5 | Tests de `utrr-term`: OSC 0 y 2 con `BEL` y `ST`, `;` dentro, vacío, control, longitud, UTF-8 inválido, OSC 1 frente a OSC 2, `ESC c`. Tests de la regla de R5. Manual: con oh-my-zsh, una pestaña nueva muestra `usuario@máquina:~` y tras el primer comando (`cd`) la ruta; `caffeinate -d` y `sleep 3` se ven enteros; `printf '\e]0;hola\a'; sleep 3` muestra «hola» mientras dura; con `tab-title-format = {title} ({process})` | Pendiente |
-| Documentación | R8 | `configuracion.md`, `interfaz.md`, `utrr.conf`, `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| El título sigue `tab-title-format` | R2 a R4, R6, R7 | Tests de `TitleFormat`: variables, desconocida, llaves sueltas, `~`, vacío. Tests de `utrr-config`: la clave (defecto, inválida, `+show-config`, plantilla, fuera de `PENDING`). Tests de `utrr-pty`: con la shell en el prompt da la shell y su directorio; tras `cd /tmp` el directorio cambia; con `sleep` da `sleep`. Manual: `vim`, `cargo run` y `cd` se ven en la pestaña; `tab-title-format = {index}: {process}` al guardar; una pestaña en segundo plano con `sleep 2; cd /tmp` cambia sola | Cumplido |
+| Se actualiza con OSC 0/2 | R1, R5 | Tests de `utrr-term`: OSC 0 y 2 con `BEL` y `ST`, `;` dentro, vacío, control, longitud, UTF-8 inválido, OSC 1 frente a OSC 2, `ESC c`. Tests de la regla de R5. Manual: con oh-my-zsh, una pestaña nueva muestra `usuario@máquina:~` y tras el primer comando (`cd`) la ruta; `caffeinate -d` y `sleep 3` se ven enteros; `printf '\e]0;hola\a'; sleep 3` muestra «hola» mientras dura; con `tab-title-format = {title} ({process})` | Cumplido |
+| Documentación | R8 | `configuracion.md`, `interfaz.md`, `utrr.conf`, `memoria.md` | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
 1. **Como Ghostty: en el prompt el formato, con un programa su título** (aprobada por el usuario al verificar, en lugar de «el OSC manda siempre salvo `{title}`»). Con oh-my-zsh, que pone `usuario@máquina:~` en cada prompt, la pestaña llenaba con el usuario y la máquina; Ghostty muestra la ruta porque su integración con la shell pone ella misma el título. uTrr lo consigue sin integración, sabiendo si la shell está en primer plano. Quien quiera el título de la shell también en el prompt lo escribe con `{title}`. Como en Ghostty, el primer prompt de una pestaña sí muestra el título de la shell (el usuario lo pidió al verificar): uTrr sabe que se ha entrado una orden porque escribe en la shell el fin de línea.

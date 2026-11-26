@@ -67,7 +67,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H8.1 Abrir pestañas | [H8.1-open-tabs](H8.1-open-tabs/spec.md) | Verificada |
 | H8.2 Cerrar pestañas | [H8.2-close-tabs](H8.2-close-tabs/spec.md) | Verificada |
 | H8.3 Cambiar de pestaña | [H8.3-switch-tabs](H8.3-switch-tabs/spec.md) | Verificada |
-| H8.4 Títulos | [H8.4-tab-titles](H8.4-tab-titles/spec.md) | En curso |
+| H8.4 Títulos | [H8.4-tab-titles](H8.4-tab-titles/spec.md) | Verificada |
 
 ### Estados
 
