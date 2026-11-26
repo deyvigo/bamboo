@@ -6,6 +6,16 @@ pub fn scaled_padding(padding_pt: (f32, f32), scale_factor: f64) -> (u32, u32) {
     (scale(padding_pt.0), scale(padding_pt.1))
 }
 
+/// The height of the tab bar in physical pixels: `tab_bar_pt` points at the display's
+/// scale, but never shorter than a cell. `0` (no bar) when `tab_bar_pt` is not positive.
+pub fn tab_bar_height(tab_bar_pt: f32, scale_factor: f64, metrics: CellMetrics) -> u32 {
+    if tab_bar_pt <= 0.0 {
+        return 0;
+    }
+    let scaled = (f64::from(tab_bar_pt) * scale_factor).round().max(0.0) as u32;
+    scaled.max(metrics.height)
+}
+
 /// The window size in physical pixels that fits a grid exactly, padding included.
 pub fn grid_pixel_size(
     metrics: CellMetrics,
@@ -113,6 +123,14 @@ mod tests {
     fn dimensions_never_drop_below_one() {
         assert_eq!(grid_dimensions((10, 10), METRICS, (16, 12)), (1, 1));
         assert_eq!(grid_dimensions((0, 0), METRICS, (0, 0)), (1, 1));
+    }
+
+    #[test]
+    fn the_tab_bar_scales_and_is_never_shorter_than_a_cell() {
+        assert_eq!(tab_bar_height(32.0, 1.0, METRICS), 33, "the cell is taller");
+        assert_eq!(tab_bar_height(32.0, 2.0, METRICS), 64);
+        assert_eq!(tab_bar_height(32.0, 1.5, METRICS), 48);
+        assert_eq!(tab_bar_height(0.0, 2.0, METRICS), 0, "no bar");
     }
 
     #[test]

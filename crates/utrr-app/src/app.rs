@@ -4,18 +4,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::shared::{self, Shared};
 use utrr_font::Font;
 use utrr_input::{
     Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome, Sequencer,
     Trigger,
 };
-use utrr_pty::{Pty, Size, SpawnOptions};
 use utrr_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
-    scaled_padding,
+    scaled_padding, tab_bar_height,
 };
-use utrr_term::{Processor, SelectionMove, Terminal};
+use utrr_term::{SelectionMove, Terminal};
+use utrr_ui::{Hit, TabStrip, Tabs};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -33,6 +32,7 @@ use crate::dialog;
 use crate::notices::Notices;
 use crate::paste;
 use crate::pointer::{self, Pointer, Selector};
+use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
     window_title_with_fonts,
@@ -46,6 +46,10 @@ const INITIAL_COLS: usize = 80;
 const MIN_ROWS: usize = 10;
 const MIN_COLS: usize = 40;
 
+/// The height of the tab bar, in points, until `tab-bar-height` exists (H8.8). It is the
+/// default of that setting.
+const TAB_BAR_PT: f32 = 32.0;
+
 /// Window size in logical pixels before the font is known; it is fitted to the initial
 /// grid right away.
 const PROVISIONAL_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
@@ -57,17 +61,16 @@ const CONFIG_QUIET: Duration = Duration::from_millis(50);
 /// Events sent to the event loop from other threads.
 #[derive(Debug)]
 pub enum UserEvent {
-    /// The shell wrote output and the screen needs redrawing.
-    Output,
-    /// The shell process ended; the window closes with it.
-    ShellExited(Option<ExitStatus>),
+    /// The shell of a session wrote output, and the screen needs redrawing if it is the
+    /// one shown.
+    Output(SessionId),
+    /// The shell of a session ended: its tab closes, and the window with the last one.
+    ShellExited(SessionId, Option<ExitStatus>),
     /// The configuration file changed. The reload waits for [`CONFIG_QUIET`] to pass.
     ConfigChanged,
     /// `SIGUSR2`: read the configuration again right away.
     ReloadConfig,
 }
-
-type SharedTerminal = Arc<Shared>;
 
 fn lock(terminal: &SharedTerminal) -> MutexGuard<'_, Terminal> {
     terminal.lock()
@@ -83,10 +86,13 @@ struct Gui {
     missing_fonts: Vec<String>,
     main_config: Option<PathBuf>,
     renderer: Renderer,
+    /// The sessions of the window, one per tab.
+    tabs: Tabs<Session>,
+    /// The terminal of the active tab, the one drawn and typed into.
     terminal: SharedTerminal,
-    /// Set while an `Output` event is queued, so output bursts wake the loop once.
-    output_pending: Arc<AtomicBool>,
-    pty: Pty,
+    /// The id the next session gets.
+    next_session: SessionId,
+    proxy: EventLoopProxy<UserEvent>,
     /// What the configuration gave, to see what a reload changes. Its `font_size_pt` is
     /// the size in use, which the font keybindings can change.
     settings: Settings,
@@ -103,7 +109,7 @@ struct Gui {
     /// Set while a `ConfigChanged` event is queued, so a burst wakes the loop once.
     config_pending: Arc<AtomicBool>,
     config_debounce: Debounce,
-    /// The `(rows, cols)` the terminal, the renderer and the PTY currently have.
+    /// The `(rows, cols)` the renderer has, and the terminal and the PTY of the active tab.
     grid: (usize, usize),
     modifiers: ModifiersState,
     /// Which `option` keys are held, to tell the left one from the right one.
@@ -119,6 +125,8 @@ struct Gui {
     pointer: Pointer,
     /// The state of the selection gesture of the left button.
     selector: Selector,
+    /// A button went down on the tab bar: its release is the bar's too.
+    bar_press: bool,
     clipboard: SystemClipboard,
 }
 
@@ -143,10 +151,11 @@ impl Gui {
 
         // Size the window to fit the grid exactly, now that the cell size is known.
         let (font, missing_fonts) = load_font(settings, scale_factor)?;
-        let size = initial_window_size(&font, scale_factor, settings.padding_pt);
+        let bar = tab_bar_height(TAB_BAR_PT, scale_factor, font.cell_metrics());
+        let size = initial_window_size(&font, scale_factor, settings.padding_pt, bar);
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
-            (size.width, size.height),
+            (size.width, size.height.saturating_sub(bar)),
             font.cell_metrics(),
             scaled_padding(settings.padding_pt, scale_factor),
         );
@@ -176,6 +185,7 @@ impl Gui {
                 selection: settings.selection,
                 palette: settings.palette.clone(),
                 opacity: settings.opacity,
+                tab_bar_pt: TAB_BAR_PT,
             },
         )?;
         appearance::set_background(&window, settings.background, settings.opacity);
@@ -187,20 +197,16 @@ impl Gui {
         renderer.set_blink_style(settings.blink_style);
         renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
-        let mut terminal = Terminal::new(rows, cols);
-        terminal.set_scrollback_lines(settings.scrollback_lines);
-        terminal.set_scrollback_limit(settings.scrollback_limit);
-        terminal.set_default_cursor_style(settings.cursor_style);
-        // What the terminal needs to answer the queries of the programs.
-        terminal.set_default_colors(
-            color_bytes(settings.foreground),
-            color_bytes(settings.background),
-        );
         let cell = renderer.cell_metrics();
-        terminal.set_cell_pixels(cell.width, cell.height);
-        let terminal: SharedTerminal = Arc::new(Shared::new(terminal));
-        let output_pending = Arc::new(AtomicBool::new(false));
-        let pty = spawn_shell(&terminal, &output_pending, proxy.clone(), (rows, cols))?;
+        let first = Session::spawn(
+            0,
+            settings,
+            (cell.width, cell.height),
+            (rows, cols),
+            proxy.clone(),
+        )?;
+        let terminal = Arc::clone(&first.terminal);
+        renderer.set_tab_bar(&[first.label.as_str()], 0);
         let config_pending = Arc::new(AtomicBool::new(false));
         let config_watcher = start_config_watch(&proxy, &config_pending, config_files);
 
@@ -214,9 +220,10 @@ impl Gui {
             missing_fonts,
             main_config,
             renderer,
+            tabs: Tabs::new(first),
             terminal,
-            output_pending,
-            pty,
+            next_session: 1,
+            proxy,
             settings: settings.clone(),
             config_font_size: settings.font_size_pt,
             sequencer: Sequencer::new(),
@@ -240,6 +247,7 @@ impl Gui {
             position: (0.0, 0.0),
             pointer: Pointer::default(),
             selector: Selector::default(),
+            bar_press: false,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
@@ -254,8 +262,23 @@ impl Gui {
             MIN_COLS,
             self.renderer.padding(),
         );
+        let height = height + self.renderer.tab_bar_height();
         self.window
             .set_min_inner_size(Some(PhysicalSize::new(width, height)));
+    }
+
+    /// Runs `apply` on the terminal of every tab: what the configuration says about them
+    /// reaches the tabs in the background too.
+    fn each_terminal(&self, mut apply: impl FnMut(&mut Terminal)) {
+        for session in self.tabs.iter() {
+            apply(&mut lock(&session.terminal));
+        }
+    }
+
+    /// Gives every terminal the size of a cell in pixels, for the programs that ask.
+    fn share_cell_pixels(&self) {
+        let cell = self.renderer.cell_metrics();
+        self.each_terminal(|terminal| terminal.set_cell_pixels(cell.width, cell.height));
     }
 
     /// Reads the configuration again and applies what changed. A file that is missing or
@@ -361,8 +384,7 @@ impl Gui {
                 }
                 Err(error) => tracing::warn!(%error, "keeping the font in use"),
             }
-            let cell = self.renderer.cell_metrics();
-            lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
+            self.share_cell_pixels();
         } else {
             if changes.font_metrics {
                 self.renderer
@@ -375,8 +397,7 @@ impl Gui {
                 self.renderer.set_font_weights(new.font_weights);
             }
             if changes.font_size || changes.font_metrics || changes.font_weight {
-                let cell = self.renderer.cell_metrics();
-                lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
+                self.share_cell_pixels();
             }
             if changes.font_features {
                 self.renderer.set_font_features(&new.font_features);
@@ -394,8 +415,8 @@ impl Gui {
                 new.palette.clone(),
             );
             self.renderer.set_selection_color(new.selection);
-            lock(&self.terminal)
-                .set_default_colors(color_bytes(new.foreground), color_bytes(new.background));
+            let colors = (color_bytes(new.foreground), color_bytes(new.background));
+            self.each_terminal(|terminal| terminal.set_default_colors(colors.0, colors.1));
         }
         if changes.padding {
             self.renderer.set_padding_pt(new.padding_pt);
@@ -413,12 +434,13 @@ impl Gui {
             appearance::set_blur(&self.window, new.blur);
         }
         if changes.scrollback {
-            let mut terminal = lock(&self.terminal);
-            terminal.set_scrollback_lines(new.scrollback_lines);
-            terminal.set_scrollback_limit(new.scrollback_limit);
+            self.each_terminal(|terminal| {
+                terminal.set_scrollback_lines(new.scrollback_lines);
+                terminal.set_scrollback_limit(new.scrollback_limit);
+            });
         }
         if changes.cursor_style {
-            lock(&self.terminal).set_default_cursor_style(new.cursor_style);
+            self.each_terminal(|terminal| terminal.set_default_cursor_style(new.cursor_style));
             self.restart_blink();
         }
         if changes.blink_style {
@@ -457,8 +479,11 @@ impl Gui {
             let size = (terminal.rows(), terminal.cols());
             if size != self.grid {
                 self.renderer.resize_grid(size.0, size.1);
-                if let Err(error) = self.pty.resize(pty_size(size.0, size.1)) {
-                    tracing::warn!(%error, "failed to resize the shell's terminal");
+                if let Some(session) = self.tabs.active_mut() {
+                    if let Err(error) = session.pty.resize(pty_size(size.0, size.1)) {
+                        tracing::warn!(%error, "failed to resize the shell's terminal");
+                    }
+                    session.grid = size;
                 }
                 self.grid = size;
                 tracing::info!(
@@ -480,8 +505,7 @@ impl Gui {
     /// The window keeps its size; the grid gets more or fewer cells instead.
     fn scale_factor_changed(&mut self, scale_factor: f64) {
         self.renderer.set_scale_factor(scale_factor);
-        let cell = self.renderer.cell_metrics();
-        lock(&self.terminal).set_cell_pixels(cell.width, cell.height);
+        self.share_cell_pixels();
         self.update_min_window_size();
         self.sync_size();
     }
@@ -505,18 +529,21 @@ impl Gui {
             return;
         }
         let (rows, cols) = grid_dimensions(
-            (size.width, size.height),
+            (
+                size.width,
+                size.height.saturating_sub(self.renderer.tab_bar_height()),
+            ),
             self.renderer.cell_metrics(),
             self.renderer.padding(),
         );
         if (rows, cols) == self.grid {
             return;
         }
-        lock(&self.terminal).resize(rows, cols);
-        self.renderer.resize_grid(rows, cols);
-        if let Err(error) = self.pty.resize(pty_size(rows, cols)) {
-            tracing::warn!(%error, "failed to resize the shell's terminal");
+        // Only the active tab: the others take the size when they are shown again.
+        if let Some(session) = self.tabs.active_mut() {
+            session.resize((rows, cols));
         }
+        self.renderer.resize_grid(rows, cols);
         self.grid = (rows, cols);
         tracing::info!(rows, cols, "terminal resized");
     }
@@ -580,19 +607,134 @@ impl Gui {
         self.window.request_redraw();
     }
 
-    /// Writes to the shell the replies to the queries the program made (device
-    /// attributes, cursor position, colors). It happens on this thread and not on the one
-    /// that reads the shell, which must never wait on a program that does not read.
-    fn flush_replies(&self) {
-        let replies = lock(&self.terminal).take_replies();
-        if !replies.is_empty() {
-            self.write_to_shell(&replies);
+    /// Writes to the shell of the active tab.
+    fn write_to_shell(&self, bytes: &[u8]) {
+        if let Some(session) = self.tabs.active() {
+            session.write_all(bytes);
         }
     }
 
-    fn write_to_shell(&self, bytes: &[u8]) {
-        if let Err(error) = self.pty.write_all(bytes) {
-            tracing::warn!(%error, "failed to write to the shell");
+    /// The session `id` wrote output: its replies go to its shell, and the frame is drawn
+    /// again only if it is the one shown.
+    fn session_output(&mut self, id: SessionId) {
+        let Some(index) = self.tabs.position(|session| session.id == id) else {
+            return;
+        };
+        if let Some(session) = self.tabs.get(index) {
+            // The flag goes down before the replies are taken, so a reply left by the
+            // reader right after raises a new event instead of being lost.
+            session.output_pending.store(false, Ordering::Release);
+            session.flush_replies();
+        }
+        if index == self.tabs.active_index() {
+            self.restart_blink();
+            self.window.request_redraw();
+        }
+    }
+
+    /// Opens a tab with a new shell at the end and shows it. If the shell cannot start,
+    /// the tabs stay as they were.
+    fn new_tab(&mut self) {
+        let id = self.next_session;
+        self.next_session += 1;
+        let cell = self.renderer.cell_metrics();
+        let session = match Session::spawn(
+            id,
+            &self.settings,
+            (cell.width, cell.height),
+            self.grid,
+            self.proxy.clone(),
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                tracing::warn!(%error, "could not open a tab");
+                return;
+            }
+        };
+        let previous = self.tabs.active_index();
+        self.tabs.push(session);
+        self.show_active_tab(Some(previous));
+    }
+
+    /// Shows the tab at `index`, if it is not the one shown.
+    fn activate_tab(&mut self, index: usize) {
+        let previous = self.tabs.active_index();
+        if index != previous && self.tabs.activate(index) {
+            self.show_active_tab(Some(previous));
+        }
+    }
+
+    /// The shell of the session `id` ended: its tab closes. Returns whether any tab is
+    /// left.
+    fn close_session(&mut self, id: SessionId) -> bool {
+        let Some(index) = self.tabs.position(|session| session.id == id) else {
+            return !self.tabs.is_empty();
+        };
+        let was_active = index == self.tabs.active_index();
+        // Its shell has exited, so dropping the session does not wait for it.
+        drop(self.tabs.remove(index));
+        if self.tabs.is_empty() {
+            return false;
+        }
+        if was_active {
+            self.show_active_tab(None);
+        } else {
+            self.refresh_tab_bar();
+        }
+        true
+    }
+
+    /// Draws and types into the tab that just became active. `previous` is the index of
+    /// the one shown before, if it is still open.
+    ///
+    /// A tab that was in the background takes the size of the grid now, once. With the
+    /// focus in the window, the tab left and the tab shown learn it if they asked
+    /// (`?1004`).
+    fn show_active_tab(&mut self, previous: Option<usize>) {
+        self.cancel_sequence();
+        if self.focused
+            && let Some(session) = previous.and_then(|index| self.tabs.get(index))
+        {
+            report_focus(session, false);
+        }
+        let grid = self.grid;
+        let Some(session) = self.tabs.active_mut() else {
+            return;
+        };
+        session.resize(grid);
+        self.terminal = Arc::clone(&session.terminal);
+        if self.focused {
+            report_focus(session, true);
+        }
+        self.pointer = Pointer::default();
+        self.selector = Selector::default();
+        self.renderer.invalidate();
+        self.refresh_tab_bar();
+        self.restart_blink();
+        self.window.request_redraw();
+    }
+
+    /// Gives the renderer the tabs as they are now.
+    fn refresh_tab_bar(&mut self) {
+        let labels: Vec<&str> = self
+            .tabs
+            .iter()
+            .map(|session| session.label.as_str())
+            .collect();
+        self.renderer.set_tab_bar(&labels, self.tabs.active_index());
+        self.window.request_redraw();
+    }
+
+    /// The left button went down on the tab bar: a tab becomes active, or the `+` opens
+    /// one.
+    fn tab_bar_click(&mut self) {
+        let width = self.renderer.cell_metrics().width.max(1);
+        let col = (self.position.0.max(0.0) / f64::from(width)) as usize;
+        let columns = self.window.inner_size().width.div_ceil(width) as usize;
+        match TabStrip::layout(self.tabs.len(), columns).hit(col) {
+            Some(Hit::Tab(index)) => self.activate_tab(index),
+            Some(Hit::NewTab) => self.new_tab(),
+            None => {}
         }
     }
 
@@ -759,6 +901,7 @@ impl Gui {
             Action::ClearScreen => self.clear_screen(),
             Action::ReloadConfig => self.reload_config(),
             Action::ToggleFullscreen => self.toggle_fullscreen(),
+            Action::NewTab => self.new_tab(),
             Action::Search | Action::OpenConfig => {
                 tracing::debug!(?action, "action not implemented yet");
             }
@@ -839,7 +982,7 @@ impl Gui {
         pointer::cell_at(
             self.position,
             (cell.width, cell.height),
-            self.renderer.padding(),
+            self.renderer.grid_origin(),
             self.grid,
         )
     }
@@ -860,7 +1003,7 @@ impl Gui {
             let (cell, edge) = pointer::drag_target(
                 self.position,
                 (metrics.width, metrics.height),
-                self.renderer.padding(),
+                self.renderer.grid_origin(),
                 self.grid,
             );
             if pointer::drag_selection(&mut lock(&self.terminal), cell, edge) {
@@ -881,6 +1024,23 @@ impl Gui {
             winit::event::MouseButton::Right => MouseButton::Right,
             _ => return,
         };
+        // The bar takes its clicks: they neither select nor reach the program.
+        match state {
+            ElementState::Pressed
+                if self.position.1 < f64::from(self.renderer.tab_bar_height()) =>
+            {
+                self.bar_press = true;
+                if button == MouseButton::Left {
+                    self.tab_bar_click();
+                }
+                return;
+            }
+            ElementState::Released if self.bar_press => {
+                self.bar_press = false;
+                return;
+            }
+            _ => {}
+        }
         if button == MouseButton::Left {
             self.select_with_left(state);
         }
@@ -993,21 +1153,24 @@ fn winit_option_as_alt(setting: OptionAsMeta) -> OptionAsAlt {
 }
 
 /// The window size that fits the initial grid and its padding exactly.
+/// The window size that fits the initial grid, its padding and the tab bar of `bar`
+/// pixels exactly.
 fn initial_window_size(
     font: &Font,
     scale_factor: f64,
     padding_pt: (f32, f32),
+    bar: u32,
 ) -> PhysicalSize<u32> {
     let padding = scaled_padding(padding_pt, scale_factor);
     let (width, height) = grid_pixel_size(font.cell_metrics(), INITIAL_ROWS, INITIAL_COLS, padding);
-    PhysicalSize::new(width, height)
+    PhysicalSize::new(width, height + bar)
 }
 
-fn pty_size(rows: usize, cols: usize) -> Size {
-    let clamp = |value: usize| u16::try_from(value).unwrap_or(u16::MAX);
-    Size {
-        rows: clamp(rows),
-        cols: clamp(cols),
+/// Tells the program of `session` that it gained or lost the focus, if it asked to know.
+fn report_focus(session: &Session, focused: bool) {
+    let modes = session.terminal.lock().input_modes();
+    if let Some(report) = pointer::focus_bytes(focused, modes) {
+        session.write_all(report);
     }
 }
 
@@ -1018,37 +1181,6 @@ fn log_shell_exit(status: Option<ExitStatus>) {
         Some(status) => tracing::warn!(%status, "shell exited with a failure"),
         None => tracing::warn!("shell exited with an unknown status"),
     }
-}
-
-/// Starts the user's shell and feeds its output into `terminal`.
-fn spawn_shell(
-    terminal: &SharedTerminal,
-    output_pending: &Arc<AtomicBool>,
-    proxy: EventLoopProxy<UserEvent>,
-    (rows, cols): (usize, usize),
-) -> anyhow::Result<Pty> {
-    let mut options = SpawnOptions::default_shell();
-    options.size = pty_size(rows, cols);
-
-    let terminal = Arc::clone(terminal);
-    let pending = Arc::clone(output_pending);
-    let data_proxy = proxy.clone();
-    let mut processor = Processor::new();
-    let pty = Pty::spawn(
-        &options,
-        move |bytes| {
-            shared::parse(&terminal, &mut processor, bytes);
-            if !pending.swap(true, Ordering::AcqRel) {
-                // The event loop may already be gone when the window was closed first.
-                let _ = data_proxy.send_event(UserEvent::Output);
-            }
-        },
-        move |status| {
-            let _ = proxy.send_event(UserEvent::ShellExited(status));
-        },
-    )?;
-    tracing::info!(shell = ?options.program, pid = pty.pid(), "shell started");
-    Ok(pty)
 }
 
 /// `F1` to `F12` as a number.
@@ -1167,10 +1299,6 @@ fn watched_paths(files: &[PathBuf]) -> Vec<PathBuf> {
     paths
 }
 
-fn color_bytes(color: utrr_render::Rgb) -> [u8; 3] {
-    [color.r, color.g, color.b]
-}
-
 /// Starts watching the configuration file, and `SIGUSR2` as a way to reload by hand.
 /// Neither is essential: without them the configuration is read only at startup.
 fn start_config_watch(
@@ -1259,10 +1387,14 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::ShellExited(status) => {
+            UserEvent::ShellExited(id, status) => {
                 log_shell_exit(status);
-                // Dropping the `Gui` on the way out cleans up what the shell left behind.
-                event_loop.exit();
+                let open = self.gui.as_mut().is_some_and(|gui| gui.close_session(id));
+                if !open {
+                    // Dropping the `Gui` on the way out cleans up what the shells left
+                    // behind.
+                    event_loop.exit();
+                }
             }
             UserEvent::ConfigChanged => {
                 if let Some(gui) = self.gui.as_mut() {
@@ -1280,14 +1412,9 @@ impl ApplicationHandler<UserEvent> for App {
                     gui.reload_config();
                 }
             }
-            UserEvent::Output => {
+            UserEvent::Output(id) => {
                 if let Some(gui) = self.gui.as_mut() {
-                    // The flag goes down before the replies are taken, so a reply left by
-                    // the reader right after raises a new event instead of being lost.
-                    gui.output_pending.store(false, Ordering::Release);
-                    gui.flush_replies();
-                    gui.restart_blink();
-                    gui.window.request_redraw();
+                    gui.session_output(id);
                 }
             }
         }

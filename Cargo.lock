@@ -2138,6 +2138,7 @@ dependencies = [
  "utrr-pty",
  "utrr-render",
  "utrr-term",
+ "utrr-ui",
  "winit",
 ]
 
@@ -2189,6 +2190,7 @@ dependencies = [
  "unicode-width",
  "utrr-font",
  "utrr-term",
+ "utrr-ui",
  "wgpu",
 ]
 

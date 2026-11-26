@@ -7,6 +7,7 @@ mod dialog;
 mod notices;
 mod paste;
 mod pointer;
+mod session;
 mod settings;
 mod shared;
 mod watcher;

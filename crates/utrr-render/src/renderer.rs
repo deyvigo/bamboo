@@ -148,6 +148,30 @@ impl Renderer {
         self.grid.resize_grid(&self.device, rows, cols);
     }
 
+    /// Shows the tabs `labels` in the bar above the grid, `active` being the one drawn.
+    /// The bar is built again on the next frame only when something changed.
+    pub fn set_tab_bar(&mut self, labels: &[&str], active: usize) {
+        self.grid.set_tab_bar(labels, active);
+    }
+
+    /// The height of the tab bar in physical pixels, `0` without one. The grid starts
+    /// below it.
+    pub fn tab_bar_height(&self) -> u32 {
+        self.grid.tab_bar_height()
+    }
+
+    /// Where the first cell of the grid starts, in physical pixels: below the tab bar and
+    /// inside the padding.
+    pub fn grid_origin(&self) -> (u32, u32) {
+        self.grid.grid_origin()
+    }
+
+    /// Draws every row and the cursor again on the next frame: another terminal (the
+    /// one of another tab) is drawn from now on.
+    pub fn invalidate(&mut self) {
+        self.grid.invalidate();
+    }
+
     /// Shows a notice at the bottom right of the window, over the grid, or takes it away
     /// with `None`. It is drawn on the next frame; the grid is not rebuilt.
     pub fn set_notice(&mut self, text: Option<&str>) {

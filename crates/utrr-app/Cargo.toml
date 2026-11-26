@@ -26,4 +26,5 @@ utrr-input = { path = "../utrr-input" }
 utrr-pty = { path = "../utrr-pty" }
 utrr-render = { path = "../utrr-render" }
 utrr-term = { path = "../utrr-term" }
+utrr-ui = { path = "../utrr-ui" }
 winit.workspace = true

@@ -6,6 +6,9 @@ use crate::atlas::{BLANK_SLOT, COLOR_BIT, ColorAtlas, GlyphAtlas};
 use crate::layout::scaled_padding;
 use crate::palette::{self, Palette};
 
+mod tab_bar;
+use tab_bar::TabBar;
+
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
 /// underline color with the decorations.
 pub(crate) const INSTANCE_SIZE: usize = 20;
@@ -13,6 +16,25 @@ pub(crate) const INSTANCE_SIZE: usize = 20;
 pub(crate) const NOTICE_MAX_CELLS: usize = 32;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
 const UNIFORM_SIZE: usize = 40;
+
+/// What is drawn with each uniform block: the same shader places the cells of the grid,
+/// the background of the tab bar and its text, each from its own origin and quad size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    Grid = 0,
+    BarBackground = 1,
+    BarText = 2,
+}
+
+impl Layer {
+    const COUNT: u64 = 3;
+}
+
+/// The distance between two uniform blocks: a block rounded up to what the device needs
+/// between dynamic offsets.
+fn uniform_stride(alignment: u32) -> u32 {
+    (UNIFORM_SIZE as u32).next_multiple_of(alignment.max(1))
+}
 
 /// How the grid is drawn.
 #[derive(Clone, Debug)]
@@ -33,6 +55,9 @@ pub struct GridSettings {
     /// How much of the default background shows, from 0 to 1. Text, colored backgrounds
     /// and the cursor stay opaque.
     pub opacity: f32,
+    /// The height of the tab bar above the grid, in points; it is never shorter than a
+    /// cell. `0` draws no bar.
+    pub tab_bar_pt: f32,
 }
 
 /// Packs a color as `0xAABBGGRR`, with full opacity.
@@ -273,7 +298,9 @@ pub(crate) struct GridRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
+    /// The three uniform blocks, see [`Layer`], each at a multiple of `uniform_stride`.
     uniform_buffer: wgpu::Buffer,
+    uniform_stride: u32,
     instance_buffer: wgpu::Buffer,
     surface_size: (u32, u32),
     padding: (u32, u32),
@@ -329,6 +356,8 @@ pub(crate) struct GridRenderer {
     notice_buffer: Option<wgpu::Buffer>,
     /// Cells of `notice_buffer` to draw.
     notice_instances: u32,
+    /// The tabs above the grid.
+    tab_bar: TabBar,
     #[cfg(test)]
     stats: PrepareStats,
     /// Times the atlas was created again, as a font or scale change does.
@@ -359,6 +388,8 @@ pub(crate) struct PrepareStats {
     pub cursor_writes: usize,
     /// Writes of the notice's cells.
     pub notice_writes: usize,
+    /// Writes of the tab bar.
+    pub tab_bar_writes: usize,
 }
 
 impl GridRenderer {
@@ -374,9 +405,10 @@ impl GridRenderer {
         let color_atlas = ColorAtlas::new(device, font.cell_metrics());
         let padding = scaled_padding(settings.padding_pt, settings.scale_factor);
 
+        let uniform_stride = uniform_stride(device.limits().min_uniform_buffer_offset_alignment);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grid uniforms"),
-            size: UNIFORM_SIZE as u64,
+            size: u64::from(uniform_stride) * Layer::COUNT,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -402,8 +434,8 @@ impl GridRenderer {
                     visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(UNIFORM_SIZE as u64),
                     },
                     count: None,
                 },
@@ -506,6 +538,7 @@ impl GridRenderer {
             bind_group_layout,
             bind_group,
             uniform_buffer,
+            uniform_stride,
             instance_buffer,
             surface_size,
             padding,
@@ -525,6 +558,7 @@ impl GridRenderer {
             notice_dirty: false,
             notice_buffer: None,
             notice_instances: 0,
+            tab_bar: TabBar::default(),
             #[cfg(test)]
             stats: PrepareStats::default(),
             #[cfg(test)]
@@ -547,7 +581,11 @@ impl GridRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: uniform_buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(UNIFORM_SIZE as u64),
+                    }),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -618,23 +656,72 @@ impl GridRenderer {
         self.cursor_key = None;
     }
 
+    /// The height of the tab bar in physical pixels: the one of the settings, but never
+    /// shorter than a cell. `0` when there is no bar.
+    pub fn tab_bar_height(&self) -> u32 {
+        crate::layout::tab_bar_height(
+            self.settings.tab_bar_pt,
+            self.settings.scale_factor,
+            self.font.cell_metrics(),
+        )
+    }
+
+    /// Where the first cell of the grid starts, in physical pixels: below the tab bar and
+    /// inside the padding.
+    pub fn grid_origin(&self) -> (u32, u32) {
+        (self.padding.0, self.padding.1 + self.tab_bar_height())
+    }
+
+    /// Writes the uniform block of each [`Layer`]. The background of the tab bar has quads
+    /// as tall as the bar, and its text is centered in it.
     fn write_uniforms(&self, queue: &wgpu::Queue) {
         let metrics = self.font.cell_metrics();
-        let bytes = uniform_bytes(
-            self.surface_size,
-            (metrics.width, metrics.height),
-            self.padding,
-            self.atlas.layout().per_row,
-            metrics.baseline,
-            pack_color(self.settings.cursor),
-            pack_color(self.background()),
-        );
+        let cell = (metrics.width, metrics.height);
+        let bar = self.tab_bar_height();
+        let block = |quad: (u32, u32), origin: (u32, u32)| {
+            uniform_bytes(
+                self.surface_size,
+                quad,
+                origin,
+                self.atlas.layout().per_row,
+                metrics.baseline,
+                pack_color(self.settings.cursor),
+                pack_color(self.background()),
+            )
+        };
+        let blocks = [
+            (Layer::Grid, block(cell, self.grid_origin())),
+            (Layer::BarBackground, block((cell.0, bar.max(1)), (0, 0))),
+            (
+                Layer::BarText,
+                block(cell, (0, bar.saturating_sub(cell.1) / 2)),
+            ),
+        ];
+        let mut bytes = vec![0u8; self.uniform_stride as usize * Layer::COUNT as usize];
+        for (layer, block) in blocks {
+            let offset = self.layer_offset(layer) as usize;
+            bytes[offset..offset + UNIFORM_SIZE].copy_from_slice(&block);
+        }
         queue.write_buffer(&self.uniform_buffer, 0, &bytes);
+    }
+
+    /// The dynamic offset of the uniform block of `layer`.
+    fn layer_offset(&self, layer: Layer) -> u32 {
+        layer as u32 * self.uniform_stride
     }
 
     pub fn set_surface_size(&mut self, queue: &wgpu::Queue, width: u32, height: u32) {
         self.surface_size = (width, height);
+        self.tab_bar.mark_dirty();
         self.write_uniforms(queue);
+    }
+
+    /// Draws every row and the cursor again on the next frame, as if the terminal were
+    /// new: the application calls it when another tab, with its own terminal, becomes the
+    /// one drawn.
+    pub fn invalidate(&mut self) {
+        self.force_all = true;
+        self.cursor_key = None;
     }
 
     /// Changes the grid size, recreating the instance buffer. The terminal must be
@@ -872,9 +959,11 @@ impl GridRenderer {
             self.force_all = true;
             self.write_uniforms(queue);
         }
-        // What makes every row new (the font, the colors, the size) makes the notice new.
+        // What makes every row new (the font, the colors, the size) makes the notice and
+        // the tab bar new.
         if self.force_all {
             self.notice_dirty = true;
+            self.tab_bar.mark_dirty();
         }
         self.collect_dirty_rows(terminal);
         self.collect_selection_rows(terminal);
@@ -889,6 +978,7 @@ impl GridRenderer {
                 self.atlas.reset();
                 self.color_atlas.reset();
                 self.notice_dirty = true;
+                self.tab_bar.mark_dirty();
                 self.dirty_rows.clear();
                 self.dirty_rows.extend(0..self.settings.rows);
                 degrade = true;
@@ -930,6 +1020,9 @@ impl GridRenderer {
         }
         if self.notice_dirty {
             self.write_notice(queue);
+        }
+        if self.tab_bar.is_dirty() {
+            self.write_tab_bar(queue);
         }
     }
 
@@ -1344,7 +1437,7 @@ impl GridRenderer {
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(0, &self.bind_group, &[self.layer_offset(Layer::Grid)]);
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         pass.draw(0..6, 0..(self.settings.rows * self.settings.cols) as u32);
         if let Some(instance) = self.cursor_instance() {
@@ -1363,6 +1456,7 @@ impl GridRenderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..self.notice_instances);
         }
+        self.draw_tab_bar(pass);
     }
 }
 
@@ -1371,8 +1465,14 @@ impl GridRenderer {
 /// not fit in [`NOTICE_MAX_CELLS`] or in the grid. Also the cells that start a wide
 /// character, for shaping. `None` when the grid is too narrow for one.
 pub(crate) fn notice_cells(text: &str, cols: usize) -> Option<(Vec<char>, Vec<usize>)> {
+    fit_cells(text, NOTICE_MAX_CELLS.min(cols))
+}
+
+/// The cells of `text` in at most `max` cells: a space on each side, wide characters
+/// followed by the space of their right half, and `…` at the end when it does not fit.
+/// Also the cells that start a wide character, for shaping. `None` below 3 cells.
+pub(crate) fn fit_cells(text: &str, max: usize) -> Option<(Vec<char>, Vec<usize>)> {
     use unicode_width::UnicodeWidthChar;
-    let max = NOTICE_MAX_CELLS.min(cols);
     if max < 3 {
         return None;
     }
@@ -1573,6 +1673,8 @@ mod gpu_tests {
         size: (u32, u32),
         metrics: CellMetrics,
         padding: (u32, u32),
+        /// The height of the tab bar, `0` without one.
+        bar: u32,
     }
 
     struct Frame {
@@ -1605,6 +1707,15 @@ mod gpu_tests {
         }
 
         fn with_font(rows: usize, cols: usize, font: Font) -> Option<Self> {
+            Self::build(rows, cols, font, 0.0)
+        }
+
+        /// A harness whose window has a tab bar of `tab_bar_pt` above the grid.
+        fn with_tab_bar(rows: usize, cols: usize, tab_bar_pt: f32) -> Option<Self> {
+            Self::build(rows, cols, Font::load(14.0, SCALE).ok()?, tab_bar_pt)
+        }
+
+        fn build(rows: usize, cols: usize, font: Font, tab_bar_pt: f32) -> Option<Self> {
             let instance = wgpu::Instance::default();
             let adapter = pollster::block_on(
                 instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
@@ -1626,17 +1737,21 @@ mod gpu_tests {
                 selection: SELECTION,
                 palette: Palette::standard(),
                 opacity: 1.0,
+                tab_bar_pt,
             };
             let padding = scaled_padding(settings.padding_pt, SCALE);
-            let size = grid_pixel_size(metrics, rows, cols, padding);
-            let grid = GridRenderer::new(
+            let (width, height) = grid_pixel_size(metrics, rows, cols, padding);
+            let mut grid = GridRenderer::new(
                 &device,
                 &queue,
                 wgpu::TextureFormat::Rgba8Unorm,
                 font,
                 settings,
-                size,
+                (width, height),
             );
+            let bar = grid.tab_bar_height();
+            let size = (width, height + bar);
+            grid.set_surface_size(&queue, size.0, size.1);
             Some(Self {
                 device,
                 queue,
@@ -1646,6 +1761,7 @@ mod gpu_tests {
                 size,
                 metrics,
                 padding,
+                bar,
             })
         }
 
@@ -1653,7 +1769,8 @@ mod gpu_tests {
         fn resize_grid(&mut self, rows: usize, cols: usize) {
             self.terminal.resize(rows, cols);
             self.grid.resize_grid(&self.device, rows, cols);
-            self.size = grid_pixel_size(self.metrics, rows, cols, self.padding);
+            let (width, height) = grid_pixel_size(self.metrics, rows, cols, self.padding);
+            self.size = (width, height + self.bar);
             self.grid
                 .set_surface_size(&self.queue, self.size.0, self.size.1);
         }
@@ -1759,7 +1876,8 @@ mod gpu_tests {
                 pixels,
                 width,
                 metrics: self.metrics,
-                padding: self.padding,
+                // The cells of the grid start below the bar.
+                padding: (self.padding.0, self.padding.1 + self.bar),
             }
         }
     }
@@ -3555,6 +3673,7 @@ mod gpu_tests {
                 rows_rebuilt: 2,
                 cursor_writes: 1,
                 notice_writes: 0,
+                tab_bar_writes: 0,
             },
             "the rows the cursor left and entered, and one cursor write"
         );
@@ -3579,6 +3698,7 @@ mod gpu_tests {
                 rows_rebuilt: 0,
                 cursor_writes: 1,
                 notice_writes: 0,
+                tab_bar_writes: 0,
             }
         );
         harness.grid.reset_stats();
@@ -3629,6 +3749,7 @@ mod gpu_tests {
                 rows_rebuilt: 1,
                 cursor_writes: 1,
                 notice_writes: 0,
+                tab_bar_writes: 0,
             },
             "the row and the cursor that moved with the text"
         );
@@ -3858,6 +3979,7 @@ mod gpu_tests {
                 rows_rebuilt: 0,
                 cursor_writes: 1,
                 notice_writes: 0,
+                tab_bar_writes: 0,
             }
         );
     }
@@ -4738,5 +4860,191 @@ mod gpu_tests {
             all_equal(&frame.cell(3, 16), BACKGROUND),
             "not where it was"
         );
+    }
+
+    // --- tab bar (H8.1: R4 to R7, R16) ---
+
+    fn bar_harness(rows: usize, cols: usize) -> Option<Harness> {
+        let harness = Harness::with_tab_bar(rows, cols, 32.0);
+        if harness.is_none() {
+            eprintln!("skipping: no GPU adapter or system font");
+        }
+        harness
+    }
+
+    /// Every pixel of the column `col` of the bar.
+    fn bar_column(frame: &Frame, harness: &Harness, col: u32) -> Vec<Pixel> {
+        let x0 = col * harness.metrics.width;
+        (0..harness.bar)
+            .flat_map(|y| (x0..x0 + harness.metrics.width).map(move |x| (x, y)))
+            .map(|(x, y)| frame.at(x, y))
+            .collect()
+    }
+
+    fn bar_tint() -> Rgb {
+        palette::mix(BACKGROUND, FOREGROUND, 20)
+    }
+
+    #[test]
+    fn the_bar_is_at_least_as_tall_as_its_points_and_as_a_cell() {
+        let Some(harness) = bar_harness(4, 60) else {
+            return;
+        };
+        assert_eq!(harness.bar, 64, "32 points at a scale of 2");
+        assert_eq!(harness.grid.grid_origin(), (16, 12 + 64));
+        let Some(huge) = Font::load(40.0, SCALE).ok() else {
+            return;
+        };
+        let cell = huge.cell_metrics().height;
+        let Some(harness) = Harness::build(4, 60, huge, 32.0) else {
+            return;
+        };
+        assert_eq!(harness.bar, cell.max(64));
+    }
+
+    #[test]
+    fn without_a_bar_nothing_is_built_or_drawn() {
+        let mut harness = harness!(4, 20);
+        harness.grid.set_tab_bar(&["zsh"], 0);
+        harness.frame();
+        assert_eq!(harness.grid.tab_bar_height(), 0);
+        assert_eq!(harness.grid.grid_origin(), harness.padding);
+        assert!(harness.grid.tab_bar.background.is_none());
+        assert_eq!(harness.grid.tab_bar.background_instances, 0);
+    }
+
+    #[test]
+    fn the_grid_is_drawn_below_the_bar_as_it_was_without_it() {
+        let mut plain = harness!(4, 60);
+        let Some(mut barred) = bar_harness(4, 60) else {
+            return;
+        };
+        barred.grid.set_tab_bar(&["zsh"], 0);
+        let without = plain.frame_after("hello\r\nworld");
+        let with = barred.frame_after("hello\r\nworld");
+        for (row, col) in [(0, 0), (0, 4), (1, 2), (3, 59)] {
+            assert_eq!(
+                with.cell(row, col),
+                without.cell(row, col),
+                "({row}, {col})"
+            );
+        }
+    }
+
+    #[test]
+    fn the_active_tab_has_the_terminal_colors_and_the_others_the_bar() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        let frame = harness.frame();
+        // The last column of the active tab is blank, so it is all background.
+        assert!(all_equal(&bar_column(&frame, &harness, 23), BACKGROUND));
+        assert!(all_equal(&bar_column(&frame, &harness, 30), bar_tint()));
+        assert!(all_equal(&bar_column(&frame, &harness, 59), bar_tint()));
+        // ` zsh `: the z in the text color, the v of ` vim ` dimmer.
+        assert!(bar_column(&frame, &harness, 1).contains(&pixel(FOREGROUND)));
+        let v = bar_column(&frame, &harness, 25);
+        assert!(!v.contains(&pixel(FOREGROUND)));
+        assert!(v.iter().any(|p| *p != pixel(bar_tint())), "the v is drawn");
+        // The `+` right after the second tab.
+        assert!(bar_column(&frame, &harness, 49).contains(&pixel(FOREGROUND)));
+        snapshot("tab_bar", &frame);
+    }
+
+    #[test]
+    fn changing_the_active_tab_rebuilds_the_bar_and_no_row() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        harness.grid.set_tab_bar(&["zsh", "zsh"], 0);
+        harness.frame_after("hello");
+        harness.grid.reset_stats();
+        harness.grid.set_tab_bar(&["zsh", "zsh"], 0);
+        harness.frame();
+        assert_eq!(harness.grid.stats().tab_bar_writes, 0, "nothing changed");
+        harness.grid.set_tab_bar(&["zsh", "zsh"], 1);
+        let frame = harness.frame();
+        assert_eq!(harness.grid.stats().tab_bar_writes, 1);
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+        assert!(all_equal(&bar_column(&frame, &harness, 23), bar_tint()));
+        assert!(all_equal(&bar_column(&frame, &harness, 47), BACKGROUND));
+    }
+
+    #[test]
+    fn a_wider_window_rebuilds_the_bar_and_grows_its_buffers() {
+        let Some(mut harness) = bar_harness(4, 40) else {
+            return;
+        };
+        // The bar covers the whole width, padding included.
+        let columns = |harness: &Harness| harness.size.0.div_ceil(harness.metrics.width) as usize;
+        harness.grid.set_tab_bar(&["zsh"], 0);
+        harness.frame();
+        let narrow = columns(&harness);
+        assert!(narrow > 40);
+        assert_eq!(harness.grid.tab_bar.capacity, narrow);
+        harness.grid.reset_stats();
+        harness.resize_grid(4, 80);
+        let frame = harness.frame();
+        let wide = columns(&harness);
+        assert_eq!(harness.grid.stats().tab_bar_writes, 1);
+        assert_eq!(harness.grid.tab_bar.capacity, wide);
+        assert!(all_equal(
+            &bar_column(&frame, &harness, wide as u32 - 2),
+            bar_tint()
+        ));
+        // Narrower again: the buffers stay.
+        harness.resize_grid(4, 30);
+        harness.frame();
+        assert_eq!(harness.grid.tab_bar.capacity, wide);
+        assert_eq!(
+            harness.grid.tab_bar.background_instances as usize,
+            columns(&harness)
+        );
+    }
+
+    #[test]
+    fn the_bar_is_built_again_after_the_atlas_is_emptied() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        harness.grid.set_tab_bar(&["zsh"], 0);
+        let before = harness.frame();
+        harness.grid.reset_stats();
+        harness.grid.atlas.reset();
+        harness.grid.force_all = true;
+        let after = harness.frame();
+        assert_eq!(harness.grid.stats().tab_bar_writes, 1);
+        assert_eq!(after.pixels, before.pixels);
+    }
+
+    #[test]
+    fn with_a_translucent_background_the_active_tab_is_as_clear_as_the_terminal() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        translucent(&mut harness, 0.5);
+        let frame = harness.frame();
+        let empty = frame.cell(2, 10)[0][3];
+        assert!(
+            bar_column(&frame, &harness, 23)
+                .iter()
+                .all(|p| p[3] == empty)
+        );
+        assert!(bar_column(&frame, &harness, 30).iter().all(|p| p[3] == 128));
+    }
+
+    #[test]
+    fn invalidating_draws_every_row_and_the_cursor_again() {
+        let mut harness = harness!(4, 20);
+        harness.frame_after("hello");
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
+        harness.grid.invalidate();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 4);
+        assert_eq!(harness.grid.stats().cursor_writes, 1);
     }
 }
