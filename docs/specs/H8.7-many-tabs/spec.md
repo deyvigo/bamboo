@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h87-muchas-pestañas)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Con muchas pestañas, estas se comprimen hasta un ancho mínimo configurable (`tab-min-width`); a partir de ahí la barra muestra las que caben y se desplaza en horizontal, con flechas a los lados o con la rueda y el trackpad. Así ya no hay pestañas abiertas que no se ven ([H8.1](../H8.1-open-tabs/spec.md), [H8.3](../H8.3-switch-tabs/spec.md)).
@@ -38,10 +38,10 @@ Con muchas pestañas, estas se comprimen hasta un ancho mínimo configurable (`t
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Ancho mínimo configurable | R1, R2 | Tests de `utrr-config` (defecto, rango, `+show-config`, plantilla). Tests de `TabStrip` (sin desborde como hoy; desborde con flechas y anchos; `offset` limitado; `hit` de flechas, pestañas desplazadas y `+`; barra estrecha). Manual: `tab-min-width = 20` al guardar | Pendiente |
-| Flechas o scroll para el resto | R3 a R7 | Tests de `offset_showing`. Tests de la barra (flechas atenuadas en los extremos, título y línea de actividad de una pestaña desplazada). Manual: 30 pestañas; flechas; rueda y trackpad sobre la barra; `cmd+9` y `cmd+1` muestran la última y la primera; `cmd+t` muestra la nueva; reducir la ventana | Pendiente |
-| Documentación | R8 | `configuracion.md`, `interfaz.md`, `utrr.conf`, `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Ancho mínimo configurable | R1, R2 | Tests de `utrr-config` (defecto, rango, `+show-config`, plantilla). Tests de `TabStrip` (sin desborde como hoy; desborde con flechas y anchos; `offset` limitado; `hit` de flechas, pestañas desplazadas y `+`; barra estrecha). Manual: `tab-min-width = 20` al guardar | Cumplido |
+| Flechas o scroll para el resto | R3 a R7 | Tests de `offset_showing`. Tests de la barra (flechas atenuadas en los extremos, título y línea de actividad de una pestaña desplazada). Manual: 30 pestañas; flechas; rueda y trackpad sobre la barra; `cmd+9` y `cmd+1` muestran la última y la primera; `cmd+t` muestra la nueva; reducir la ventana | Cumplido |
+| Documentación | R8 | `configuracion.md`, `interfaz.md`, `utrr.conf`, `memoria.md` | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
 1. **Desplazar de pestaña en pestaña**: todas miden lo mismo, así que no hay pestañas cortadas en los bordes y el clic y el dibujo salen de la misma disposición sin estado de píxeles.

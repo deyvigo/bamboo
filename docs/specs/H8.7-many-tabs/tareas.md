@@ -8,4 +8,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: flechas, rueda, la activa a la vista (R5 a R7)
 - [x] Documentación (R8)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual
