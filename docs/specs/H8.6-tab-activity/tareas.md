@@ -7,4 +7,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: marcar con gracia, quitar al activar, color desde la configuración (R3, R4)
 - [x] Documentación (R5)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual
