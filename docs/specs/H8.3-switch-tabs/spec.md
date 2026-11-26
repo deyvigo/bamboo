@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h83-cambiar-de-pestaña)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Las acciones `next_tab`, `previous_tab` y `goto_tab:N` cambian la pestaña activa desde el teclado, con atajos por defecto (`cmd+shift+]`, `cmd+shift+[`, `cmd+1` … `cmd+9`). El clic en una pestaña ya existe desde [H8.1](../H8.1-open-tabs/spec.md) (decisión 2 de esa spec).
@@ -33,9 +33,9 @@ Las acciones `next_tab`, `previous_tab` y `goto_tab:N` cambian la pestaña activ
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `next_tab`, `previous_tab` y `goto_tab:N` funcionan | R1 a R5 | Tests de `utrr-input`: los atajos por defecto de las dos plataformas; los nombres se leen y se escriben; `goto_tab` con `0`, sin número, `x`, `70000` avisa; el orden de los listados. Tests de `utrr-config`: las líneas ya no se ignoran. Tests de `Tabs`: la vuelta en los dos sentidos, una sola pestaña, `index_at` por encima del número de pestañas. Manual: cuatro pestañas, `cmd+shift+]` y `cmd+shift+[` dan la vuelta; `cmd+2` y `cmd+9` (la última); dentro de `vim`; `keybind = ctrl+a>n=next_tab` | Pendiente |
-| Documentación | R6 | `atajos.md`, `interfaz.md`, `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| `next_tab`, `previous_tab` y `goto_tab:N` funcionan | R1 a R5 | Tests de `utrr-input`: los atajos por defecto de las dos plataformas; los nombres se leen y se escriben; `goto_tab` con `0`, sin número, `x`, `70000` avisa; el orden de los listados. Tests de `utrr-config`: las líneas ya no se ignoran. Tests de `Tabs`: la vuelta en los dos sentidos, una sola pestaña, `index_at` por encima del número de pestañas. Manual: cuatro pestañas, `cmd+shift+]` y `cmd+shift+[` dan la vuelta; `cmd+2` y `cmd+9` (la última); dentro de `vim`; `keybind = ctrl+a>n=next_tab` | Cumplido |
+| Documentación | R6 | `atajos.md`, `interfaz.md`, `memoria.md` | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
 1. **`next_tab` y `previous_tab` dan la vuelta**, como en Terminal.app, iTerm2 y Ghostty: con el mismo atajo se recorren todas.

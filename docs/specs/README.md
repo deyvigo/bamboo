@@ -66,7 +66,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H7.8 Avisos en pantalla | [H7.8-on-screen-notices](H7.8-on-screen-notices/spec.md) | Verificada |
 | H8.1 Abrir pestañas | [H8.1-open-tabs](H8.1-open-tabs/spec.md) | Verificada |
 | H8.2 Cerrar pestañas | [H8.2-close-tabs](H8.2-close-tabs/spec.md) | Verificada |
-| H8.3 Cambiar de pestaña | [H8.3-switch-tabs](H8.3-switch-tabs/spec.md) | En curso |
+| H8.3 Cambiar de pestaña | [H8.3-switch-tabs](H8.3-switch-tabs/spec.md) | Verificada |
 
 ### Estados
 

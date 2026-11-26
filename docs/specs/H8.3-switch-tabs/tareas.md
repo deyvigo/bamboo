@@ -8,4 +8,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: las tres acciones (R5)
 - [x] Documentación: `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs (R6)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual
