@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h73-secuencias-leader)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Un atajo puede tener varios pasos: `keybind = ctrl+a>c=copy` (pulsar `ctrl+a` y, después, `c`). Hoy [H7.2](../H7.2-keybind-config/spec.md) acepta esas líneas y las ignora. Esta historia las hace funcionar: la tabla pasa a ser un **trie**, un `Sequencer` recuerda los pasos pulsados, `keybind-sequence-timeout` limita la espera entre pasos, un indicador dice que hay una secuencia pendiente y una tecla que no la completa la cancela sin perder lo que el usuario tecleó.
@@ -66,10 +66,10 @@ Un atajo puede tener varios pasos: `keybind = ctrl+a>c=copy` (pulsar `ctrl+a` y,
 | Sintaxis y tabla | R1 a R6 | Tests de `utrr-input`: ida y vuelta de la forma canónica con pasos; pasos vacíos y erróneos; el trie (acción o prefijo, no ambos), `Bind`, `Unbind` de hoja y de prefijo con poda, `clear`, `lookup` con la pantalla alternativa; una secuencia sobre un atajo de por defecto | Cumplido |
 | Conflictos | R15 | Tests de `utrr-config`: igual con otra acción, prefijo en los dos sentidos, a través de `include`; sin aviso con la misma acción, tras `unbind` y tras `clear` | Cumplido |
 | Foco y recarga | R11, R19 | Tests de `utrr-input` de `cancel()`; test de `Settings`: `Changes.keybinds` con una secuencia nueva | Cumplido |
-| Se ve en la ventana real | R16 a R19 | Manual: `keybind = ctrl+a>c=copy`, `ctrl+a` y `c`; `ctrl+a` y esperar (llega `^A`); `ctrl+a` y `x` (llegan `^A` y `x`); `ctrl+a` y `escape` (no llega nada); el indicador del título; guardar el `.conf` con una secuencia pendiente | Pendiente |
+| Se ve en la ventana real | R16 a R19 | Manual: `keybind = ctrl+a>c=copy`, `ctrl+a` y `c`; `ctrl+a` y esperar (llega `^A`); `ctrl+a` y `x` (llegan `^A` y `x`); `ctrl+a` y `escape` (no llega nada); el indicador del título; guardar el `.conf` con una secuencia pendiente | Cumplido |
 | Memoria | R20 | Test de `heap_bytes` de los defaults y de un trie con secuencias | Cumplido |
 | Documentación | R21 | `atajos.md`, `configuracion.md`, `utrr.conf`, `memoria.md` | Cumplido |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 Los tests de H7.2 que fijaban que una secuencia se ignora (`ctrl+a>c=new_tab` da `Ok(None)` y `ctrl+a>nonsense=whatever` también) se actualizan: la primera se sigue ignorando, pero la segunda es un error de tecla.
 
