@@ -4,7 +4,7 @@
 //! [`Layer::BarText`].
 
 use utrr_font::{CellGlyphs, FaceStyle, ShapeHints};
-use utrr_ui::TabStrip;
+use utrr_ui::{Span, StripOptions, TabStrip};
 
 use super::{
     CellInstance, GridRenderer, INSTANCE_SIZE, Layer, alpha_byte, fit_cells, pack_color,
@@ -40,6 +40,8 @@ pub(super) struct TabBar {
     labels: Vec<String>,
     active: usize,
     edit: Option<TabEdit>,
+    /// The narrowest a tab gets and the first one shown when they do not all fit.
+    strip: StripOptions,
     dirty: bool,
     /// One instance per column of the bar.
     pub(super) background: Option<wgpu::Buffer>,
@@ -206,31 +208,47 @@ fn edit_runs(
 
 /// The columns of a bar of `columns` cells under which the line of activity goes: every
 /// column of each tab marked in `activity`.
-pub(crate) fn activity_columns(activity: &[bool], columns: usize) -> Vec<usize> {
-    let strip = TabStrip::layout(activity.len(), columns);
-    strip
-        .tabs
-        .iter()
-        .zip(activity)
-        .filter(|(_, marked)| **marked)
-        .flat_map(|(span, _)| span.start..span.end().min(columns))
+pub(crate) fn activity_columns(
+    activity: &[bool],
+    columns: usize,
+    options: StripOptions,
+) -> Vec<usize> {
+    TabStrip::layout(activity.len(), columns, options)
+        .shown()
+        .filter(|(index, _)| activity[*index])
+        .flat_map(|(_, span)| span.start..span.end().min(columns))
         .collect()
+}
+
+/// The text of an arrow of the bar: in the color of the text when it scrolls, dim when
+/// there is nothing more on its side.
+fn arrow_run(span: Option<Span>, arrow: char, enabled: bool, colors: BarColors) -> Option<TextRun> {
+    span.map(|span| TextRun {
+        start: span.start,
+        chars: vec![' ', arrow, ' '],
+        wide: Vec::new(),
+        fg: if enabled { colors.text } else { colors.dim },
+    })
 }
 
 /// What a bar of `columns` cells shows: the background of each column, and the text. Each
 /// tab is its title, cut to fit, in all its cells but the last, which holds the separator
 /// between two tabs that are not active. The tab of `edit` shows its label as a field.
+/// With more tabs than fit, the arrows are at the sides and the tabs from the offset of
+/// `options` are shown.
 pub(crate) fn bar_layout(
     labels: &[String],
     active: usize,
     edit: Option<TabEdit>,
     columns: usize,
+    options: StripOptions,
     colors: BarColors,
 ) -> (Vec<u32>, Vec<TextRun>) {
-    let strip = TabStrip::layout(labels.len(), columns);
+    let strip = TabStrip::layout(labels.len(), columns, options);
     let mut backgrounds = vec![colors.bar; columns];
     let mut runs = Vec::new();
-    for (index, span) in strip.tabs.iter().enumerate() {
+    let last_shown = strip.first + strip.tabs.len();
+    for (index, span) in strip.shown() {
         let is_active = index == active;
         let editing = edit.filter(|edit| edit.index == index);
         if is_active || editing.is_some() {
@@ -259,7 +277,7 @@ pub(crate) fn bar_layout(
         }
         let next = index + 1;
         let plain = |tab: usize| tab != active && edit.is_none_or(|edit| edit.index != tab);
-        if plain(index) && next < strip.tabs.len() && plain(next) {
+        if plain(index) && next < last_shown && plain(next) {
             runs.push(TextRun {
                 start: span.end() - 1,
                 chars: vec![SEPARATOR],
@@ -268,6 +286,18 @@ pub(crate) fn bar_layout(
             });
         }
     }
+    runs.extend(arrow_run(
+        strip.scroll_left,
+        '‹',
+        strip.can_scroll_left(),
+        colors,
+    ));
+    runs.extend(arrow_run(
+        strip.scroll_right,
+        '›',
+        strip.can_scroll_right(),
+        colors,
+    ));
     if let Some(span) = strip.new_tab {
         runs.push(TextRun {
             start: span.start,
@@ -296,6 +326,14 @@ impl GridRenderer {
         self.tab_bar.labels = labels.iter().map(|label| label.to_string()).collect();
         self.tab_bar.active = active;
         self.tab_bar.dirty = true;
+    }
+
+    /// How narrow the tabs get and which one is shown first when they do not all fit.
+    pub fn set_tab_strip(&mut self, options: StripOptions) {
+        if self.tab_bar.strip != options {
+            self.tab_bar.strip = options;
+            self.tab_bar.dirty = true;
+        }
     }
 
     /// Marks with the line of activity the tabs that are `true` in `activity`, in the
@@ -348,6 +386,7 @@ impl GridRenderer {
             self.tab_bar.active,
             self.tab_bar.edit,
             columns,
+            self.tab_bar.strip,
             colors,
         );
 
@@ -430,7 +469,7 @@ impl GridRenderer {
     /// created with the first line and grows only when the window is wider than it holds.
     fn write_activity_line(&mut self, queue: &wgpu::Queue, columns: usize) {
         self.tab_bar.line_instances = 0;
-        let marked = activity_columns(&self.tab_bar.activity, columns);
+        let marked = activity_columns(&self.tab_bar.activity, columns, self.tab_bar.strip);
         if marked.is_empty() {
             return;
         }
@@ -515,8 +554,14 @@ mod tests {
         inverse: 5,
     };
 
+    /// The bar with the tabs at 8 cells at least, as it was before `tab-min-width`.
+    const NARROW: StripOptions = StripOptions {
+        min_width: 8,
+        offset: 0,
+    };
+
     fn layout(names: &[&str], active: usize, columns: usize) -> (Vec<u32>, Vec<TextRun>) {
-        bar_layout(&labels(names), active, None, columns, COLORS)
+        bar_layout(&labels(names), active, None, columns, NARROW, COLORS)
     }
 
     fn editing(name: &str, cursor: usize, selected: bool) -> (Vec<u32>, Vec<TextRun>) {
@@ -525,29 +570,68 @@ mod tests {
             cursor,
             selected,
         };
-        bar_layout(&labels(&[name, "b"]), 0, Some(edit), 60, COLORS)
+        bar_layout(&labels(&[name, "b"]), 0, Some(edit), 60, NARROW, COLORS)
     }
 
     #[test]
     fn the_line_of_activity_covers_every_column_of_the_marked_tabs() {
         assert_eq!(
-            activity_columns(&[false, true, false], 100),
+            activity_columns(&[false, true, false], 100, NARROW),
             (24..48).collect::<Vec<_>>()
         );
         let both: Vec<usize> = (0..24).chain(48..72).collect();
-        assert_eq!(activity_columns(&[true, false, true], 100), both);
-        assert!(activity_columns(&[false, false], 100).is_empty());
-        assert!(activity_columns(&[], 100).is_empty());
+        assert_eq!(activity_columns(&[true, false, true], 100, NARROW), both);
+        assert!(activity_columns(&[false, false], 100, NARROW).is_empty());
+        assert!(activity_columns(&[], 100, NARROW).is_empty());
     }
 
     #[test]
-    fn a_tab_left_out_of_a_narrow_bar_has_no_line() {
-        // 14 columns: the narrowest tab is 8 cells and the `+` 3, so only one fits.
-        assert_eq!(activity_columns(&[false, true], 14), Vec::<usize>::new());
-        assert_eq!(
-            activity_columns(&[true, true], 14),
-            (0..8).collect::<Vec<_>>()
+    fn the_line_of_activity_follows_its_tab_when_the_bar_scrolls() {
+        let mut activity = vec![false; 20];
+        activity[5] = true;
+        // 83 columns at 12 cells: six tabs from column 3, after the left arrow.
+        let at = |offset| {
+            activity_columns(
+                &activity,
+                83,
+                StripOptions {
+                    min_width: 12,
+                    offset,
+                },
+            )
+        };
+        assert_eq!(at(0), (63..75).collect::<Vec<_>>(), "the sixth shown");
+        assert_eq!(at(4), (15..27).collect::<Vec<_>>(), "the second shown");
+        assert!(at(6).is_empty(), "scrolled out on the left");
+    }
+
+    #[test]
+    fn a_bar_with_more_tabs_than_fit_has_arrows_dim_at_its_ends() {
+        let names: Vec<String> = (0..20).map(|index| format!("t{index}")).collect();
+        let options = |offset| StripOptions {
+            min_width: 12,
+            offset,
+        };
+        let arrow = |runs: &[TextRun], ch: char| {
+            runs.iter()
+                .find(|run| run.chars.contains(&ch))
+                .map(|run| (run.start, run.fg))
+        };
+        let (_, runs) = bar_layout(&names, 0, None, 83, options(0), COLORS);
+        assert_eq!(arrow(&runs, '‹'), Some((0, COLORS.dim)));
+        assert_eq!(arrow(&runs, '›'), Some((75, COLORS.text)));
+        let (backgrounds, runs) = bar_layout(&names, 15, None, 83, options(99), COLORS);
+        assert_eq!(arrow(&runs, '‹'), Some((0, COLORS.text)));
+        assert_eq!(arrow(&runs, '›'), Some((75, COLORS.dim)));
+        assert!(
+            runs.iter()
+                .any(|run| run.start == 3 && text(run) == " t14 ")
         );
+        assert_eq!(
+            backgrounds[15], COLORS.active,
+            "t15, the second shown, is active"
+        );
+        assert_eq!(backgrounds[3], COLORS.bar);
     }
 
     #[test]

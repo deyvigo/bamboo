@@ -121,6 +121,8 @@ pub struct Config {
     pub keybind_sequence_timeout: Duration,
     /// How long a brief notice (`Copied`) stays on the screen; zero shows none.
     pub notice_duration: Duration,
+    /// The narrowest a tab gets, in cells, before the bar scrolls.
+    pub tab_min_width: u32,
     /// The line under a tab in the background that wrote something; `None` is the
     /// color 4 of the palette.
     pub tab_activity_color: Option<Color>,
@@ -193,6 +195,7 @@ impl Default for Config {
             keybinds: Vec::new(),
             keybind_sequence_timeout: Duration::from_millis(1000),
             notice_duration: Duration::from_millis(500),
+            tab_min_width: utrr_ui::TAB_MIN_WIDTH as u32,
             tab_activity_color: None,
             tab_title_format: utrr_ui::DEFAULT_TITLE_FORMAT.to_string(),
         }

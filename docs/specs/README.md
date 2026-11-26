@@ -70,6 +70,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H8.4 Títulos | [H8.4-tab-titles](H8.4-tab-titles/spec.md) | Verificada |
 | H8.5 Renombrar y reordenar | [H8.5-rename-reorder-tabs](H8.5-rename-reorder-tabs/spec.md) | Verificada |
 | H8.6 Actividad | [H8.6-tab-activity](H8.6-tab-activity/spec.md) | Verificada |
+| H8.7 Muchas pestañas | [H8.7-many-tabs](H8.7-many-tabs/spec.md) | En curso |
 
 ### Estados
 

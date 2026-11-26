@@ -61,6 +61,8 @@ pub struct Settings {
     pub tab_title: TitleFormat,
     /// The line under a tab with activity (`tab-activity-color`).
     pub tab_activity: Rgb,
+    /// The narrowest a tab gets, in cells (`tab-min-width`).
+    pub tab_min_width: usize,
 }
 
 fn rgb(color: utrr_config::Color) -> Rgb {
@@ -194,6 +196,8 @@ pub struct Changes {
     pub blur: bool,
     /// The format of the titles of the tabs.
     pub tab_title: bool,
+    /// How narrow the tabs get.
+    pub tab_min_width: bool,
 }
 
 impl Changes {
@@ -239,6 +243,7 @@ impl Settings {
             opacity: self.opacity != new.opacity,
             blur: self.blur != new.blur,
             tab_title: self.tab_title != new.tab_title,
+            tab_min_width: self.tab_min_width != new.tab_min_width,
         }
     }
 
@@ -295,6 +300,7 @@ impl Settings {
             // The configuration only keeps formats that read.
             tab_title: TitleFormat::parse(&config.tab_title_format).unwrap_or_default(),
             tab_activity: rgb(config.tab_activity_color()),
+            tab_min_width: config.tab_min_width as usize,
         }
     }
 }
@@ -797,6 +803,7 @@ mod tests {
                 sequence_timeout: false,
                 notice_duration: false,
                 tab_title: false,
+                tab_min_width: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,
@@ -1073,6 +1080,20 @@ mod tests {
     }
 
     // --- notices (H7.8: R13) ---
+
+    #[test]
+    fn the_tab_min_width_comes_from_the_file_and_is_a_change() {
+        assert_eq!(settings("").tab_min_width, 12);
+        let wide = settings("tab-min-width = 20\n");
+        assert_eq!(wide.tab_min_width, 20);
+        assert_eq!(
+            settings("").diff(&wide),
+            Changes {
+                tab_min_width: true,
+                ..Changes::default()
+            }
+        );
+    }
 
     #[test]
     fn the_activity_color_comes_from_the_file_and_is_a_change_of_colors() {
