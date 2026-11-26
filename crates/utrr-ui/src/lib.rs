@@ -1,4 +1,4 @@
-//! Layout: windows, tabs and sidebar.
+//! Layout: windows, tabs and sidebar, and the titles of the tabs.
 //!
 //! Nothing here knows about the window system or the GPU: the application keeps its
 //! sessions in [`Tabs`] and both the renderer and the hit testing place the tab bar with
@@ -6,6 +6,10 @@
 
 mod strip;
 mod tabs;
+mod title;
 
 pub use strip::{Hit, NEW_TAB_WIDTH, Span, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStrip};
 pub use tabs::Tabs;
+pub use title::{
+    DEFAULT_TITLE_FORMAT, ProgramTitle, TitleFormat, TitleVars, UnknownVariable, home_relative,
+};

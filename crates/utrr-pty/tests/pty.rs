@@ -542,3 +542,74 @@ fn an_exited_shell_has_nothing_in_the_foreground() {
     assert!(session.wait_for_exit(), "output: {}", session.text());
     assert_eq!(session.pty.foreground_process(), None);
 }
+
+// --- the foreground with its directory (H8.4: R2) ---
+
+/// Waits until the foreground passes `check`, and gives it.
+fn foreground_info_becomes(
+    session: &Session,
+    check: impl Fn(&utrr_pty::ProcessInfo) -> bool,
+) -> Option<utrr_pty::ProcessInfo> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let foreground = session.pty.foreground();
+        if foreground.as_ref().is_some_and(&check) || Instant::now() > deadline {
+            return foreground;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn canonical(path: &Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap()
+}
+
+#[test]
+fn a_shell_at_its_prompt_is_the_foreground_with_its_directory() {
+    let session = ready_sh();
+    let shell = session.pty.foreground().expect("the shell answers");
+    // `/bin/sh` is `bash` on macOS and often `dash` on Linux.
+    assert!(
+        matches!(shell.name.as_deref(), Some("sh" | "bash" | "dash")),
+        "{:?}",
+        shell.name
+    );
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(shell.cwd.map(|cwd| canonical(&cwd)), Some(canonical(&here)));
+}
+
+#[test]
+fn the_directory_follows_cd() {
+    let session = ready_sh();
+    let target = canonical(&std::env::temp_dir());
+    session.send(format!("cd '{}'\r", target.display()).as_bytes());
+    let moved = foreground_info_becomes(&session, |info| {
+        info.cwd.as_deref().map(canonical).as_deref() == Some(target.as_path())
+    });
+    assert_eq!(
+        moved.and_then(|info| info.cwd).map(|cwd| canonical(&cwd)),
+        Some(target)
+    );
+}
+
+#[test]
+fn a_running_command_is_the_foreground_by_name() {
+    let session = ready_sh();
+    session.send(b"sleep 30\r");
+    let running = foreground_info_becomes(&session, |info| info.name.as_deref() == Some("sleep"));
+    assert_eq!(running.and_then(|info| info.name).as_deref(), Some("sleep"));
+    session.send(b"\x03");
+    let back = foreground_info_becomes(&session, |info| info.name.as_deref() != Some("sleep"));
+    assert_ne!(back.and_then(|info| info.name).as_deref(), Some("sleep"));
+}
+
+#[test]
+fn an_exited_shell_has_no_foreground() {
+    let session = ready_sh();
+    session.send(b"exit\r");
+    let deadline = Instant::now() + TIMEOUT;
+    while session.pty.foreground().is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(session.pty.foreground(), None);
+}

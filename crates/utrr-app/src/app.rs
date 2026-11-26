@@ -58,6 +58,9 @@ const PROVISIONAL_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
 /// How long the configuration file must stay unchanged before it is read again: one
 /// save makes several events.
 const CONFIG_QUIET: Duration = Duration::from_millis(50);
+/// How long after the first output of a burst the title of its tab is made again: by
+/// then the program a command started is usually in the foreground.
+const TITLE_DELAY: Duration = Duration::from_millis(100);
 
 /// Events sent to the event loop from other threads.
 #[derive(Debug)]
@@ -118,6 +121,8 @@ struct Gui {
     right_option: bool,
     /// The window has the keyboard focus.
     focused: bool,
+    /// The home directory, written `~` in `{cwd}`.
+    home: Option<PathBuf>,
     blink: Blink,
     /// The cursor level last given to the renderer.
     cursor_level: f32,
@@ -207,7 +212,7 @@ impl Gui {
             proxy.clone(),
         )?;
         let terminal = Arc::clone(&first.terminal);
-        renderer.set_tab_bar(&[first.label.as_str()], 0);
+        renderer.set_tab_bar(&[first.title.as_str()], 0);
         let config_pending = Arc::new(AtomicBool::new(false));
         let config_watcher = start_config_watch(&proxy, &config_pending, config_files);
 
@@ -238,6 +243,9 @@ impl Gui {
             left_option: false,
             right_option: false,
             focused: true,
+            home: std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from),
             blink: Blink::new(
                 BLINK_INTERVAL,
                 BLINK_TIMEOUT,
@@ -461,6 +469,9 @@ impl Gui {
             self.update_grid(self.window.inner_size());
         }
         self.settings = new;
+        if changes.tab_title && self.update_tab_titles() {
+            self.refresh_tab_bar();
+        }
         if changes.keybinds {
             // The table has changed: the steps waiting may not exist any more.
             self.cancel_sequence();
@@ -608,9 +619,13 @@ impl Gui {
         self.window.request_redraw();
     }
 
-    /// Writes to the shell of the active tab.
+    /// Writes to the shell of the active tab. A line end in it means a command was
+    /// entered, which ends the first prompt of the tab (its title).
     fn write_to_shell(&self, bytes: &[u8]) {
         if let Some(session) = self.tabs.active() {
+            if bytes.iter().any(|&byte| byte == b'\r' || byte == b'\n') {
+                session.entered.set(true);
+            }
             session.write_all(bytes);
         }
     }
@@ -627,10 +642,66 @@ impl Gui {
             session.output_pending.store(false, Ordering::Release);
             session.flush_replies();
         }
+        if let Some(session) = self.tabs.get_mut(index) {
+            session
+                .title_due
+                .get_or_insert_with(|| Instant::now() + TITLE_DELAY);
+        }
         if index == self.tabs.active_index() {
             self.restart_blink();
             self.window.request_redraw();
         }
+    }
+
+    /// Makes the title of the tab at `index` again. Returns whether it changed.
+    fn update_tab_title(&mut self, index: usize) -> bool {
+        let Some(session) = self.tabs.get_mut(index) else {
+            return false;
+        };
+        let Some(title) = session.make_title(&self.settings.tab_title, index, self.home.as_deref())
+        else {
+            return false;
+        };
+        if title == session.title {
+            return false;
+        }
+        session.title = title;
+        true
+    }
+
+    /// Makes the titles of every tab again, when the format or the positions change.
+    /// Returns whether any changed.
+    fn update_tab_titles(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.tabs.len() {
+            changed |= self.update_tab_title(index);
+        }
+        changed
+    }
+
+    /// Makes again the titles of the tabs whose output has settled, and gives when the
+    /// next one is due.
+    fn advance_titles(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut changed = false;
+        let mut next: Option<Instant> = None;
+        for index in 0..self.tabs.len() {
+            let Some(session) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            match session.title_due {
+                Some(due) if due <= now => {
+                    session.title_due = None;
+                    changed |= self.update_tab_title(index);
+                }
+                Some(due) => next = Some(next.map_or(due, |next| next.min(due))),
+                None => {}
+            }
+        }
+        if changed {
+            self.refresh_tab_bar();
+        }
+        next
     }
 
     /// Opens a tab with a new shell at the end and shows it. If the shell cannot start,
@@ -654,6 +725,8 @@ impl Gui {
         };
         let previous = self.tabs.active_index();
         self.tabs.push(session);
+        // A new tab can change the `{index}` of none of the others, but makes its own.
+        self.update_tab_titles();
         self.show_active_tab(Some(previous));
     }
 
@@ -698,6 +771,8 @@ impl Gui {
         if self.tabs.is_empty() {
             return false;
         }
+        // The tabs after it moved one place to the left.
+        self.update_tab_titles();
         if was_active {
             self.show_active_tab(None);
         } else {
@@ -741,7 +816,7 @@ impl Gui {
         let labels: Vec<&str> = self
             .tabs
             .iter()
-            .map(|session| session.label.as_str())
+            .map(|session| session.title.as_str())
             .collect();
         self.renderer.set_tab_bar(&labels, self.tabs.active_index());
         self.window.request_redraw();
@@ -1497,6 +1572,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.config_debounce.deadline(),
             gui.advance_sequence(),
             gui.advance_notice(),
+            gui.advance_titles(),
         ]
         .into_iter()
         .flatten()

@@ -1712,4 +1712,40 @@ mod tests {
         assert!(default_template().contains("notice-duration = 500ms\n"));
         assert!(!crate::keys::PENDING.contains(&"notice-duration"));
     }
+
+    // --- tab-title-format (H8.4: R4) ---
+
+    #[test]
+    fn the_tab_title_format_is_checked_and_its_default_comes_back() {
+        assert_eq!(Config::default().tab_title_format, "{process} · {cwd}");
+        let (config, warnings) = parse("tab-title-format = {index}: {title} ({process})\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.tab_title_format, "{index}: {title} ({process})");
+        let (config, warnings) = parse("tab-title-format = {pid} {process}\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 1: `tab-title-format` expects text with {process}, {cwd}, {title} and {index}, found `{pid} {process}`"
+            ]
+        );
+        assert_eq!(config.tab_title_format, "{process} · {cwd}");
+        let (config, warnings) = parse("tab-title-format = {index}\ntab-title-format =\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.tab_title_format, "{process} · {cwd}");
+    }
+
+    #[test]
+    fn the_tab_title_format_shows_reads_back_and_is_in_the_template() {
+        let (config, _) = parse("tab-title-format = {a b} {index} · {cwd}\n");
+        let output = effective(&config);
+        assert!(
+            output.contains("tab-title-format = {a b} {index} · {cwd}\n"),
+            "{output}"
+        );
+        let (again, warnings) = parse(&output);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(again.tab_title_format, config.tab_title_format);
+        assert!(default_template().contains("tab-title-format = {process} · {cwd}\n"));
+        assert!(!crate::keys::PENDING.contains(&"tab-title-format"));
+    }
 }

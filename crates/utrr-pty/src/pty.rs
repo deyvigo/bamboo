@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -35,6 +36,18 @@ pub struct ForegroundProcess {
     pub pid: u32,
     /// Its name, when the system tells it.
     pub name: Option<String>,
+}
+
+/// The process in the foreground of the terminal, whichever it is: the shell at its
+/// prompt, or the program it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInfo {
+    /// The leader of the foreground process group.
+    pub pid: u32,
+    /// Its name, when the system tells it.
+    pub name: Option<String>,
+    /// Its working directory, when the system tells it.
+    pub cwd: Option<PathBuf>,
 }
 
 /// Whether the child has exited, shared with the thread that waits for it.
@@ -223,6 +236,22 @@ impl Pty {
         })
     }
 
+    /// The process in the foreground of the terminal, with its name and its working
+    /// directory: the shell while it waits at its prompt. `None` once the shell has
+    /// exited, or when the system does not answer.
+    pub fn foreground(&self) -> Option<ProcessInfo> {
+        if self.state.has_exited() {
+            return None;
+        }
+        let group = tcgetpgrp(&self.master).ok()?;
+        let pid = group.as_raw_nonzero().get().unsigned_abs();
+        Some(ProcessInfo {
+            pid,
+            name: process_name(pid),
+            cwd: process_cwd(pid),
+        })
+    }
+
     /// Writes all of `bytes` to the terminal.
     pub fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         // `Write` is implemented for `&File`, so a shared reference is enough.
@@ -263,6 +292,66 @@ impl Drop for Pty {
 unsafe extern "C" {
     /// From libproc, part of libSystem: the name of a process, up to 2 × MAXCOMLEN bytes.
     fn proc_name(pid: i32, buffer: *mut std::ffi::c_void, size: u32) -> i32;
+    /// From libproc: information of the kind `flavor` about a process, into `buffer`.
+    /// Returns how many bytes it wrote, 0 or less on failure.
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut std::ffi::c_void,
+        size: i32,
+    ) -> i32;
+}
+
+/// `PROC_PIDVNODEPATHINFO`: the current and root directories of a process.
+#[cfg(target_os = "macos")]
+const PROC_PIDVNODEPATHINFO: i32 = 9;
+/// Size of `struct proc_vnodepathinfo`: two `vnode_info_path`, each a `vnode_info`
+/// (152 bytes) followed by a path of `MAXPATHLEN` (1024) bytes.
+#[cfg(target_os = "macos")]
+const VNODE_PATH_INFO_SIZE: usize = 2 * (VNODE_INFO_SIZE + 1024);
+/// Size of `struct vnode_info`, where the path of the current directory starts.
+#[cfg(target_os = "macos")]
+const VNODE_INFO_SIZE: usize = 152;
+
+/// The working directory of the process `pid`, or `None` when the system does not tell
+/// it.
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let pid = i32::try_from(pid).ok()?;
+    // Words, so that the buffer is aligned like the structure it receives.
+    let mut buffer = [0u64; VNODE_PATH_INFO_SIZE / 8];
+    let size = VNODE_PATH_INFO_SIZE as i32;
+    // SAFETY: the buffer is valid for writes of `size` bytes, which is what the call is
+    // told, and it is aligned for the structure; the call writes at most that much.
+    let written = unsafe {
+        proc_pidinfo(
+            pid,
+            PROC_PIDVNODEPATHINFO,
+            0,
+            buffer.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if usize::try_from(written).ok()? != VNODE_PATH_INFO_SIZE {
+        return None;
+    }
+    // SAFETY: the words are plain bytes, and the slice covers exactly the buffer.
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), VNODE_PATH_INFO_SIZE) };
+    let path = &bytes[VNODE_INFO_SIZE..VNODE_INFO_SIZE + 1024];
+    let end = path.iter().position(|&byte| byte == 0)?;
+    (end > 0).then(|| PathBuf::from(OsStr::from_bytes(&path[..end])))
+}
+
+/// The working directory of the process `pid`, or `None` when the system does not tell
+/// it.
+#[cfg(not(target_os = "macos"))]
+fn process_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 /// The name of the process `pid`, or `None` when the system does not tell it.

@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 utrr-input = { path = "../utrr-input" }
+utrr-ui = { path = "../utrr-ui" }
