@@ -527,9 +527,9 @@ pub(crate) static KEYS: &[Key] = &[
         reload: Reload::Live,
         file_level: false,
         values: "shortcut=action, shortcut=unbind or clear",
-        template: "# keybind = cmd+k=unbind",
+        template: "# keybind = cmd+k=unbind\n# keybind = cmd+g=send_text:git status\\n",
         apply: |config, value| {
-            // An action of a later increment or a sequence is accepted and changes nothing.
+            // An action of a later increment is accepted and changes nothing.
             if let Some(entry) = parse_keybind(value).map_err(|_| Invalid)? {
                 config.keybinds.push(entry);
             }

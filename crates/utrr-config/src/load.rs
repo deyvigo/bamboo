@@ -1212,7 +1212,7 @@ mod tests {
     fn a_bad_keybind_warns_with_the_reason_and_the_rest_applies() {
         let (config, warnings) = parse(
             "keybind = cmd+foo=copy\nkeybind = cmd+j=copi\nkeybind = hyper+j=copy\n\
-             keybind = cmd+j=copy:1\nkeybind = nonsense\nkeybind = cmd+j=send_text:a\n\
+             keybind = cmd+j=copy:1\nkeybind = nonsense\nkeybind = cmd+j=send_text:\\e\n\
              keybind = cmd+j=paste\nfont-size = 20\n",
         );
         assert_eq!(
@@ -1223,7 +1223,7 @@ mod tests {
                 "line 3: `keybind`: unknown modifier `hyper` in `hyper+j=copy`",
                 "line 4: `keybind`: `copy` takes no argument in `cmd+j=copy:1`",
                 "line 5: `keybind`: expected `shortcut=action` in `nonsense`",
-                "line 6: `keybind`: `send_text` is not available yet in `cmd+j=send_text:a`",
+                "line 6: `keybind`: unknown escape `\\e` in the text; use `\\xNN`, `\\n`, `\\r`, `\\t` or `\\\\` in `cmd+j=send_text:\\e`",
             ]
         );
         assert_eq!(config.keybinds, [bind_of("cmd+j=paste")]);
@@ -1331,6 +1331,7 @@ mod tests {
     fn the_template_has_keybind_and_it_reads_as_a_comment() {
         let template = default_template();
         assert!(template.contains("# keybind = cmd+k=unbind"));
+        assert!(template.contains("# keybind = cmd+g=send_text:git status\\n\n"));
         let (config, warnings) = parse(&template);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(config.keybinds.is_empty());
@@ -1486,5 +1487,98 @@ mod tests {
         assert_eq!(config.keybind_sequence_timeout.as_millis(), 1000);
         assert!(default_template().contains("keybind-sequence-timeout = 1000ms"));
         assert!(!crate::keys::PENDING.contains(&"keybind-sequence-timeout"));
+    }
+
+    // --- send_text (H7.4) ---
+
+    fn text_of(bytes: &[u8]) -> KeybindEntry {
+        KeybindEntry::Directive(utrr_input::Directive::Bind(
+            steps_of("cmd+j"),
+            utrr_input::Action::SendText(bytes.into()),
+        ))
+    }
+
+    #[test]
+    fn a_send_text_line_applies_like_any_shortcut() {
+        let (config, warnings) = parse(
+            "keybind = cmd+j=send_text: ls -la\\n\n\
+             keybind = ctrl+a>g=send_text:git status\\n\n\
+             keybind = cmd+backspace=send_text:\\x1b[A\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [
+                text_of(b" ls -la\n"),
+                KeybindEntry::Directive(utrr_input::Directive::Bind(
+                    steps_of("ctrl+a>g"),
+                    utrr_input::Action::SendText(b"git status\n".as_slice().into()),
+                )),
+                KeybindEntry::Directive(utrr_input::Directive::Bind(
+                    steps_of("cmd+backspace"),
+                    utrr_input::Action::SendText(b"\x1b[A".as_slice().into()),
+                )),
+            ]
+        );
+    }
+
+    #[test]
+    fn send_text_conflicts_by_its_bytes() {
+        let (config, warnings) =
+            parse("keybind = cmd+j=send_text:a\\n\nkeybind = cmd+j=send_text:a\\x0a\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.keybinds, [text_of(b"a\n"), text_of(b"a\n")]);
+        let (config, warnings) =
+            parse("keybind = cmd+j=send_text:a\nkeybind = cmd+j=send_text:b\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 2: `keybind`: `cmd+j` is already bound to `send_text:a` at line 1; `send_text:b` replaces it"
+            ]
+        );
+        assert_eq!(config.keybinds, [text_of(b"a"), text_of(b"b")]);
+    }
+
+    #[test]
+    fn send_text_mistakes_warn_in_their_line() {
+        let (config, warnings) = parse(
+            "keybind = cmd+j=send_text:\nkeybind = cmd+j=send_text:\\x1\nkeybind = cmd+j=send_text:a\\\n\
+             keybind = cmd+j=send_text:ok\n",
+        );
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 1: `keybind`: `send_text` needs some text in `cmd+j=send_text:`",
+                "line 2: `keybind`: `\\x` needs two hex digits in `cmd+j=send_text:\\x1`",
+                "line 3: `keybind`: the text ends in a lone `\\` in `cmd+j=send_text:a\\`",
+            ]
+        );
+        assert_eq!(config.keybinds, [text_of(b"ok")]);
+    }
+
+    #[test]
+    fn show_config_writes_send_text_so_it_reads_back_the_same() {
+        let texts: [&[u8]; 5] = [
+            b"git status\n",
+            b"ls ",
+            b"echo # not a comment #",
+            "año → \x1b\\".as_bytes(),
+            b"\xff\x00\t",
+        ];
+        for bytes in texts {
+            let config = Config {
+                keybinds: vec![text_of(bytes)],
+                ..Config::default()
+            };
+            let shown = effective(&config);
+            let (again, warnings) = parse(&shown);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(again.keybinds, config.keybinds, "{shown}");
+        }
+        let config = Config {
+            keybinds: vec![text_of(b"git status\n")],
+            ..Config::default()
+        };
+        assert!(effective(&config).contains("keybind = cmd+j=send_text:git status\\n\n"));
     }
 }

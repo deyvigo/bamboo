@@ -14,6 +14,7 @@ keybind = <modificadores>+<tecla>=<acción>[:argumento]
 - **Quitar todos**: `keybind = clear` quita todos los atajos por defecto **y los que escribiste antes**; lo que escribas después se aplica sobre la tabla vacía. `keybind =` (sin valor) borra tus líneas y vuelven los de por defecto.
 - Las líneas se aplican **en orden**, también a través de `include`, y valen al guardar el archivo (recarga en caliente) y con `reload_config`.
 - **Argumentos**: `goto_tab:3`, `send_text:\x1b[A`, `resize_sidebar:+20`, `move_sidebar:left`.
+- **Enviar texto**: `keybind = cmd+g=send_text:git status\n` escribe ese texto en el shell. Ver [Enviar texto](#enviar-texto).
 
 Los errores y los conflictos se avisan como el resto de la configuración (en el título de la ventana y en el log), en la línea del archivo, y el resto de líneas se aplica:
 
@@ -24,7 +25,7 @@ keybind = cmd+j=copy
 keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at utrr.conf:12; `paste` replaces it
 ```
 
-Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt`, `toggle_fullscreen` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Tampoco se lee aún `send_text:` (H7.4, avisa «not available yet»). Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
+Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt`, `toggle_fullscreen` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
 
 ## Prioridad
 
@@ -46,6 +47,34 @@ Una secuencia es un atajo de varios pasos, como `ctrl+a>c`. Al pulsar el primer 
 - **Un atajo o el principio de una secuencia, no las dos cosas**: `ctrl+a=copy` y `ctrl+a>c=paste` chocan. Avisa en la línea de la segunda y prevalece la última (la otra deja de existir). `ctrl+a=unbind` quita también todo lo que empieza por `ctrl+a`; `ctrl+a>c=unbind` quita solo esa secuencia.
 - Una secuencia que empieza por un atajo de por defecto lo sustituye (`keybind = cmd+k>x=copy` deja `cmd+k` solo como principio de secuencia), sin aviso.
 - Las acciones de desplazamiento (`scroll_*`) no valen en la pantalla alternativa, tampoco como final de una secuencia.
+
+## Enviar texto
+
+`send_text:<texto>` escribe el texto en el programa como si lo tecleases: la vista vuelve al final y la selección se borra. Vale en la pantalla principal y en la alternativa, y también al final de una secuencia (`ctrl+a>g=send_text:git status\n`).
+
+```
+keybind = cmd+g=send_text:git status\n       # escribe «git status» y lo ejecuta
+keybind = ctrl+a>l=send_text:ls -la\n        # en una secuencia
+keybind = alt+up=send_text:\x1b[A            # la flecha arriba (el comando anterior del shell)
+keybind = cmd+shift+c=send_text:\x03         # ^C
+```
+
+- **El texto es todo lo que sigue al primer `:`**, tal cual y sin comillas: puede llevar `=`, `:`, `>`, `+`, comillas y espacios, también al principio (`send_text: ls`). Las mayúsculas cuentan. Los caracteres no ASCII (`ñ`, `→`) se escriben directamente.
+- **Escapes**:
+
+  | Escape | Byte |
+  |---|---|
+  | `\xNN` | El byte `NN`, en hexadecimal con dos dígitos (`\x1b` es `ESC`, `\x03` es `^C`) |
+  | `\n` | Salto de línea (`0x0a`); el shell lo toma como `Enter` |
+  | `\r` | Retorno de carro (`0x0d`) |
+  | `\t` | Tabulador (`0x09`) |
+  | `\\` | Una `\` |
+
+  Cualquier otro escape es un error (`\e` o `\033` no valen: se escribe `\x1b`), y también lo son un `\x` sin dos dígitos, una `\` al final y un texto vacío. Se avisa en la línea, como los demás errores.
+- **Lo que el archivo no conserva**: los espacios del final de la línea se recortan y un `#` después de un espacio empieza un comentario. Para enviarlos se escriben `\x20` y `\x23`: `send_text:echo \x23 nota`.
+- `+show-config` escribe el texto en una forma que se lee igual: `\n`, `\r` y `\t` por su nombre, el resto de bytes de control como `\xNN` y esos dos casos escapados.
+- **Los bytes van tal cual**, sin pegado entre corchetes ni el aviso de varias líneas: `send_text:ls\n` ejecuta `ls`.
+- Dos líneas para el mismo atajo con el mismo texto no son conflicto, aunque estén escritas distinto (`\n` y `\x0a`).
 
 ## Atajos por defecto (macOS)
 

@@ -871,4 +871,15 @@ mod tests {
         assert!(binds.heap_bytes() > small);
         assert!(binds.heap_bytes() <= 8192, "{}", binds.heap_bytes());
     }
+
+    #[test]
+    fn the_text_of_send_text_counts_in_the_bytes() {
+        let small = mac().heap_bytes();
+        let text = vec![b'x'; 1000];
+        let binds = Keybinds::with_directives(
+            mac(),
+            &[bind_seq("cmd+j", Action::SendText(text.as_slice().into()))],
+        );
+        assert!(binds.heap_bytes() >= small + 1000, "{}", binds.heap_bytes());
+    }
 }
