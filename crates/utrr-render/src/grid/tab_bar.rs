@@ -49,6 +49,13 @@ pub(super) struct TabBar {
     pub(super) capacity: usize,
     pub(super) background_instances: u32,
     pub(super) text_instances: u32,
+    /// Which tabs have the line of activity, and its color.
+    activity: Vec<bool>,
+    activity_color: Option<Rgb>,
+    /// One instance per column with the line, created with the first line.
+    pub(super) line: Option<wgpu::Buffer>,
+    pub(super) line_capacity: usize,
+    pub(super) line_instances: u32,
 }
 
 impl TabBar {
@@ -197,6 +204,19 @@ fn edit_runs(
     }
 }
 
+/// The columns of a bar of `columns` cells under which the line of activity goes: every
+/// column of each tab marked in `activity`.
+pub(crate) fn activity_columns(activity: &[bool], columns: usize) -> Vec<usize> {
+    let strip = TabStrip::layout(activity.len(), columns);
+    strip
+        .tabs
+        .iter()
+        .zip(activity)
+        .filter(|(_, marked)| **marked)
+        .flat_map(|(span, _)| span.start..span.end().min(columns))
+        .collect()
+}
+
 /// What a bar of `columns` cells shows: the background of each column, and the text. Each
 /// tab is its title, cut to fit, in all its cells but the last, which holds the separator
 /// between two tabs that are not active. The tab of `edit` shows its label as a field.
@@ -276,6 +296,23 @@ impl GridRenderer {
         self.tab_bar.labels = labels.iter().map(|label| label.to_string()).collect();
         self.tab_bar.active = active;
         self.tab_bar.dirty = true;
+    }
+
+    /// Marks with the line of activity the tabs that are `true` in `activity`, in the
+    /// order of the labels.
+    pub fn set_tab_activity(&mut self, activity: &[bool]) {
+        if self.tab_bar.activity != activity {
+            self.tab_bar.activity = activity.to_vec();
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// The color of the line of activity.
+    pub fn set_tab_activity_color(&mut self, color: Rgb) {
+        if self.tab_bar.activity_color != Some(color) {
+            self.tab_bar.activity_color = Some(color);
+            self.tab_bar.dirty = true;
+        }
     }
 
     /// Shows the label of a tab as a field being edited, or no field with `None`. Give
@@ -382,13 +419,60 @@ impl GridRenderer {
         }
         self.tab_bar.background_instances = columns as u32;
         self.tab_bar.text_instances = (text_bytes.len() / INSTANCE_SIZE) as u32;
+        self.write_activity_line(queue, columns);
         #[cfg(test)]
         {
             self.stats.tab_bar_writes += 1;
         }
     }
 
-    /// Draws the background of the bar and then its text, each from its uniform block.
+    /// Builds the instances of the line of activity, if any tab has it. Its buffer is
+    /// created with the first line and grows only when the window is wider than it holds.
+    fn write_activity_line(&mut self, queue: &wgpu::Queue, columns: usize) {
+        self.tab_bar.line_instances = 0;
+        let marked = activity_columns(&self.tab_bar.activity, columns);
+        if marked.is_empty() {
+            return;
+        }
+        let color = pack_color(
+            self.tab_bar
+                .activity_color
+                .unwrap_or(self.settings.foreground),
+        );
+        let mut bytes = vec![0u8; marked.len() * INSTANCE_SIZE];
+        for (instance, &col) in bytes
+            .as_chunks_mut::<INSTANCE_SIZE>()
+            .0
+            .iter_mut()
+            .zip(&marked)
+        {
+            CellInstance {
+                col: col as u16,
+                row: 0,
+                glyph: BLANK_SLOT,
+                fg: color,
+                bg: color,
+                decoration: 0,
+            }
+            .write(instance);
+        }
+        if self.tab_bar.line_capacity < columns || self.tab_bar.line.is_none() {
+            self.tab_bar.line = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tab bar activity line"),
+                size: (columns * INSTANCE_SIZE) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.tab_bar.line_capacity = columns;
+        }
+        if let Some(line) = &self.tab_bar.line {
+            queue.write_buffer(line, 0, &bytes);
+        }
+        self.tab_bar.line_instances = marked.len() as u32;
+    }
+
+    /// Draws the background of the bar, then its text and its lines of activity, each from
+    /// its uniform block.
     pub(super) fn draw_tab_bar(&self, pass: &mut wgpu::RenderPass<'_>) {
         let layers = [
             (
@@ -400,6 +484,11 @@ impl GridRenderer {
                 Layer::BarText,
                 &self.tab_bar.text,
                 self.tab_bar.text_instances,
+            ),
+            (
+                Layer::BarLine,
+                &self.tab_bar.line,
+                self.tab_bar.line_instances,
             ),
         ];
         for (layer, buffer, instances) in layers {
@@ -437,6 +526,28 @@ mod tests {
             selected,
         };
         bar_layout(&labels(&[name, "b"]), 0, Some(edit), 60, COLORS)
+    }
+
+    #[test]
+    fn the_line_of_activity_covers_every_column_of_the_marked_tabs() {
+        assert_eq!(
+            activity_columns(&[false, true, false], 100),
+            (24..48).collect::<Vec<_>>()
+        );
+        let both: Vec<usize> = (0..24).chain(48..72).collect();
+        assert_eq!(activity_columns(&[true, false, true], 100), both);
+        assert!(activity_columns(&[false, false], 100).is_empty());
+        assert!(activity_columns(&[], 100).is_empty());
+    }
+
+    #[test]
+    fn a_tab_left_out_of_a_narrow_bar_has_no_line() {
+        // 14 columns: the narrowest tab is 8 cells and the `+` 3, so only one fits.
+        assert_eq!(activity_columns(&[false, true], 14), Vec::<usize>::new());
+        assert_eq!(
+            activity_columns(&[true, true], 14),
+            (0..8).collect::<Vec<_>>()
+        );
     }
 
     #[test]

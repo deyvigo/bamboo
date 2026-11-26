@@ -571,6 +571,23 @@ pub(crate) static KEYS: &[Key] = &[
         show: |config| vec![duration_text(config.notice_duration)],
     },
     Key {
+        name: "tab-activity-color",
+        description: "The line under a tab in the background that wrote something since it was last shown. Without it, the color 4 of the palette.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# tab-activity-color = #7aa2f7",
+        apply: |config, value| {
+            config.tab_activity_color = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.tab_activity_color = None,
+        show: |config| match config.tab_activity_color {
+            Some(color) => vec![color.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
         name: "tab-title-format",
         description: "The title of each tab, unless the program in it sets one itself (OSC 0 or 2) and the format has no {title}. {process} is the program in the foreground, {cwd} its directory, {title} the one the program set and {index} the position of the tab.",
         reload: Reload::Live,

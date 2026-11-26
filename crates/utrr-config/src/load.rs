@@ -1764,4 +1764,30 @@ mod tests {
         assert!(default_template().contains("tab-title-format = {process} · {cwd}\n"));
         assert!(!crate::keys::PENDING.contains(&"tab-title-format"));
     }
+
+    // --- tab-activity-color (H8.6: R1) ---
+
+    #[test]
+    fn the_activity_color_reads_shows_back_and_resets() {
+        let (config, warnings) = parse("tab-activity-color = #ff0000\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.tab_activity_color(), Color::from_hex(0xff0000));
+        let output = effective(&config);
+        assert!(
+            output.contains("tab-activity-color = #ff0000\n"),
+            "{output}"
+        );
+        let (again, _) = parse(&output);
+        assert_eq!(again.tab_activity_color, config.tab_activity_color);
+        let (config, warnings) = parse("tab-activity-color = red\n");
+        assert_eq!(
+            messages(&warnings),
+            ["line 1: `tab-activity-color` expects #rrggbb, found `red`"]
+        );
+        assert_eq!(config.tab_activity_color, None);
+        let (config, _) = parse("tab-activity-color = #ff0000\ntab-activity-color =\n");
+        assert_eq!(config.tab_activity_color, None);
+        assert!(default_template().contains("# tab-activity-color = #7aa2f7\n"));
+        assert!(effective(&Config::default()).contains("# tab-activity-color =\n"));
+    }
 }
