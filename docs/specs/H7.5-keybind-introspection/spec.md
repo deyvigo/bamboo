@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h75-introspección)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Dos comandos de línea, como `+show-config` y `+list-fonts` ([H4.3](../H4.3-config-errors/spec.md)), que imprimen y salen sin abrir ventana:
@@ -55,9 +55,9 @@ Dos comandos de línea, como `+show-config` y `+list-fonts` ([H4.3](../H4.3-conf
 | `utrr +list-actions` imprime la lista vigente | R1, R2, R4 | Tests de `utrr-input`: toda acción de `ACTIONS` tiene descripción y su nombre se lee de vuelta; las marcas «(not available yet)» y «(main screen only)». Tests de `utrr-app`: la salida, la columna, un argumento da código 2 | Cumplido ||
 | `utrr +list-keybinds` imprime la lista vigente | R3, R5 a R8 | Tests de `utrr-input`: `entries()` con secuencias y en orden estable. Tests de `utrr-app`: los de por defecto, con `keybind` del archivo (redefinido, `unbind`, `clear`, secuencia, `send_text`), `--default` ignora el archivo, avisos a la salida de errores, tabla vacía, cada línea se lee de vuelta como `keybind`, opción desconocida | Cumplido ||
 | Comando desconocido | R9 | Test de `utrr-app` | Cumplido ||
-| Se ve en la terminal | R4 a R6 | Manual: `utrr +list-actions`, `utrr +list-keybinds`, `utrr +list-keybinds --default` y con una secuencia en el `.conf` | Pendiente |
+| Se ve en la terminal | R4 a R6 | Manual: `utrr +list-actions`, `utrr +list-keybinds`, `utrr +list-keybinds --default` y con una secuencia en el `.conf` | Cumplido |
 | Documentación | R10 | `atajos.md`, `configuracion.md`, `memoria.md` | Cumplido ||
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones (aprobadas)
 1. **`+list-actions` lista solo las acciones que existen hoy**, con descripción, no las de incrementos futuros. Las que existen pero aún no hacen nada (`search`, `open_config`) salen marcadas «(not available yet)», porque ya tienen atajo por defecto y el usuario las verá en `+list-keybinds`. Listar las futuras confundiría: se aceptan en el `.conf` pero no hacen nada.
