@@ -125,6 +125,28 @@ impl<T> Tabs<T> {
         }
         Some(item)
     }
+
+    /// Moves the tab at `from` to `to`; the ones in between shift one place. The active
+    /// tab stays the same tab. Returns `false`, changing nothing, when either place is
+    /// not a tab.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        let len = self.items.len();
+        if from >= len || to >= len {
+            return false;
+        }
+        let item = self.items.remove(from);
+        self.items.insert(to, item);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active && self.active <= to {
+            self.active - 1
+        } else if to <= self.active && self.active < from {
+            self.active + 1
+        } else {
+            self.active
+        };
+        true
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +220,39 @@ mod tests {
         assert!(tabs.is_empty());
         assert_eq!(tabs.active(), None);
         assert_eq!(tabs.remove(0), None);
+    }
+
+    fn order(tabs: &Tabs<&'static str>) -> (Vec<&'static str>, &'static str) {
+        (tabs.iter().copied().collect(), *tabs.active().unwrap())
+    }
+
+    #[test]
+    fn a_tab_moves_and_the_others_shift() {
+        let mut moved = tabs(&["a", "b", "c", "d"], 0);
+        assert!(moved.move_tab(0, 3));
+        assert_eq!(order(&moved), (vec!["b", "c", "d", "a"], "a"));
+        assert!(moved.move_tab(3, 0));
+        assert_eq!(order(&moved), (vec!["a", "b", "c", "d"], "a"));
+    }
+
+    #[test]
+    fn the_active_tab_stays_the_same_tab() {
+        for (from, to) in [(0, 2), (2, 0), (1, 3), (3, 1), (0, 1), (3, 2), (1, 1)] {
+            for active in 0..4 {
+                let mut moved = tabs(&["a", "b", "c", "d"], active);
+                let before = *moved.active().unwrap();
+                assert!(moved.move_tab(from, to));
+                assert_eq!(*moved.active().unwrap(), before, "{from} to {to}, {active}");
+            }
+        }
+    }
+
+    #[test]
+    fn moving_from_or_to_nowhere_changes_nothing() {
+        let mut moved = tabs(&["a", "b"], 1);
+        assert!(!moved.move_tab(2, 0));
+        assert!(!moved.move_tab(0, 2));
+        assert_eq!(order(&moved), (vec!["a", "b"], "b"));
     }
 
     #[test]

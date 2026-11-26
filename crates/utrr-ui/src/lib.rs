@@ -4,10 +4,12 @@
 //! sessions in [`Tabs`] and both the renderer and the hit testing place the tab bar with
 //! [`TabStrip`], so they always agree.
 
+mod edit;
 mod strip;
 mod tabs;
 mod title;
 
+pub use edit::{EDIT_MAX_CHARS, EditKey, EditMods, EditOutcome, LineEdit};
 pub use strip::{Hit, NEW_TAB_WIDTH, Span, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStrip};
 pub use tabs::Tabs;
 pub use title::{

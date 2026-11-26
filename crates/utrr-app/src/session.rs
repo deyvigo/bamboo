@@ -25,8 +25,10 @@ pub struct Session {
     pub id: SessionId,
     /// The name of the shell, the title when nothing else gives one.
     pub shell: String,
-    /// What its tab shows (`tab-title-format`, or the title its program set).
+    /// The title made for its tab (`tab-title-format`, or the title its program set).
     pub title: String,
+    /// The name given to its tab by hand, shown instead of the title.
+    pub name: Option<String>,
     /// When its title is to be made again, after it wrote output.
     pub title_due: Option<Instant>,
     /// Which title of its program the tab shows.
@@ -86,6 +88,7 @@ impl Session {
         Ok(Self {
             id,
             title: shell.clone(),
+            name: None,
             shell,
             title_due: None,
             program_title: ProgramTitle::default(),
@@ -108,6 +111,11 @@ impl Session {
             tracing::warn!(%error, "failed to resize the shell's terminal");
         }
         self.grid = grid;
+    }
+
+    /// What its tab shows: the name given by hand, or the title.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
     }
 
     /// The title of its tab with `format`, at position `index` from 0, or `None` while

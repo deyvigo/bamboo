@@ -23,6 +23,8 @@ pub enum Action {
     /// Shows the tab at this position, counting from 1, or the last one if there are
     /// fewer.
     GotoTab(u16),
+    /// Edits the name of the active tab in the bar.
+    RenameTab,
     Copy,
     Paste,
     /// One page towards older output.
@@ -258,6 +260,11 @@ impl Keybinds {
                 Trigger::new(Char('['), M::CMD_SHIFT),
                 None,
                 Action::PreviousTab,
+            ),
+            (
+                Trigger::new(Char('r'), M::CMD_SHIFT),
+                None,
+                Action::RenameTab,
             ),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
@@ -1062,6 +1069,24 @@ mod tests {
     }
 
     #[test]
+    fn rename_tab_is_cmd_shift_r_on_macos_and_ctrl_shift_r_on_linux() {
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        assert_eq!(
+            get(&mac(), Char('r'), BindMods::CMD_SHIFT),
+            Some(Action::RenameTab)
+        );
+        assert_eq!(
+            get(&Keybinds::defaults(Platform::Linux), Char('r'), ctrl_shift),
+            Some(Action::RenameTab)
+        );
+        assert!(!Action::RenameTab.main_screen_only());
+    }
+
+    #[test]
     fn the_tab_numbers_are_listed_in_order_after_previous_tab() {
         let listed = listed(&mac());
         let at = |entry: &str| listed.iter().position(|line| line == entry).unwrap();
@@ -1072,7 +1097,8 @@ mod tests {
                     < at(&format!("cmd+{}=goto_tab:{}", n + 1, n + 1))
             );
         }
-        assert!(at("cmd+9=goto_tab:9") < at("cmd+c=copy"));
+        assert!(at("cmd+9=goto_tab:9") < at("cmd+shift+r=rename_tab"));
+        assert!(at("cmd+shift+r=rename_tab") < at("cmd+c=copy"));
         assert_eq!(
             mac().get(&Trigger::new(Char('t'), BindMods::CMD), true),
             Some(&Action::NewTab),

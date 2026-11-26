@@ -22,12 +22,24 @@ const INACTIVE_TEXT: u32 = 154;
 /// What separates two tabs that are not active.
 const SEPARATOR: char = '│';
 
+/// The name of a tab being edited in the bar: the text of its label, with a cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabEdit {
+    /// The tab whose label is the text being edited.
+    pub index: usize,
+    /// The cursor, in characters of the label.
+    pub cursor: usize,
+    /// All the text is selected: it shows selected and without a cursor.
+    pub selected: bool,
+}
+
 /// What the bar shows and the GPU buffers it is drawn from, which exist once there is a
 /// bar to draw.
 #[derive(Debug, Default)]
 pub(super) struct TabBar {
     labels: Vec<String>,
     active: usize,
+    edit: Option<TabEdit>,
     dirty: bool,
     /// One instance per column of the bar.
     pub(super) background: Option<wgpu::Buffer>,
@@ -60,6 +72,8 @@ pub(crate) struct BarColors {
     pub text: u32,
     /// The titles of the other tabs and the separators.
     pub dim: u32,
+    /// Text over `text` or `dim`: the cursor and the selection of a name being edited.
+    pub inverse: u32,
 }
 
 impl BarColors {
@@ -74,6 +88,7 @@ impl BarColors {
             active: pack_color_alpha(background, veil_alpha(opacity, false)),
             text: pack_color(foreground),
             dim: pack_color(palette::mix(background, foreground, INACTIVE_TEXT)),
+            inverse: pack_color(background),
         }
     }
 }
@@ -88,12 +103,107 @@ pub(crate) struct TextRun {
     pub fg: u32,
 }
 
+/// The part of a text being edited that fits in `room` cells with its cursor: the
+/// characters shown with their widths, and the cell of the cursor among them. The text
+/// shows from its start when the cursor fits; otherwise from the first character that
+/// leaves the cursor in. The cursor at the end takes a cell of its own.
+pub(crate) fn edit_view(text: &str, cursor: usize, room: usize) -> (Vec<(char, usize)>, usize) {
+    use unicode_width::UnicodeWidthChar;
+    let chars: Vec<(char, usize)> = text
+        .chars()
+        .map(|ch| (ch, ch.width().unwrap_or(1).clamp(1, 2)))
+        .collect();
+    let cursor = cursor.min(chars.len());
+    let cursor_width = chars.get(cursor).map_or(1, |(_, width)| *width);
+    let mut start = 0;
+    let cells = |start: usize| -> usize {
+        chars[start..cursor]
+            .iter()
+            .map(|(_, width)| width)
+            .sum::<usize>()
+            + cursor_width
+    };
+    while start < cursor && cells(start) > room {
+        start += 1;
+    }
+    let mut shown = Vec::new();
+    let mut used = 0;
+    for &(ch, width) in &chars[start..] {
+        if used + width > room {
+            break;
+        }
+        shown.push((ch, width));
+        used += width;
+    }
+    let cursor_cell = chars[start..cursor].iter().map(|(_, width)| width).sum();
+    (shown, cursor_cell)
+}
+
+/// The cells of the tab being edited at `start`, with `room` cells for its text.
+fn edit_runs(
+    text: &str,
+    edit: TabEdit,
+    start: usize,
+    room: usize,
+    colors: BarColors,
+    backgrounds: &mut [u32],
+    runs: &mut Vec<TextRun>,
+) {
+    let (shown, cursor_cell) = edit_view(text, edit.cursor, room);
+    let mut chars = Vec::new();
+    let mut wide = Vec::new();
+    for &(ch, width) in &shown {
+        if width == 2 {
+            wide.push(chars.len());
+        }
+        chars.push(ch);
+        if width == 2 {
+            chars.push(' ');
+        }
+    }
+    let first = start + 1;
+    let fg = if edit.selected {
+        let end = (first + chars.len()).min(backgrounds.len());
+        backgrounds[first.min(end)..end].fill(colors.dim);
+        colors.inverse
+    } else {
+        colors.text
+    };
+    if !chars.is_empty() {
+        runs.push(TextRun {
+            start: first,
+            chars: chars.clone(),
+            wide: wide.clone(),
+            fg,
+        });
+    }
+    if edit.selected {
+        return;
+    }
+    let col = first + cursor_cell;
+    let under = chars.get(cursor_cell).copied();
+    let width = if wide.contains(&cursor_cell) { 2 } else { 1 };
+    let end = (col + width).min(backgrounds.len());
+    if col < end {
+        backgrounds[col..end].fill(colors.text);
+    }
+    if let Some(ch) = under.filter(|ch| *ch != ' ') {
+        runs.push(TextRun {
+            start: col,
+            chars: if width == 2 { vec![ch, ' '] } else { vec![ch] },
+            wide: if width == 2 { vec![0] } else { Vec::new() },
+            fg: colors.inverse,
+        });
+    }
+}
+
 /// What a bar of `columns` cells shows: the background of each column, and the text. Each
 /// tab is its title, cut to fit, in all its cells but the last, which holds the separator
-/// between two tabs that are not active.
+/// between two tabs that are not active. The tab of `edit` shows its label as a field.
 pub(crate) fn bar_layout(
     labels: &[String],
     active: usize,
+    edit: Option<TabEdit>,
     columns: usize,
     colors: BarColors,
 ) -> (Vec<u32>, Vec<TextRun>) {
@@ -102,10 +212,24 @@ pub(crate) fn bar_layout(
     let mut runs = Vec::new();
     for (index, span) in strip.tabs.iter().enumerate() {
         let is_active = index == active;
-        if is_active {
+        let editing = edit.filter(|edit| edit.index == index);
+        if is_active || editing.is_some() {
             backgrounds[span.start..span.end()].fill(colors.active);
         }
-        if let Some((chars, wide)) = fit_cells(&labels[index], span.width - 1) {
+        if let Some(edit) = editing {
+            if span.width >= 4 {
+                let room = span.width - 3;
+                edit_runs(
+                    &labels[index],
+                    edit,
+                    span.start,
+                    room,
+                    colors,
+                    &mut backgrounds,
+                    &mut runs,
+                );
+            }
+        } else if let Some((chars, wide)) = fit_cells(&labels[index], span.width - 1) {
             runs.push(TextRun {
                 start: span.start,
                 chars,
@@ -114,7 +238,8 @@ pub(crate) fn bar_layout(
             });
         }
         let next = index + 1;
-        if !is_active && next < strip.tabs.len() && next != active {
+        let plain = |tab: usize| tab != active && edit.is_none_or(|edit| edit.index != tab);
+        if plain(index) && next < strip.tabs.len() && plain(next) {
             runs.push(TextRun {
                 start: span.end() - 1,
                 chars: vec![SEPARATOR],
@@ -153,6 +278,15 @@ impl GridRenderer {
         self.tab_bar.dirty = true;
     }
 
+    /// Shows the label of a tab as a field being edited, or no field with `None`. Give
+    /// it the labels first, with the text being edited in its tab.
+    pub fn set_tab_edit(&mut self, edit: Option<TabEdit>) {
+        if self.tab_bar.edit != edit {
+            self.tab_bar.edit = edit;
+            self.tab_bar.dirty = true;
+        }
+    }
+
     /// Builds the instances of the bar into its buffers, which grow only when the window
     /// is wider than they hold.
     pub(super) fn write_tab_bar(&mut self, queue: &wgpu::Queue) {
@@ -172,8 +306,13 @@ impl GridRenderer {
             self.settings.foreground,
             self.settings.opacity,
         );
-        let (backgrounds, runs) =
-            bar_layout(&self.tab_bar.labels, self.tab_bar.active, columns, colors);
+        let (backgrounds, runs) = bar_layout(
+            &self.tab_bar.labels,
+            self.tab_bar.active,
+            self.tab_bar.edit,
+            columns,
+            colors,
+        );
 
         let mut background_bytes = vec![0u8; columns * INSTANCE_SIZE];
         for (col, &bg) in backgrounds.iter().enumerate() {
@@ -284,7 +423,93 @@ mod tests {
         active: 2,
         text: 3,
         dim: 4,
+        inverse: 5,
     };
+
+    fn layout(names: &[&str], active: usize, columns: usize) -> (Vec<u32>, Vec<TextRun>) {
+        bar_layout(&labels(names), active, None, columns, COLORS)
+    }
+
+    fn editing(name: &str, cursor: usize, selected: bool) -> (Vec<u32>, Vec<TextRun>) {
+        let edit = TabEdit {
+            index: 0,
+            cursor,
+            selected,
+        };
+        bar_layout(&labels(&[name, "b"]), 0, Some(edit), 60, COLORS)
+    }
+
+    #[test]
+    fn the_view_of_a_field_starts_at_the_start_while_the_cursor_fits() {
+        let (shown, cursor) = edit_view("api", 3, 21);
+        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "api");
+        assert_eq!(cursor, 3);
+        let (shown, cursor) = edit_view("abcdef", 0, 3);
+        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "abc");
+        assert_eq!(cursor, 0);
+    }
+
+    #[test]
+    fn the_view_of_a_field_moves_to_keep_the_cursor_in() {
+        // Five cells: the cursor at the end needs one, so the last four characters.
+        let (shown, cursor) = edit_view("abcdefgh", 8, 5);
+        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "efgh");
+        assert_eq!(cursor, 4);
+        let (shown, cursor) = edit_view("abcdefgh", 6, 5);
+        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "cdefg");
+        assert_eq!(cursor, 4, "on the g");
+    }
+
+    #[test]
+    fn a_wide_character_takes_two_cells_of_the_view() {
+        let (shown, cursor) = edit_view("漢字x", 2, 3);
+        assert_eq!(shown, [('字', 2), ('x', 1)]);
+        assert_eq!(cursor, 2, "on the x");
+    }
+
+    #[test]
+    fn the_cursor_of_a_field_is_a_cell_of_the_text_color() {
+        let (backgrounds, runs) = editing("api", 3, false);
+        assert_eq!(
+            backgrounds[4], COLORS.text,
+            "after `api`, past the leading blank"
+        );
+        assert_eq!(backgrounds[3], COLORS.active);
+        assert_eq!(
+            (runs[0].start, text(&runs[0]), runs[0].fg),
+            (1, "api".into(), 3)
+        );
+        let (backgrounds, runs) = editing("api", 1, false);
+        assert_eq!(backgrounds[2], COLORS.text);
+        assert_eq!(
+            runs.iter()
+                .find(|run| run.fg == COLORS.inverse)
+                .map(|run| (run.start, text(run))),
+            Some((2, "p".into())),
+            "the character under it is drawn inverted"
+        );
+    }
+
+    #[test]
+    fn a_selected_field_has_the_dim_color_and_no_cursor() {
+        let (backgrounds, runs) = editing("api", 3, true);
+        assert!(backgrounds[1..4].iter().all(|&bg| bg == COLORS.dim));
+        assert_eq!(backgrounds[4], COLORS.active, "no cursor");
+        assert_eq!(runs[0].fg, COLORS.inverse);
+        assert!(!runs.iter().any(|run| run.chars.contains(&'…')));
+    }
+
+    #[test]
+    fn a_long_name_being_edited_is_not_cut_with_an_ellipsis() {
+        let long = "a".repeat(40);
+        let (_, runs) = editing(&long, 40, false);
+        assert_eq!(
+            runs[0].chars.len(),
+            20,
+            "24 cells: blank, 20, cursor, blank, edge"
+        );
+        assert!(!runs[0].chars.contains(&'…'));
+    }
 
     fn labels(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
@@ -296,7 +521,7 @@ mod tests {
 
     #[test]
     fn the_active_tab_has_the_terminal_background_and_the_rest_the_bar() {
-        let (backgrounds, _) = bar_layout(&labels(&["zsh", "zsh"]), 1, 60, COLORS);
+        let (backgrounds, _) = layout(&["zsh", "zsh"], 1, 60);
         assert!(backgrounds[..24].iter().all(|&bg| bg == COLORS.bar));
         assert!(backgrounds[24..48].iter().all(|&bg| bg == COLORS.active));
         assert!(backgrounds[48..].iter().all(|&bg| bg == COLORS.bar));
@@ -304,7 +529,7 @@ mod tests {
 
     #[test]
     fn titles_start_at_their_tab_and_the_button_follows_the_last_one() {
-        let (_, runs) = bar_layout(&labels(&["zsh", "vim"]), 0, 60, COLORS);
+        let (_, runs) = layout(&["zsh", "vim"], 0, 60);
         assert_eq!(runs.len(), 3);
         assert_eq!(
             (runs[0].start, text(&runs[0]), runs[0].fg),
@@ -320,14 +545,14 @@ mod tests {
     #[test]
     fn a_long_title_is_cut_with_an_ellipsis_inside_its_tab() {
         let long = "a".repeat(40);
-        let (_, runs) = bar_layout(&labels(&[&long]), 0, 60, COLORS);
+        let (_, runs) = layout(&[&long], 0, 60);
         assert_eq!(runs[0].chars.len(), 23);
         assert_eq!(runs[0].chars[21], '…');
     }
 
     #[test]
     fn only_two_tabs_that_are_not_active_have_a_separator() {
-        let (_, runs) = bar_layout(&labels(&["a", "b", "c", "d"]), 1, 100, COLORS);
+        let (_, runs) = layout(&["a", "b", "c", "d"], 1, 100);
         let separators: Vec<usize> = runs
             .iter()
             .filter(|run| run.chars == [SEPARATOR])

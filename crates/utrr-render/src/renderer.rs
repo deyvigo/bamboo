@@ -154,6 +154,12 @@ impl Renderer {
         self.grid.set_tab_bar(labels, active);
     }
 
+    /// Shows the label of a tab as a field being edited (its text, cursor and
+    /// selection), or no field with `None`.
+    pub fn set_tab_edit(&mut self, edit: Option<crate::TabEdit>) {
+        self.grid.set_tab_edit(edit);
+    }
+
     /// The height of the tab bar in physical pixels, `0` without one. The grid starts
     /// below it.
     pub fn tab_bar_height(&self) -> u32 {
