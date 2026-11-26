@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::Color;
 use utrr_input::KeybindEntry;
 
@@ -115,6 +117,8 @@ pub struct Config {
     /// The lines of `keybind`, in the order they were read, to apply over the default
     /// keybindings.
     pub keybinds: Vec<KeybindEntry>,
+    /// How long a sequence of shortcuts waits for its next step; zero waits for ever.
+    pub keybind_sequence_timeout: Duration,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -179,6 +183,7 @@ impl Default for Config {
             background_opacity: 1.0,
             background_blur: 0,
             keybinds: Vec::new(),
+            keybind_sequence_timeout: Duration::from_millis(1000),
         }
     }
 }

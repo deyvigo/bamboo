@@ -195,10 +195,30 @@ impl Platform {
     }
 }
 
-/// The keybindings in force. It is built once and shared; it does not change.
+/// The keybindings in force, as a trie of the steps of each shortcut. It is built once and
+/// shared; it does not change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keybinds {
-    map: HashMap<Trigger, Action>,
+    root: HashMap<Trigger, Node>,
+}
+
+/// A step of the trie of shortcuts: it ends in an action, or it is the start of longer
+/// sequences. It cannot be both, so a shortcut cannot also be the start of another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Node {
+    Action(Action),
+    Prefix(HashMap<Trigger, Node>),
+}
+
+/// What a key press finds in the table after the steps already pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lookup<'a> {
+    /// The shortcut is complete: do this.
+    Action(&'a Action),
+    /// A longer sequence starts like this: wait for the next step.
+    Prefix,
+    /// Nothing.
+    None,
 }
 
 impl Keybinds {
@@ -258,68 +278,142 @@ impl Keybinds {
             (Trigger::new(Left, M::ALT), None, text(b"\x1bb")),
             (Trigger::new(Right, M::ALT), None, text(b"\x1bf")),
         ];
-        let mut map = HashMap::with_capacity(rows.len());
+        let mut root = HashMap::with_capacity(rows.len());
         for (mac, linux, action) in rows {
             let trigger = match platform {
                 Platform::MacOs => mac,
                 Platform::Linux => linux.unwrap_or_else(|| cmd_as_ctrl_shift(mac)),
             };
             // Two rows can end up at the same trigger only with the same action.
-            let previous = map.insert(trigger, action.clone());
+            let previous = bind(&mut root, &[trigger], action.clone());
             assert!(
-                previous.is_none_or(|old| old == action),
+                previous.is_none_or(|old| old == Node::Action(action)),
                 "two default keybindings for {trigger:?}"
             );
         }
-        Self { map }
+        Self { root }
     }
 
     /// `base` with the lines of `keybind` applied in order: `clear` empties the table,
-    /// a bind puts its action on a combination (replacing the one it had) and `unbind`
-    /// takes the combination out.
+    /// a bind puts its action on a sequence (replacing what it had, or what starts with
+    /// it) and `unbind` takes the sequence out, with everything that continues it.
     pub fn with_directives(mut base: Self, entries: &[KeybindEntry]) -> Self {
         for entry in entries {
             match entry {
-                KeybindEntry::Clear => base.map.clear(),
-                KeybindEntry::Directive(Directive::Bind(trigger, action)) => {
-                    base.map.insert(*trigger, action.clone());
+                KeybindEntry::Clear => base.root.clear(),
+                KeybindEntry::Directive(Directive::Bind(steps, action)) => {
+                    bind(&mut base.root, steps, action.clone());
                 }
-                KeybindEntry::Directive(Directive::Unbind(trigger)) => {
-                    base.map.remove(trigger);
+                KeybindEntry::Directive(Directive::Unbind(steps)) => {
+                    unbind(&mut base.root, steps);
                 }
             }
         }
         base
     }
 
-    /// The action of a combination. `alternate_screen` says the program has the alternate
-    /// screen, where the actions of [`Action::main_screen_only`] do not apply.
-    pub fn get(&self, trigger: &Trigger, alternate_screen: bool) -> Option<&Action> {
-        self.map
-            .get(trigger)
-            .filter(|action| !(alternate_screen && action.main_screen_only()))
+    /// What the key `trigger` finds after the steps `path` were pressed. An action of
+    /// [`Action::main_screen_only`] is nothing on the alternate screen.
+    pub fn lookup(
+        &self,
+        path: &[Trigger],
+        trigger: &Trigger,
+        alternate_screen: bool,
+    ) -> Lookup<'_> {
+        let mut level = &self.root;
+        for step in path {
+            match level.get(step) {
+                Some(Node::Prefix(children)) => level = children,
+                _ => return Lookup::None,
+            }
+        }
+        match level.get(trigger) {
+            Some(Node::Action(action)) if !(alternate_screen && action.main_screen_only()) => {
+                Lookup::Action(action)
+            }
+            Some(Node::Prefix(_)) => Lookup::Prefix,
+            _ => Lookup::None,
+        }
     }
 
+    /// The action of a shortcut of one step. `alternate_screen` says the program has the
+    /// alternate screen, where the actions of [`Action::main_screen_only`] do not apply.
+    pub fn get(&self, trigger: &Trigger, alternate_screen: bool) -> Option<&Action> {
+        match self.lookup(&[], trigger, alternate_screen) {
+            Lookup::Action(action) => Some(action),
+            _ => None,
+        }
+    }
+
+    /// How many shortcuts (actions) the table has.
     pub fn len(&self) -> usize {
-        self.map.len()
+        fn count(level: &HashMap<Trigger, Node>) -> usize {
+            level
+                .values()
+                .map(|node| match node {
+                    Node::Action(_) => 1,
+                    Node::Prefix(children) => count(children),
+                })
+                .sum()
+        }
+        count(&self.root)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.root.is_empty()
     }
 
-    /// The bytes the table takes, with the table of the map and the text of its actions.
+    /// The bytes the table takes: its maps and the text of its actions.
     pub fn heap_bytes(&self) -> usize {
-        let slot = std::mem::size_of::<(Trigger, Action)>() + 1;
-        let text: usize = self
-            .map
-            .values()
-            .map(|action| match action {
-                Action::SendText(bytes) => bytes.len(),
-                _ => 0,
-            })
-            .sum();
-        self.map.capacity() * slot + text
+        fn bytes(level: &HashMap<Trigger, Node>) -> usize {
+            let slot = std::mem::size_of::<(Trigger, Node)>() + 1;
+            level.capacity() * slot
+                + level
+                    .values()
+                    .map(|node| match node {
+                        Node::Action(Action::SendText(text)) => text.len(),
+                        Node::Action(_) => 0,
+                        Node::Prefix(children) => bytes(children),
+                    })
+                    .sum::<usize>()
+        }
+        bytes(&self.root)
+    }
+}
+
+/// Puts `action` at the end of `path`. A step that was an action becomes the start of a
+/// sequence, and what was at the end (an action or a whole branch) is replaced. Gives
+/// back what was at the end.
+fn bind(level: &mut HashMap<Trigger, Node>, path: &[Trigger], action: Action) -> Option<Node> {
+    let (first, rest) = path.split_first()?;
+    if rest.is_empty() {
+        return level.insert(*first, Node::Action(action));
+    }
+    let node = level
+        .entry(*first)
+        .or_insert_with(|| Node::Prefix(HashMap::new()));
+    if matches!(node, Node::Action(_)) {
+        *node = Node::Prefix(HashMap::new());
+    }
+    match node {
+        Node::Prefix(children) => bind(children, rest, action),
+        Node::Action(_) => None,
+    }
+}
+
+/// Takes out the end of `path` with what continues it, and the steps that are left with
+/// nothing after it.
+fn unbind(level: &mut HashMap<Trigger, Node>, path: &[Trigger]) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        level.remove(first);
+    } else if let Some(Node::Prefix(children)) = level.get_mut(first) {
+        unbind(children, rest);
+        if children.is_empty() {
+            level.remove(first);
+        }
     }
 }
 
@@ -338,6 +432,27 @@ fn cmd_as_ctrl_shift(trigger: Trigger) -> Trigger {
 mod tests {
     use super::*;
     use BindKey::{Backspace, Char, End, Home, Left, PageDown, PageUp, Right};
+
+    /// Every shortcut of the table, with its steps.
+    fn leaves(binds: &Keybinds) -> Vec<(Vec<Trigger>, Action)> {
+        fn walk(
+            level: &HashMap<Trigger, Node>,
+            path: &mut Vec<Trigger>,
+            out: &mut Vec<(Vec<Trigger>, Action)>,
+        ) {
+            for (trigger, node) in level {
+                path.push(*trigger);
+                match node {
+                    Node::Action(action) => out.push((path.clone(), action.clone())),
+                    Node::Prefix(children) => walk(children, path, out),
+                }
+                path.pop();
+            }
+        }
+        let mut out = Vec::new();
+        walk(&binds.root, &mut Vec::new(), &mut out);
+        out
+    }
 
     fn mac() -> Keybinds {
         Keybinds::defaults(Platform::MacOs)
@@ -410,11 +525,11 @@ mod tests {
     }
 
     fn bind(trigger: Trigger, action: Action) -> KeybindEntry {
-        KeybindEntry::Directive(Directive::Bind(trigger, action))
+        KeybindEntry::Directive(Directive::Bind(vec![trigger], action))
     }
 
     fn unbind(trigger: Trigger) -> KeybindEntry {
-        KeybindEntry::Directive(Directive::Unbind(trigger))
+        KeybindEntry::Directive(Directive::Unbind(vec![trigger]))
     }
 
     #[test]
@@ -492,7 +607,11 @@ mod tests {
     #[test]
     fn on_linux_cmd_is_ctrl_shift() {
         let binds = Keybinds::defaults(Platform::Linux);
-        assert!(binds.map.keys().all(|trigger| !trigger.mods.cmd));
+        assert!(
+            leaves(&binds)
+                .iter()
+                .all(|(steps, _)| steps.iter().all(|t| !t.mods.cmd))
+        );
         let ctrl_shift = BindMods {
             ctrl: true,
             shift: true,
@@ -524,11 +643,10 @@ mod tests {
 
     #[test]
     fn both_platforms_bind_the_same_actions() {
-        let mut mac_actions: Vec<_> = mac().map.values().cloned().collect();
-        let mut linux_actions: Vec<_> = Keybinds::defaults(Platform::Linux)
-            .map
-            .values()
-            .cloned()
+        let mut mac_actions: Vec<_> = leaves(&mac()).into_iter().map(|(_, a)| a).collect();
+        let mut linux_actions: Vec<_> = leaves(&Keybinds::defaults(Platform::Linux))
+            .into_iter()
+            .map(|(_, a)| a)
             .collect();
         let key = |a: &Action| format!("{a:?}");
         mac_actions.sort_by_key(key);
@@ -607,5 +725,150 @@ mod tests {
         for (key, mods, bytes) in expected {
             assert_eq!(get(&binds, key, mods), text(bytes), "{key:?} {mods:?}");
         }
+    }
+
+    // --- sequences (H7.3: R3 to R6) ---
+
+    fn t(text: &str) -> Trigger {
+        crate::parse_trigger(text).unwrap()
+    }
+
+    fn seq(text: &str) -> Vec<Trigger> {
+        crate::parse_sequence(text).unwrap()
+    }
+
+    fn bind_seq(text: &str, action: Action) -> KeybindEntry {
+        KeybindEntry::Directive(Directive::Bind(seq(text), action))
+    }
+
+    fn unbind_seq(text: &str) -> KeybindEntry {
+        KeybindEntry::Directive(Directive::Unbind(seq(text)))
+    }
+
+    fn empty_with(entries: &[KeybindEntry]) -> Keybinds {
+        Keybinds::with_directives(
+            Keybinds::with_directives(mac(), &[KeybindEntry::Clear]),
+            entries,
+        )
+    }
+
+    #[test]
+    fn a_sequence_is_a_prefix_and_then_an_action() {
+        let binds = empty_with(&[bind_seq("ctrl+a>c", Action::Copy)]);
+        assert_eq!(binds.len(), 1);
+        assert_eq!(binds.lookup(&[], &t("ctrl+a"), false), Lookup::Prefix);
+        assert_eq!(
+            binds.lookup(&[t("ctrl+a")], &t("c"), false),
+            Lookup::Action(&Action::Copy)
+        );
+        assert_eq!(binds.lookup(&[t("ctrl+a")], &t("x"), false), Lookup::None);
+        assert_eq!(binds.lookup(&[], &t("c"), false), Lookup::None);
+        // The prefix alone is not an action.
+        assert_eq!(binds.get(&t("ctrl+a"), false), None);
+    }
+
+    #[test]
+    fn sequences_can_be_longer_and_share_their_start() {
+        let binds = empty_with(&[
+            bind_seq("ctrl+a>b>c", Action::Copy),
+            bind_seq("ctrl+a>b>d", Action::Paste),
+            bind_seq("ctrl+a>e", Action::Search),
+        ]);
+        assert_eq!(binds.len(), 3);
+        let a = t("ctrl+a");
+        assert_eq!(binds.lookup(&[a], &t("b"), false), Lookup::Prefix);
+        assert_eq!(
+            binds.lookup(&[a, t("b")], &t("d"), false),
+            Lookup::Action(&Action::Paste)
+        );
+        assert_eq!(
+            binds.lookup(&[a], &t("e"), false),
+            Lookup::Action(&Action::Search)
+        );
+        assert_eq!(binds.lookup(&[a, t("e")], &t("c"), false), Lookup::None);
+    }
+
+    #[test]
+    fn a_node_is_an_action_or_a_prefix_and_the_last_line_wins() {
+        // A sequence over a shortcut takes its place.
+        let binds = empty_with(&[
+            bind(t("ctrl+a"), Action::Copy),
+            bind_seq("ctrl+a>c", Action::Paste),
+        ]);
+        assert_eq!(binds.get(&t("ctrl+a"), false), None);
+        assert_eq!(binds.lookup(&[], &t("ctrl+a"), false), Lookup::Prefix);
+        assert_eq!(binds.len(), 1);
+        // A shortcut over a sequence drops everything that continued it.
+        let binds = empty_with(&[
+            bind_seq("ctrl+a>c", Action::Paste),
+            bind_seq("ctrl+a>d>e", Action::Paste),
+            bind(t("ctrl+a"), Action::Copy),
+        ]);
+        assert_eq!(binds.get(&t("ctrl+a"), false), Some(&Action::Copy));
+        assert_eq!(binds.len(), 1);
+    }
+
+    #[test]
+    fn unbind_takes_out_a_sequence_and_the_prefixes_left_empty() {
+        let binds = empty_with(&[
+            bind_seq("ctrl+a>b>c", Action::Copy),
+            bind_seq("ctrl+a>e", Action::Search),
+            unbind_seq("ctrl+a>b>c"),
+        ]);
+        assert_eq!(binds.len(), 1);
+        assert_eq!(binds.lookup(&[t("ctrl+a")], &t("b"), false), Lookup::None);
+        let binds = Keybinds::with_directives(binds, &[unbind_seq("ctrl+a>e")]);
+        assert!(binds.is_empty(), "the empty prefix is gone too");
+    }
+
+    #[test]
+    fn unbind_of_a_prefix_takes_out_everything_after_it() {
+        let binds = empty_with(&[
+            bind_seq("ctrl+a>b", Action::Copy),
+            bind_seq("ctrl+a>c>d", Action::Paste),
+            bind_seq("ctrl+b>x", Action::Search),
+            unbind_seq("ctrl+a"),
+        ]);
+        assert_eq!(binds.len(), 1);
+        assert_eq!(binds.lookup(&[], &t("ctrl+a"), false), Lookup::None);
+        assert_eq!(binds.lookup(&[], &t("ctrl+b"), false), Lookup::Prefix);
+        // An unbind of a sequence that is not there does nothing.
+        let same = Keybinds::with_directives(
+            binds.clone(),
+            &[unbind_seq("ctrl+z>q"), unbind_seq("ctrl+b>x>y")],
+        );
+        assert_eq!(same, binds);
+    }
+
+    #[test]
+    fn a_sequence_over_a_default_replaces_it() {
+        let binds = Keybinds::with_directives(mac(), &[bind_seq("cmd+k>x", Action::Copy)]);
+        assert_eq!(binds.lookup(&[], &t("cmd+k"), false), Lookup::Prefix);
+        assert_eq!(binds.get(&t("cmd+k"), false), None, "clear_screen is gone");
+        assert_eq!(binds.len(), mac().len());
+    }
+
+    #[test]
+    fn the_scroll_actions_of_a_sequence_do_not_apply_on_the_alternate_screen() {
+        let binds = empty_with(&[bind_seq("ctrl+a>u", Action::ScrollUp)]);
+        assert_eq!(
+            binds.lookup(&[t("ctrl+a")], &t("u"), false),
+            Lookup::Action(&Action::ScrollUp)
+        );
+        assert_eq!(binds.lookup(&[t("ctrl+a")], &t("u"), true), Lookup::None);
+    }
+
+    #[test]
+    fn the_table_with_sequences_counts_its_bytes() {
+        let small = mac().heap_bytes();
+        let binds = Keybinds::with_directives(
+            mac(),
+            &[
+                bind_seq("ctrl+a>b>c", Action::Copy),
+                bind_seq("ctrl+a>d", Action::Paste),
+            ],
+        );
+        assert!(binds.heap_bytes() > small);
+        assert!(binds.heap_bytes() <= 8192, "{}", binds.heap_bytes());
     }
 }

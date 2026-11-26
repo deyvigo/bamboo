@@ -1336,4 +1336,155 @@ mod tests {
         assert!(config.keybinds.is_empty());
         assert!(!crate::keys::PENDING.contains(&"keybind"));
     }
+
+    // --- sequences (H7.3) ---
+
+    fn steps_of(text: &str) -> Vec<utrr_input::Trigger> {
+        utrr_input::parse_sequence(text).unwrap()
+    }
+
+    #[test]
+    fn a_sequence_is_kept_with_its_steps() {
+        let (config, warnings) = parse("keybind = ctrl+a>c=copy\nkeybind = ctrl+a>b>x=unbind\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [bind_of("ctrl+a>c=copy"), bind_of("ctrl+a>b>x=unbind")]
+        );
+        assert_eq!(steps_of("ctrl+a>c").len(), 2);
+        assert!(
+            effective(&config).contains("keybind = ctrl+a>c=copy\nkeybind = ctrl+a>b>x=unbind\n")
+        );
+    }
+
+    #[test]
+    fn a_sequence_with_a_bad_step_warns() {
+        let (config, warnings) = parse("keybind = ctrl+a>nonsense=copy\nkeybind = ctrl+a>=copy\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 1: `keybind`: unknown key `nonsense` in `ctrl+a>nonsense=copy`",
+                "line 2: `keybind`: no key after the modifiers in `ctrl+a>=copy`",
+            ]
+        );
+        assert!(config.keybinds.is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_and_a_sequence_that_start_alike_conflict_both_ways() {
+        let (config, warnings) = parse("keybind = ctrl+a=copy\nkeybind = ctrl+a>c=paste\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 2: `keybind`: `ctrl+a>c` conflicts with `ctrl+a`, bound to `copy` at line 1; the last one wins"
+            ]
+        );
+        assert_eq!(
+            config.keybinds.len(),
+            2,
+            "the file keeps both lines; the table keeps the last"
+        );
+        let (_, warnings) = parse("keybind = ctrl+a>c=paste\nkeybind = ctrl+a=copy\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 2: `keybind`: `ctrl+a` conflicts with `ctrl+a>c`, bound to `paste` at line 1; the last one wins"
+            ]
+        );
+    }
+
+    #[test]
+    fn sequences_with_different_starts_or_the_same_action_do_not_conflict() {
+        for text in [
+            "keybind = ctrl+a>c=copy\nkeybind = ctrl+a>d=paste\n",
+            "keybind = ctrl+a>c=copy\nkeybind = ctrl+b>c=paste\n",
+            "keybind = ctrl+a>c=copy\nkeybind = ctrl+a>c=copy\n",
+            "keybind = ctrl+a>c=copy\nkeybind = ctrl+a>c=unbind\nkeybind = ctrl+a=paste\n",
+            "keybind = ctrl+a>c=copy\nkeybind = ctrl+a=unbind\nkeybind = ctrl+a=paste\n",
+            "keybind = ctrl+a>c=copy\nkeybind = clear\nkeybind = ctrl+a=paste\n",
+        ] {
+            let (_, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text:?}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_later_line_replaces_does_not_conflict_again() {
+        // The third line clashes with the second only: the first one is gone by then.
+        let (_, warnings) =
+            parse("keybind = ctrl+a>b=copy\nkeybind = ctrl+a=paste\nkeybind = ctrl+a=search\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 2: `keybind`: `ctrl+a` conflicts with `ctrl+a>b`, bound to `copy` at line 1; the last one wins",
+                "line 3: `keybind`: `ctrl+a` is already bound to `paste` at line 2; `search` replaces it",
+            ]
+        );
+    }
+
+    // --- keybind-sequence-timeout (H7.3: R13) ---
+
+    #[test]
+    fn the_sequence_timeout_reads_milliseconds_and_seconds() {
+        let timeout = |text: &str| {
+            let (config, warnings) = parse(&format!("keybind-sequence-timeout = {text}\n"));
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            config.keybind_sequence_timeout
+        };
+        assert_eq!(Config::default().keybind_sequence_timeout.as_millis(), 1000);
+        assert_eq!(timeout("500ms").as_millis(), 500);
+        assert_eq!(timeout("500").as_millis(), 500);
+        assert_eq!(timeout("2s").as_millis(), 2000);
+        assert_eq!(timeout("2S").as_millis(), 2000);
+        assert_eq!(timeout("1 s").as_millis(), 1000);
+        assert_eq!(timeout("0").as_millis(), 0);
+        assert_eq!(timeout("60s").as_millis(), 60_000);
+        assert_eq!(timeout("60000ms").as_millis(), 60_000);
+    }
+
+    #[test]
+    fn a_bad_sequence_timeout_warns_and_keeps_the_default() {
+        for text in ["61s", "60001ms", "-1s", "1.5s", "fast", "1m", "ms", "s"] {
+            let (config, warnings) = parse(&format!("keybind-sequence-timeout = {text}\n"));
+            assert_eq!(warnings.len(), 1, "{text}");
+            assert!(
+                warnings[0]
+                    .message
+                    .starts_with("`keybind-sequence-timeout` expects a duration"),
+                "{}",
+                warnings[0].message
+            );
+            assert_eq!(config.keybind_sequence_timeout.as_millis(), 1000, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_sequence_timeout_shows_in_the_biggest_exact_unit_and_resets() {
+        for (text, shown) in [
+            ("500ms", "500ms"),
+            ("1000ms", "1s"),
+            ("2s", "2s"),
+            ("1500", "1500ms"),
+            ("0", "0"),
+        ] {
+            let (config, _) = parse(&format!("keybind-sequence-timeout = {text}\n"));
+            let output = effective(&config);
+            assert!(
+                output.contains(&format!("keybind-sequence-timeout = {shown}\n")),
+                "{text}: {output}"
+            );
+            let (again, warnings) = parse(&output);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(
+                again.keybind_sequence_timeout,
+                config.keybind_sequence_timeout
+            );
+        }
+        let (config, warnings) =
+            parse("keybind-sequence-timeout = 5s\nkeybind-sequence-timeout =\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.keybind_sequence_timeout.as_millis(), 1000);
+        assert!(default_template().contains("keybind-sequence-timeout = 1000ms"));
+        assert!(!crate::keys::PENDING.contains(&"keybind-sequence-timeout"));
+    }
 }

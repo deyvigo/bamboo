@@ -42,5 +42,13 @@ Como usuario, quiero alternar la pantalla completa de la ventana con el atajo ha
 - **CA**: `toggle_fullscreen` con `cmd+ctrl+f` en macOS (pantalla completa nativa) y `f11` en Linux.
 - **CA**: es redefinible como cualquier otro atajo.
 
+### H7.8 Avisos en pantalla
+Como usuario, quiero un pequeño aviso abajo a la derecha de la ventana para lo que pasa y no tiene otro sitio donde verse.
+- **CA**: mientras hay una secuencia de atajos pendiente ([H7.3](#h73-secuencias-leader)) el aviso muestra los pasos pulsados (`ctrl+a …`), y desaparece al acabar la secuencia.
+- **CA**: al copiar la selección aparece un aviso breve («Copied») que desaparece solo.
+- **CA**: el aviso se dibuja encima del terminal sin cambiar su contenido, su selección ni su tamaño, y se ve con cualquier fondo, también con `background-opacity` menor que 1.
+- **CA**: sin aviso no hay coste: no se dibuja nada y el bucle de eventos no se despierta por él.
+
 ## Control de memoria
 - La tabla de atajos y el trie de secuencias se construyen una vez y se comparten entre sesiones.
+- El aviso de H7.8 son unas decenas de instancias y un texto; no crece con el uso.

@@ -9,10 +9,10 @@ use crate::keybinds::{Action, BindKey, BindMods, Trigger};
 /// What a `keybind` line does to the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Directive {
-    /// The shortcut does this action from now on.
-    Bind(Trigger, Action),
-    /// The shortcut does nothing: the key goes to the program.
-    Unbind(Trigger),
+    /// The sequence of keys (one or more steps) does this action from now on.
+    Bind(Vec<Trigger>, Action),
+    /// The sequence does nothing, and neither does what continues it.
+    Unbind(Vec<Trigger>),
 }
 
 /// One line of `keybind`, in the order of the file.
@@ -156,10 +156,7 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
     if shortcut.is_empty() || action.is_empty() {
         return Err(KeybindError::Expected);
     }
-    if shortcut.contains('>') {
-        return Ok(None);
-    }
-    let trigger = parse_trigger(shortcut)?;
+    let steps = parse_sequence(shortcut)?;
     let (name, argument) = match action.split_once(':') {
         Some((name, argument)) => (name.trim(), Some(argument)),
         None => (action, None),
@@ -167,7 +164,7 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
     let lower = name.to_ascii_lowercase();
     if lower == "unbind" {
         return no_argument("unbind", argument)
-            .map(|()| Some(KeybindEntry::Directive(Directive::Unbind(trigger))));
+            .map(|()| Some(KeybindEntry::Directive(Directive::Unbind(steps))));
     }
     if lower == "send_text" {
         return Err(KeybindError::NotAvailableYet("send_text"));
@@ -183,7 +180,7 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
     };
     no_argument(known, argument)?;
     Ok(Some(KeybindEntry::Directive(Directive::Bind(
-        trigger,
+        steps,
         action.clone(),
     ))))
 }
@@ -221,6 +218,13 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// Reads the steps of a shortcut, `ctrl+a>c`: one or more triggers separated by `>`.
+pub fn parse_sequence(text: &str) -> Result<Vec<Trigger>, KeybindError> {
+    text.split('>')
+        .map(|step| parse_trigger(step.trim()))
+        .collect()
 }
 
 /// Reads `cmd+shift+,`: modifiers, then the key.
@@ -321,12 +325,29 @@ impl fmt::Display for Action {
     }
 }
 
+/// The steps of a sequence in canonical form: `ctrl+a>c`.
+pub struct Steps<'a>(pub &'a [Trigger]);
+
+impl fmt::Display for Steps<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, step) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str(">")?;
+            }
+            write!(f, "{step}")?;
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for KeybindEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Clear => f.write_str("clear"),
-            Self::Directive(Directive::Bind(trigger, action)) => write!(f, "{trigger}={action}"),
-            Self::Directive(Directive::Unbind(trigger)) => write!(f, "{trigger}=unbind"),
+            Self::Directive(Directive::Bind(steps, action)) => {
+                write!(f, "{}={action}", Steps(steps))
+            }
+            Self::Directive(Directive::Unbind(steps)) => write!(f, "{}=unbind", Steps(steps)),
         }
     }
 }
@@ -340,11 +361,18 @@ mod tests {
         parse_keybind(text).unwrap().unwrap()
     }
 
-    fn bind(text: &str) -> (Trigger, Action) {
+    fn bind_steps(text: &str) -> (Vec<Trigger>, Action) {
         match entry(text) {
-            KeybindEntry::Directive(Directive::Bind(trigger, action)) => (trigger, action),
+            KeybindEntry::Directive(Directive::Bind(steps, action)) => (steps, action),
             other => panic!("not a bind: {other:?}"),
         }
+    }
+
+    /// A bind of one step.
+    fn bind(text: &str) -> (Trigger, Action) {
+        let (steps, action) = bind_steps(text);
+        assert_eq!(steps.len(), 1, "{text}");
+        (steps[0], action)
     }
 
     fn mods(cmd: bool, ctrl: bool, alt: bool, shift: bool) -> BindMods {
@@ -446,10 +474,10 @@ mod tests {
     fn unbind_and_clear() {
         assert_eq!(
             entry("cmd+k=unbind"),
-            KeybindEntry::Directive(Directive::Unbind(Trigger::new(
+            KeybindEntry::Directive(Directive::Unbind(vec![Trigger::new(
                 Char('k'),
                 mods(true, false, false, false)
-            )))
+            )]))
         );
         assert_eq!(entry("clear"), KeybindEntry::Clear);
         assert_eq!(entry(" CLEAR "), KeybindEntry::Clear);
@@ -496,8 +524,7 @@ mod tests {
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
             "ctrl+a>c=new_tab",
-            "ctrl+a>c=copy",
-            "ctrl+a>nonsense=whatever",
+            "ctrl+a>b>c=goto_tab:1",
         ] {
             assert_eq!(parse_keybind(text), Ok(None), "{text}");
         }
@@ -555,5 +582,64 @@ mod tests {
             KeybindError::UnexpectedArgument("copy").to_string(),
             "`copy` takes no argument"
         );
+    }
+
+    // --- sequences (H7.3: R1, R2) ---
+
+    #[test]
+    fn a_shortcut_can_have_several_steps() {
+        let (steps, action) = bind_steps("ctrl+a>c=copy");
+        assert_eq!(
+            steps,
+            [
+                Trigger::new(Char('a'), mods(false, true, false, false)),
+                Trigger::new(Char('c'), BindMods::default()),
+            ]
+        );
+        assert_eq!(action, Action::Copy);
+        let (steps, _) = bind_steps(" ctrl+a > ctrl+b > x = paste ");
+        assert_eq!(steps.len(), 3);
+        assert_eq!(bind_steps("cmd+j=paste").0.len(), 1);
+        let unbind = entry("ctrl+a>c=unbind");
+        assert_eq!(
+            unbind,
+            KeybindEntry::Directive(Directive::Unbind(parse_sequence("ctrl+a>c").unwrap()))
+        );
+    }
+
+    #[test]
+    fn every_step_is_checked() {
+        assert_eq!(parse_keybind("ctrl+a>=copy"), Err(KeybindError::MissingKey));
+        assert_eq!(parse_keybind(">c=copy"), Err(KeybindError::MissingKey));
+        assert_eq!(
+            parse_keybind("ctrl+a>>c=copy"),
+            Err(KeybindError::MissingKey)
+        );
+        assert_eq!(
+            parse_keybind("ctrl+a>nonsense=whatever"),
+            Err(KeybindError::UnknownKey("nonsense".into()))
+        );
+        assert_eq!(
+            parse_keybind("ctrl+a>hyper+c=copy"),
+            Err(KeybindError::UnknownModifier("hyper".into()))
+        );
+        // The action is still checked after the steps.
+        assert_eq!(
+            parse_keybind("ctrl+a>c=copi"),
+            Err(KeybindError::UnknownAction {
+                name: "copi".into(),
+                suggestion: Some("copy")
+            })
+        );
+    }
+
+    #[test]
+    fn a_sequence_reads_back_from_its_canonical_form() {
+        let (steps, action) = bind_steps("Ctrl+A>Shift+Plus>escape=reset_font_size");
+        let text =
+            KeybindEntry::Directive(Directive::Bind(steps.clone(), action.clone())).to_string();
+        assert_eq!(text, "ctrl+a>shift+plus>escape=reset_font_size");
+        assert_eq!(bind_steps(&text), (steps, action));
+        assert_eq!(entry("ctrl+a>c=unbind").to_string(), "ctrl+a>c=unbind");
     }
 }

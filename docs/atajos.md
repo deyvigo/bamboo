@@ -8,7 +8,7 @@ keybind = <modificadores>+<tecla>=<acción>[:argumento]
 
 - **Modificadores**: `cmd` / `super`, `ctrl` / `control`, `alt` / `opt` / `option`, `shift`. No se pueden repetir. En el `.conf`, `cmd` es siempre la tecla del sistema (⌘ o Super), también en Linux: allí se escribe `ctrl+shift+c`.
 - **Teclas**: una letra, un dígito o un signo suelto (`,` `.` `/` `[` `]` `;` `'` `` ` `` `\` `-`); `enter` (`return`), `tab`, `backspace`, `escape` (`esc`), `space`, `up`, `down`, `left`, `right`, `home`, `end`, `insert`, `delete`, `pageup`, `pagedown`, `f1`…`f12`. Los signos `+` y `=` se escriben `plus` y `equal`, porque la sintaxis los usa; también valen `minus`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `grave`, `bracket_left` y `bracket_right`. No distingue mayúsculas y la tecla es la que se pulsa sin `shift`: `cmd+shift+,` es la tecla `,` con `shift`. Los modificadores deben coincidir exactamente.
-- **Secuencias tipo leader**: `keybind = ctrl+a>c=new_tab` (pulsar `ctrl+a`, después `c`). La espera máxima es `keybind-sequence-timeout`. Mientras hay una secuencia pendiente se muestra un indicador.
+- **Secuencias tipo leader**: `keybind = ctrl+a>c=copy` (pulsar `ctrl+a`, después `c`). Cada paso se escribe como un atajo (con sus modificadores) y se unen con `>`; puede haber tantos como quieras (`ctrl+a>b>c`). Ver [Secuencias](#secuencias).
 - **Redefinir uno**: `keybind = cmd+j=copy` pone `copy` en `cmd+j`; si esa combinación ya tenía una acción (por defecto o tuya), la sustituye.
 - **Desactivar uno**: `keybind = cmd+k=unbind`. La tecla vuelve a llegar al programa como si no hubiera atajo.
 - **Quitar todos**: `keybind = clear` quita todos los atajos por defecto **y los que escribiste antes**; lo que escribas después se aplica sobre la tabla vacía. `keybind =` (sin valor) borra tus líneas y vuelven los de por defecto.
@@ -24,7 +24,7 @@ keybind = cmd+j=copy
 keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at utrr.conf:12; `paste` replaces it
 ```
 
-Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt`, `toggle_fullscreen` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Tampoco se leen aún las secuencias (`ctrl+a>c`, H7.3) ni `send_text:` (H7.4, avisa «not available yet»).
+Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt`, `toggle_fullscreen` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Tampoco se lee aún `send_text:` (H7.4, avisa «not available yet»). Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
 
 ## Prioridad
 
@@ -33,6 +33,19 @@ Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo 
 3. Codificación de la tecla hacia el PTY.
 
 Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funcionan sin configurar nada, porque forman parte de los atajos por defecto. Un atajo del usuario para la misma combinación **sobrescribe** al de por defecto; `unbind` lo desactiva.
+
+## Secuencias
+
+Una secuencia es un atajo de varios pasos, como `ctrl+a>c`. Al pulsar el primer paso uTrr **espera** el siguiente, y la tecla no llega al programa.
+
+- **Espera**: `keybind-sequence-timeout` (defecto `1000ms`; `500ms`, `2s`; de `0` a `60s`) es la espera máxima **entre pasos**: cada paso la renueva. `0` no tiene plazo: la secuencia espera hasta otra tecla o `escape`.
+- **Indicador**: mientras hay una secuencia pendiente, el título de la ventana añade los pasos pulsados: `uTrr · ctrl+a …`. Al acabar vuelve el título de antes. (Un aviso dentro de la ventana llega con H7.8.)
+- **Una tecla que no sigue la secuencia la cancela y no se pierde**: las teclas que esperaban se envían al programa, en orden, como si se hubieran tecleado (`ctrl+a` llega como `^A`), y la tecla que rompió la secuencia se trata de nuevo: puede ser un atajo, el principio de otra secuencia o una tecla normal. Lo mismo pasa si se agota la espera.
+- **`escape` aborta sin enviar nada**: sirve para cancelar un líder sin que el shell reciba `^A`. Si `escape` es un paso de la secuencia (`ctrl+a>escape=…`), es un paso normal.
+- **Perder el foco** de la ventana o **recargar** una configuración en la que cambian los atajos cancela la secuencia sin enviar nada.
+- **Un atajo o el principio de una secuencia, no las dos cosas**: `ctrl+a=copy` y `ctrl+a>c=paste` chocan. Avisa en la línea de la segunda y prevalece la última (la otra deja de existir). `ctrl+a=unbind` quita también todo lo que empieza por `ctrl+a`; `ctrl+a>c=unbind` quita solo esa secuencia.
+- Una secuencia que empieza por un atajo de por defecto lo sustituye (`keybind = cmd+k>x=copy` deja `cmd+k` solo como principio de secuencia), sin aviso.
+- Las acciones de desplazamiento (`scroll_*`) no valen en la pantalla alternativa, tampoco como final de una secuencia.
 
 ## Atajos por defecto (macOS)
 
