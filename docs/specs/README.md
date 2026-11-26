@@ -62,7 +62,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H7.3 Secuencias leader | [H7.3-key-sequences](H7.3-key-sequences/spec.md) | Verificada |
 | H7.4 Enviar texto | [H7.4-send-text](H7.4-send-text/spec.md) | Verificada |
 | H7.5 Introspección | [H7.5-keybind-introspection](H7.5-keybind-introspection/spec.md) | Verificada |
-| H7.7 Pantalla completa | [H7.7-fullscreen](H7.7-fullscreen/spec.md) | En curso |
+| H7.7 Pantalla completa | [H7.7-fullscreen](H7.7-fullscreen/spec.md) | Verificada |
 
 ### Estados
 

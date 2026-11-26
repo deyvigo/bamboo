@@ -2,7 +2,7 @@
 
 Historia: [incremento-07-atajos.md](../../historias/incremento-07-atajos.md#h77-pantalla-completa)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 La acción `toggle_fullscreen` mete la ventana en pantalla completa o la saca. Tiene atajo por defecto (`cmd+ctrl+f` en macOS, `f11` en Linux) y, como cualquier otra acción, se redefine o se desactiva con `keybind =`. Hoy [H7.2](../H7.2-keybind-config/spec.md) acepta `toggle_fullscreen` en el `.conf` y la ignora; esta historia la crea.
@@ -34,13 +34,13 @@ La acción `toggle_fullscreen` mete la ventana en pantalla completa o la saca. T
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `toggle_fullscreen` con `cmd+ctrl+f` en macOS (pantalla completa nativa) y `f11` en Linux | R1, R2, R4, R5 | Tests de `utrr-input`: los atajos por defecto de las dos plataformas; el nombre se lee y se escribe; no es de `main_screen_only`. Manual (macOS): `cmd+ctrl+f` entra y sale con la animación del sistema; entrar con el botón verde y salir con el atajo; `tput cols` cambia al entrar y al salir; dentro de `vim` | Pendiente |
-| Es redefinible como cualquier otro atajo | R3 | Tests de `utrr-config`: la línea ya no se ignora, `unbind` y en una secuencia. Tests de `utrr-input`: `with_directives`. Manual: `keybind = cmd+enter=toggle_fullscreen` y `keybind = cmd+ctrl+f=unbind` | Pendiente |
+| `toggle_fullscreen` con `cmd+ctrl+f` en macOS (pantalla completa nativa) y `f11` en Linux | R1, R2, R4, R5 | Tests de `utrr-input`: los atajos por defecto de las dos plataformas; el nombre se lee y se escribe; no es de `main_screen_only`. Manual (macOS): `cmd+ctrl+f` entra y sale con la animación del sistema; entrar con el botón verde y salir con el atajo; `tput cols` cambia al entrar y al salir; dentro de `vim` | Cumplido |
+| Es redefinible como cualquier otro atajo | R3 | Tests de `utrr-config`: la línea ya no se ignora, `unbind` y en una secuencia. Tests de `utrr-input`: `with_directives`. Manual: `keybind = cmd+enter=toggle_fullscreen` y `keybind = cmd+ctrl+f=unbind` | Cumplido |
 | Listados | R1 | Test de `utrr-app`: `+list-actions` y `+list-keybinds --default` la incluyen | Cumplido ||
-| Sin texto estirado | R9 | Manual (macOS): al entrar y salir con `cmd+ctrl+f` la letra no se agranda; al arrastrar el borde de la ventana tampoco. Sin aviso «frame gravity» en el log | Pendiente |
+| Sin texto estirado | R9 | Manual (macOS): al entrar y salir con `cmd+ctrl+f` la letra no se agranda; al arrastrar el borde de la ventana tampoco. Sin aviso «frame gravity» en el log | Cumplido |
 | Memoria | R7 | Test de `heap_bytes` de los defaults | Cumplido ||
 | Documentación | R8 | `atajos.md`, `memoria.md`, diseño de H0.2 | Cumplido ||
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 `f11` en Linux se verifica solo con tests: no hay una máquina Linux con ventana para la comprobación manual.
 
