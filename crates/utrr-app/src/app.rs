@@ -9,13 +9,13 @@ use utrr_input::{
     Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome, Sequencer,
     Trigger,
 };
-use utrr_render::TabEdit;
 use utrr_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding, tab_bar_height,
 };
+use utrr_render::{TabEdit, TabHover};
 use utrr_term::{SelectionMove, Terminal};
-use utrr_ui::{EditKey, EditOutcome, Hit, LineEdit, StripOptions, TabStrip, Tabs};
+use utrr_ui::{EditKey, EditOutcome, Hit, LineEdit, StripBar, StripOptions, TabStrip, Tabs};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -28,6 +28,7 @@ use winit::{
 
 use crate::activity;
 use crate::appearance;
+use crate::bar_scroll::{BAR_SCROLL_FRAME, BarScroll};
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
 use crate::closing;
@@ -143,10 +144,12 @@ struct Gui {
     bar_drag: Option<usize>,
     /// The name of a tab being edited in the bar.
     renaming: Option<Renaming>,
-    /// The first tab shown when they do not all fit in the bar.
-    bar_offset: usize,
-    /// Pixels of a trackpad gesture over the bar not turned into a tab yet.
-    bar_wheel: f64,
+    /// How far the row of tabs is scrolled when they do not all fit in the bar.
+    bar_scroll: BarScroll,
+    /// The tab under the pointer, which shows its `×`.
+    bar_hover: Option<TabHover>,
+    /// The pointer is over the window.
+    pointer_inside: bool,
     clipboard: SystemClipboard,
 }
 
@@ -216,9 +219,10 @@ impl Gui {
 
         renderer.set_blink_style(settings.blink_style);
         renderer.set_tab_activity_color(settings.tab_activity);
+        renderer.set_tab_bar_style(settings.tab_bar_style);
         renderer.set_tab_strip(StripOptions {
             min_width: settings.tab_min_width,
-            offset: 0,
+            scroll: 0.0,
         });
         renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
@@ -279,8 +283,9 @@ impl Gui {
             last_bar_click: None,
             bar_drag: None,
             renaming: None,
-            bar_offset: 0,
-            bar_wheel: 0.0,
+            bar_scroll: BarScroll::default(),
+            bar_hover: None,
+            pointer_inside: false,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
@@ -370,6 +375,17 @@ impl Gui {
             &self.missing_fonts,
             self.main_config.as_deref(),
         );
+        // Without anything wrong to tell, the window has the title of its active tab.
+        let title = match self.tabs.active().map(|session| session.label()) {
+            Some(label)
+                if self.config_warnings.is_empty()
+                    && self.missing_fonts.is_empty()
+                    && !label.is_empty() =>
+            {
+                label.to_string()
+            }
+            _ => title,
+        };
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
@@ -449,6 +465,7 @@ impl Gui {
             );
             self.renderer.set_selection_color(new.selection);
             self.renderer.set_tab_activity_color(new.tab_activity);
+            self.renderer.set_tab_bar_style(new.tab_bar_style);
             let colors = (color_bytes(new.foreground), color_bytes(new.background));
             self.each_terminal(|terminal| terminal.set_default_colors(colors.0, colors.1));
         }
@@ -504,6 +521,8 @@ impl Gui {
         if changes.keybinds {
             // The table has changed: the steps waiting may not exist any more.
             self.cancel_sequence();
+            // The shortcuts the tabs show too.
+            self.refresh_tab_bar();
         }
         self.window.request_redraw();
         changes
@@ -556,6 +575,8 @@ impl Gui {
         let size = self.window.inner_size();
         self.renderer.resize(size.width, size.height);
         self.update_grid(size);
+        // The row of tabs may have less to scroll now.
+        self.refresh_tab_bar();
         self.window.request_redraw();
     }
 
@@ -790,7 +811,12 @@ impl Gui {
     /// its foreground. Closing the last one leaves the window without tabs, and the
     /// application ends.
     fn close_tab(&mut self) {
-        let index = self.tabs.active_index();
+        self.close_tab_at(self.tabs.active_index());
+    }
+
+    /// Closes the tab at `index`, asking first when a program other than the shell runs
+    /// in its foreground.
+    fn close_tab_at(&mut self, index: usize) {
         let Some(session) = self.tabs.get(index) else {
             return;
         };
@@ -860,6 +886,12 @@ impl Gui {
 
     /// Gives the renderer the tabs as they are now, with the name being edited.
     fn refresh_tab_bar(&mut self) {
+        self.limit_bar_scroll();
+        self.renderer.set_tab_strip(self.strip_options());
+        let shortcuts = self.tab_shortcuts();
+        self.renderer.set_tab_shortcuts(&shortcuts);
+        self.update_bar_hover();
+        self.refresh_title();
         let editing = self.renaming.as_ref().and_then(|renaming| {
             let index = self.tabs.position(|session| session.id == renaming.id)?;
             Some((index, &renaming.edit))
@@ -874,9 +906,8 @@ impl Gui {
             })
             .collect();
         self.renderer.set_tab_bar(&labels, self.tabs.active_index());
-        // The offset as the layout limits it, so the arrows move from what is shown.
-        self.bar_offset = self.bar_strip().first;
-        self.renderer.set_tab_strip(self.strip_options());
+        let ids: Vec<u64> = self.tabs.iter().map(|session| session.id).collect();
+        self.renderer.set_tab_ids(&ids);
         let activity: Vec<bool> = self.tabs.iter().map(|session| session.activity).collect();
         self.renderer.set_tab_activity(&activity);
         self.renderer
@@ -906,87 +937,198 @@ impl Gui {
                     self.bar_drag = Some(index);
                 }
             }
+            Some(Hit::Close(index)) => {
+                self.last_bar_click = None;
+                self.close_tab_at(index);
+            }
             Some(Hit::NewTab) => {
                 self.last_bar_click = None;
                 self.new_tab();
             }
             Some(Hit::ScrollLeft) => {
                 self.last_bar_click = None;
-                self.scroll_tabs(-1);
+                self.scroll_tabs(-1.0);
             }
             Some(Hit::ScrollRight) => {
                 self.last_bar_click = None;
-                self.scroll_tabs(1);
+                self.scroll_tabs(1.0);
             }
             None => self.last_bar_click = None,
         }
     }
 
-    /// What of the bar is under the pointer.
+    /// What of the bar is under the pointer. The `×` of the tab whose name is being
+    /// edited does not show, so there it is the tab.
     fn bar_hit(&self) -> Option<Hit> {
-        let width = self.renderer.cell_metrics().width.max(1);
-        let col = (self.position.0.max(0.0) / f64::from(width)) as usize;
-        self.bar_strip().hit(col)
+        let hit = self.bar_strip().hit(self.position.0 as f32)?;
+        let editing = self
+            .renaming
+            .as_ref()
+            .and_then(|renaming| self.tabs.position(|session| session.id == renaming.id));
+        Some(match hit {
+            Hit::Close(index) if editing == Some(index) => Hit::Tab(index),
+            hit => hit,
+        })
     }
 
     /// How the tabs are placed now: the same layout the renderer draws.
     fn bar_strip(&self) -> TabStrip {
-        let width = self.renderer.cell_metrics().width.max(1);
-        let columns = self.window.inner_size().width.div_ceil(width) as usize;
-        TabStrip::layout(self.tabs.len(), columns, self.strip_options())
+        self.bar_strip_at(self.bar_scroll.value(Instant::now()))
+    }
+
+    /// How the tabs are placed with the row scrolled `scroll` pixels.
+    fn bar_strip_at(&self, scroll: f32) -> TabStrip {
+        let size = self.window.inner_size();
+        TabStrip::layout(
+            self.tabs.len(),
+            self.tabs.active_index(),
+            StripBar {
+                width: size.width as f32,
+                height: self.renderer.tab_bar_height() as f32,
+                cell: self.renderer.cell_metrics().width.max(1) as f32,
+                scale: self.window.scale_factor() as f32,
+            },
+            StripOptions {
+                min_width: self.settings.tab_min_width,
+                scroll,
+            },
+        )
     }
 
     fn strip_options(&self) -> StripOptions {
         StripOptions {
             min_width: self.settings.tab_min_width,
-            offset: self.bar_offset,
+            scroll: self.bar_scroll.value(Instant::now()),
         }
     }
 
-    /// Scrolls the bar so that the active tab is shown, as little as it takes.
+    /// The shortcut each tab shows: the one of `goto_tab` with its number.
+    fn tab_shortcuts(&self) -> Vec<Option<String>> {
+        (1..=self.tabs.len())
+            .map(|position| {
+                let position = u16::try_from(position).ok()?;
+                self.settings
+                    .keybinds
+                    .trigger_for(&Action::GotoTab(position))
+                    .map(|trigger| trigger.symbols())
+            })
+            .collect()
+    }
+
+    /// Keeps the scroll, and where it is going, within what the row of tabs has to
+    /// scroll after the tabs or the window changed.
+    fn limit_bar_scroll(&mut self) {
+        let now = Instant::now();
+        let max = self.bar_strip_at(0.0).max_scroll;
+        let current = self.bar_scroll.value(now);
+        let target = self.bar_scroll.target();
+        if self.bar_scroll.moving(now) {
+            if target > max {
+                self.bar_scroll.animate_to(max, now);
+            }
+        } else if current > max {
+            self.bar_scroll.jump(max);
+        }
+    }
+
+    /// Scrolls the bar, gliding, so that the active tab is in its place, as little as it
+    /// takes.
     fn reveal_active_tab(&mut self) {
-        self.bar_offset = self.bar_strip().offset_showing(self.tabs.active_index());
+        let target = self.bar_scroll.target();
+        let wanted = self
+            .bar_strip_at(target)
+            .scroll_showing(self.tabs.active_index());
+        self.glide_bar_to(wanted);
     }
 
-    /// Scrolls the bar `steps` tabs, to the right when positive. It does not change the
-    /// active tab.
-    fn scroll_tabs(&mut self, steps: isize) {
-        let first = self.bar_strip().first;
-        let offset = first.saturating_add_signed(steps);
-        if offset != first {
-            self.bar_offset = offset;
-            self.refresh_tab_bar();
+    /// Glides the bar to `scroll`, kept within what it can scroll.
+    fn glide_bar_to(&mut self, scroll: f32) {
+        let max = self.bar_strip_at(0.0).max_scroll;
+        let scroll = scroll.clamp(0.0, max);
+        if scroll != self.bar_scroll.target() {
+            self.bar_scroll.animate_to(scroll, Instant::now());
+            self.window.request_redraw();
         }
     }
 
-    /// The wheel or the trackpad over the bar: it scrolls the tabs, one per notch of the
-    /// wheel or per width of a tab along the gesture. What scrolls the history up moves
+    /// Scrolls the bar `steps` tabs, to the right when positive, gliding. It does not
+    /// change the active tab.
+    fn scroll_tabs(&mut self, steps: f32) {
+        let strip = self.bar_strip();
+        self.glide_bar_to(self.bar_scroll.target() + steps * strip.width);
+    }
+
+    /// Moves the scroll of the bar one frame along its glide, and asks for the next
+    /// frame while a tab opens, closes or moves. Returns when the next frame is due, or
+    /// `None` when nothing in the bar moves.
+    pub fn advance_bar_scroll(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let before = self.bar_scroll;
+        let moving = self.bar_scroll.moving(now);
+        if moving || before != self.bar_scroll {
+            self.renderer.set_tab_strip(self.strip_options());
+            self.update_bar_hover();
+            self.window.request_redraw();
+        }
+        let tabs_moving = self.renderer.tab_bar_animating();
+        if tabs_moving {
+            self.window.request_redraw();
+        }
+        (moving || tabs_moving).then(|| now + BAR_SCROLL_FRAME)
+    }
+
+    /// The wheel or the trackpad over the bar: a notch of the wheel glides one tab, and
+    /// the trackpad moves the row as far as the gesture. What scrolls the history up moves
     /// the bar to the left.
     fn bar_wheel(&mut self, delta: MouseScrollDelta) {
         let strip = self.bar_strip();
-        let Some(tab) = strip.tabs.first().filter(|_| strip.scroll_left.is_some()) else {
-            self.bar_wheel = 0.0;
+        if strip.max_scroll <= 0.0 {
             return;
-        };
+        }
         let dominant = |x: f64, y: f64| if x.abs() > y.abs() { x } else { y };
         match delta {
             MouseScrollDelta::LineDelta(x, y) => {
                 let lines = dominant(f64::from(x), f64::from(y));
                 if lines != 0.0 {
-                    let steps = (lines.abs().round() as isize).max(1);
+                    let steps = lines.abs().round().max(1.0) as f32;
                     self.scroll_tabs(if lines > 0.0 { -steps } else { steps });
                 }
             }
             MouseScrollDelta::PixelDelta(position) => {
-                let step = (tab.width as u32 * self.renderer.cell_metrics().width.max(1)) as f64;
-                self.bar_wheel -= dominant(position.x, position.y);
-                let steps = (self.bar_wheel / step).trunc();
-                if steps != 0.0 {
-                    self.bar_wheel -= steps * step;
-                    self.scroll_tabs(steps as isize);
-                }
+                let moved = dominant(position.x, position.y) as f32;
+                let scroll = (strip.scroll - moved).clamp(0.0, strip.max_scroll);
+                self.bar_scroll.jump(scroll);
+                self.renderer.set_tab_strip(self.strip_options());
+                self.update_bar_hover();
+                self.window.request_redraw();
             }
         }
+    }
+
+    /// Shows the `×` of the tab under the pointer, if it is over the bar.
+    fn update_bar_hover(&mut self) {
+        let on_bar = self.pointer_inside
+            && self.position.1 >= 0.0
+            && self.position.1 < f64::from(self.renderer.tab_bar_height());
+        let hover = match on_bar.then(|| self.bar_hit()).flatten() {
+            Some(Hit::Tab(index)) => Some(TabHover {
+                index,
+                close: false,
+            }),
+            Some(Hit::Close(index)) => Some(TabHover { index, close: true }),
+            _ => None,
+        };
+        if hover != self.bar_hover {
+            self.bar_hover = hover;
+            self.renderer.set_tab_hover(hover);
+            self.window.request_redraw();
+        }
+    }
+
+    /// The pointer left the window: no tab is under it.
+    fn cursor_left(&mut self) {
+        self.pointer_inside = false;
+        self.update_bar_hover();
     }
 
     /// The pointer moved with a tab held: over another tab, the held one takes its place.
@@ -994,7 +1136,7 @@ impl Gui {
         let Some(from) = self.bar_drag else {
             return;
         };
-        if let Some(Hit::Tab(to)) = self.bar_hit()
+        if let Some(Hit::Tab(to) | Hit::Close(to)) = self.bar_hit()
             && to != from
             && self.tabs.move_tab(from, to)
         {
@@ -1349,6 +1491,8 @@ impl Gui {
 
     fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.position = (position.x, position.y);
+        self.pointer_inside = true;
+        self.update_bar_hover();
         if self.bar_drag.is_some() {
             self.drag_tab();
             return;
@@ -1815,6 +1959,7 @@ impl ApplicationHandler<UserEvent> for App {
                 gui.handle_key(&event);
             }
             WindowEvent::CursorMoved { position, .. } => gui.cursor_moved(position),
+            WindowEvent::CursorLeft { .. } => gui.cursor_left(),
             WindowEvent::MouseInput { state, button, .. } => gui.mouse_input(state, button),
             WindowEvent::MouseWheel { delta, .. } => gui.mouse_wheel(delta),
             WindowEvent::Ime(Ime::Commit(text)) if gui.renaming.is_some() => {
@@ -1845,6 +1990,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_sequence(),
             gui.advance_notice(),
             gui.advance_titles(),
+            gui.advance_bar_scroll(),
         ]
         .into_iter()
         .flatten()

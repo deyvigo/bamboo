@@ -8,7 +8,7 @@ use std::time::Duration;
 use utrr_config::{BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning};
 use utrr_font::{Feature, Weights};
 use utrr_input::{Keybinds, Platform};
-use utrr_render::{BlinkStyle, Palette, Rgb};
+use utrr_render::{BlinkStyle, Palette, Rgb, TabBarStyle};
 use utrr_term::{CursorShape as TermCursorShape, CursorStyle};
 use utrr_ui::TitleFormat;
 
@@ -61,6 +61,9 @@ pub struct Settings {
     pub tab_title: TitleFormat,
     /// The line under a tab with activity (`tab-activity-color`).
     pub tab_activity: Rgb,
+    /// The colors and the opacity of the bar (`tab-bar-background`, `tab-bar-border`,
+    /// `tab-bar-opacity`).
+    pub tab_bar_style: TabBarStyle,
     /// The narrowest a tab gets, in cells (`tab-min-width`).
     pub tab_min_width: usize,
 }
@@ -223,6 +226,7 @@ impl Settings {
                 || self.cursor != new.cursor
                 || self.selection != new.selection
                 || self.tab_activity != new.tab_activity
+                || self.tab_bar_style != new.tab_bar_style
                 || self.palette != new.palette,
             padding: self.padding_pt != new.padding_pt,
             font_size: self.font_size_pt != new.font_size_pt,
@@ -300,6 +304,11 @@ impl Settings {
             // The configuration only keeps formats that read.
             tab_title: TitleFormat::parse(&config.tab_title_format).unwrap_or_default(),
             tab_activity: rgb(config.tab_activity_color()),
+            tab_bar_style: TabBarStyle {
+                background: config.tab_bar_background.map(rgb),
+                border: config.tab_bar_border.map(rgb),
+                opacity: config.tab_bar_opacity,
+            },
             tab_min_width: config.tab_min_width as usize,
         }
     }
@@ -1090,6 +1099,27 @@ mod tests {
             settings("").diff(&wide),
             Changes {
                 tab_min_width: true,
+                ..Changes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_style_of_the_bar_comes_from_the_file_and_is_a_change_of_colors() {
+        assert_eq!(settings("").tab_bar_style, TabBarStyle::default());
+        let styled = settings("tab-bar-background = #ff0000\ntab-bar-opacity = 0.5\n");
+        assert_eq!(
+            styled.tab_bar_style,
+            TabBarStyle {
+                background: Some(Rgb::from_hex(0xff0000)),
+                border: None,
+                opacity: Some(0.5),
+            }
+        );
+        assert_eq!(
+            settings("").diff(&styled),
+            Changes {
+                colors: true,
                 ..Changes::default()
             }
         );
