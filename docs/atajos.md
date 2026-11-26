@@ -160,7 +160,7 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 ### Notas de los atajos por defecto
 
-- La tabla trae los atajos de las acciones que ya existen. De las pestañas existe `new_tab` (`cmd+t`, [H8.1](specs/H8.1-open-tabs/spec.md)): abre una pestaña al final con su propia shell y la activa. Los demás de pestañas, ventanas, barra lateral, `quit` y `jump_to_prompt` entran con su incremento.
+- La tabla trae los atajos de las acciones que ya existen. De las pestañas existen `new_tab` (`cmd+t`, [H8.1](specs/H8.1-open-tabs/spec.md)), que abre una pestaña al final con su propia shell y la activa, y `close_tab` (`cmd+w`, [H8.2](specs/H8.2-close-tabs/spec.md)), que cierra la activa. Si en ella hay un programa en primer plano distinto de la shell (`vim`, `cargo run`), un diálogo pregunta antes de cerrar; un trabajo en segundo plano (`sleep 100 &`) no pregunta, aunque al cerrar también termina. Al cerrar la última pestaña se cierra la ventana. Los demás de pestañas, ventanas, barra lateral, `quit` y `jump_to_prompt` entran con su incremento.
 - Una combinación debe coincidir **exactamente** con los modificadores. La tecla es la que se pulsa sin `shift` ni `option`: `cmd+shift+,` es la tecla `,` con `shift`, en cualquier teclado.
 - `cmd+plus`, `cmd+equal` y `cmd+shift+equal` suben la fuente. El tamaño elegido con los atajos es de la sesión (entre 6 y 72 pt, de 1 en 1): no se escribe en el `.conf` y una recarga lo respeta salvo que `font-size` cambie en el archivo; `cmd+0` vuelve al del archivo.
 - `cmd+k` (`clear_screen`) vacía el historial y envía `^L` al shell, que borra la pantalla y pinta el prompt arriba. En la pantalla alternativa no hace nada.

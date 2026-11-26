@@ -483,3 +483,62 @@ fn a_shell_that_ignores_sighup_is_killed() {
     );
     assert!(wait_until_gone(shell), "the shell survived SIGKILL");
 }
+
+// --- the program in the foreground (H8.2: R2) ---
+
+/// Waits until `check` holds for the foreground of `session`, or the timeout expires.
+fn foreground_becomes(
+    session: &Session,
+    check: impl Fn(Option<&utrr_pty::ForegroundProcess>) -> bool,
+) -> Option<utrr_pty::ForegroundProcess> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let foreground = session.pty.foreground_process();
+        if check(foreground.as_ref()) || Instant::now() > deadline {
+            return foreground;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_shell_at_its_prompt_has_nothing_in_the_foreground() {
+    let session = ready_sh();
+    assert_eq!(session.pty.foreground_process(), None);
+}
+
+#[test]
+fn a_running_command_is_in_the_foreground_until_it_ends() {
+    let mut session = ready_sh();
+    session.send(b"sleep 30\r");
+    let running = foreground_becomes(&session, |foreground| foreground.is_some())
+        .expect("sleep is in the foreground");
+    assert_ne!(running.pid, session.pty.pid());
+    assert_eq!(running.name.as_deref(), Some("sleep"));
+    session.send(&[0x03]);
+    assert_eq!(
+        foreground_becomes(&session, |foreground| foreground.is_none()),
+        None,
+        "back at the prompt: {}",
+        session.text()
+    );
+    // The prompt is back as well.
+    assert!(session.wait_for("READY> ", 2), "output: {}", session.text());
+}
+
+#[test]
+fn a_job_in_the_background_does_not_count() {
+    let mut session = ready_sh();
+    session.send(b"sleep 30 &\r");
+    assert!(session.wait_for("READY> ", 2), "output: {}", session.text());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(session.pty.foreground_process(), None);
+}
+
+#[test]
+fn an_exited_shell_has_nothing_in_the_foreground() {
+    let mut session = ready_sh();
+    session.send(b"exit\r");
+    assert!(session.wait_for_exit(), "output: {}", session.text());
+    assert_eq!(session.pty.foreground_process(), None);
+}

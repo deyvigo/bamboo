@@ -12,7 +12,7 @@ use rustix::fs::OFlags;
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{Winsize, tcsetwinsize};
+use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
 
 use crate::{Size, SpawnOptions};
 
@@ -26,6 +26,16 @@ const WAITER_STACK_SIZE: usize = 64 * 1024;
 const HANGUP_GRACE: Duration = Duration::from_millis(500);
 /// How long to wait for a killed shell to be reaped.
 const KILL_GRACE: Duration = Duration::from_secs(1);
+
+/// A program that runs in the foreground of the terminal instead of the shell, such as
+/// `vim` or `cargo run`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundProcess {
+    /// The leader of the foreground process group.
+    pub pid: u32,
+    /// Its name, when the system tells it.
+    pub name: Option<String>,
+}
 
 /// Whether the child has exited, shared with the thread that waits for it.
 #[derive(Default)]
@@ -194,6 +204,25 @@ impl Pty {
         Ok(())
     }
 
+    /// The program in the foreground of the terminal, if it is not the shell: the shell
+    /// is the leader of its own process group, and a program it runs as a job gets
+    /// another one. `None` while the shell is in the foreground, once it has exited, or
+    /// when the system does not answer.
+    pub fn foreground_process(&self) -> Option<ForegroundProcess> {
+        if self.state.has_exited() {
+            return None;
+        }
+        let group = tcgetpgrp(&self.master).ok()?;
+        if group == self.pid {
+            return None;
+        }
+        let pid = group.as_raw_nonzero().get().unsigned_abs();
+        Some(ForegroundProcess {
+            pid,
+            name: process_name(pid),
+        })
+    }
+
     /// Writes all of `bytes` to the terminal.
     pub fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         // `Write` is implemented for `&File`, so a shared reference is enough.
@@ -228,6 +257,32 @@ impl Drop for Pty {
         // shell can keep the terminal open, and waiting for it here would hang. The
         // thread ends by itself when the last user of the terminal goes away.
     }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// From libproc, part of libSystem: the name of a process, up to 2 × MAXCOMLEN bytes.
+    fn proc_name(pid: i32, buffer: *mut std::ffi::c_void, size: u32) -> i32;
+}
+
+/// The name of the process `pid`, or `None` when the system does not tell it.
+#[cfg(target_os = "macos")]
+fn process_name(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    let mut buffer = [0u8; 64];
+    // SAFETY: the buffer is valid for writes of its whole length, which is what the call
+    // is told; it writes at most that many bytes and returns how many.
+    let written = unsafe { proc_name(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    let written = usize::try_from(written).ok().filter(|&len| len > 0)?;
+    let name = String::from_utf8_lossy(&buffer[..written.min(buffer.len())]);
+    Some(name.trim_end_matches('\0').to_string()).filter(|name| !name.is_empty())
+}
+
+/// The name of the process `pid`, or `None` when the system does not tell it.
+#[cfg(not(target_os = "macos"))]
+fn process_name(pid: u32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim_end().to_string()).filter(|name| !name.is_empty())
 }
 
 /// Sends `signal` to the process group `group`, ignoring a group that is already gone.

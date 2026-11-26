@@ -2,6 +2,7 @@ mod app;
 mod appearance;
 mod blink;
 mod clipboard;
+mod closing;
 mod commands;
 mod dialog;
 mod notices;
