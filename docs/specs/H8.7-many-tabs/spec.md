@@ -4,6 +4,8 @@ Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#
 
 **Estado: Verificada**
 
+> [H8.8](../H8.8-tab-bar-style/spec.md) sustituye las flechas y el desplazamiento de pestaña en pestaña (R2 a R6, decisiones 1 y 3) por un desplazamiento suave en píxeles con las pestañas apiladas en los bordes.
+
 ## Alcance
 Con muchas pestañas, estas se comprimen hasta un ancho mínimo configurable (`tab-min-width`); a partir de ahí la barra muestra las que caben y se desplaza en horizontal, con flechas a los lados o con la rueda y el trackpad. Así ya no hay pestañas abiertas que no se ven ([H8.1](../H8.1-open-tabs/spec.md), [H8.3](../H8.3-switch-tabs/spec.md)).
 
@@ -13,8 +15,8 @@ Con muchas pestañas, estas se comprimen hasta un ancho mínimo configurable (`t
 | Desplazar la barra al arrastrar una pestaña hasta un borde | No se hace: se arrastra entre las que se ven |
 | Una lista desplegable de todas las pestañas | No se hace |
 | Desplazamiento suave por píxeles | No se hace: se desplaza de pestaña en pestaña |
-| Ancho máximo configurable | [H8.8](../../historias/incremento-08-pestanas.md#h88-estilo-de-la-barra) |
-| El aspecto de las flechas y del `+` (glifos, colores, tamaño) | [H8.8](../../historias/incremento-08-pestanas.md#h88-estilo-de-la-barra): aquí son texto como el resto de la barra |
+| Ancho máximo configurable | [H8.9](../../historias/incremento-08-pestanas.md#h89-configurar-la-barra) |
+| El aspecto de las flechas y del `+` (glifos, colores, tamaño) | [H8.8](../H8.8-tab-bar-style/spec.md): aquí son texto como el resto de la barra |
 
 ## Requisitos
 **Configuración (`utrr-config`)**
