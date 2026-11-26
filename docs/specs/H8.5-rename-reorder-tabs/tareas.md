@@ -9,4 +9,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: arrastrar para reordenar (R7)
 - [x] Documentación (R9)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual

@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h85-renombrar-y-reordenar)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Una pestaña se renombra **en la propia barra**: con doble clic sobre ella o con `rename_tab` (`cmd+shift+r`) su título se convierte en un campo editable con cursor; `enter` lo confirma y `escape` lo cancela. Un nombre manual tiene prioridad sobre el título automático ([H8.4](../H8.4-tab-titles/spec.md)); un nombre vacío lo quita. Las pestañas se reordenan **arrastrándolas** por la barra.
@@ -40,11 +40,11 @@ Una pestaña se renombra **en la propia barra**: con doble clic sobre ella o con
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Doble clic o `rename_tab` abre la edición del nombre | R1 a R5 | Tests de `LineEdit` (cada tecla, selección, palabras, control, límite). Tests de `utrr-input` (atajo, nombre, listados). Tests del dibujo del campo (cursor, selección, desplazamiento, carácter ancho). Manual: doble clic en una pestaña que no es la activa; `cmd+shift+r`; escribir con acentos y con el IME; `escape`; clic en el terminal guarda; `cmd+t` mientras se edita no abre pestaña | Pendiente |
-| Un nombre manual tiene prioridad sobre el automático | R6 | Manual: renombrar, hacer `cd` y abrir `vim`: el nombre no cambia; renombrar a vacío vuelve al título automático | Pendiente |
-| Reordenar arrastrando | R7, R8 | Tests de `Tabs::move_tab`. Manual: arrastrar la primera al final y la última al principio; la activa sigue siendo la misma; `tab-title-format = {index}: {process}` se renumera | Pendiente |
-| Documentación | R9 | `atajos.md`, `interfaz.md`, `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Doble clic o `rename_tab` abre la edición del nombre | R1 a R5 | Tests de `LineEdit` (cada tecla, selección, palabras, control, límite). Tests de `utrr-input` (atajo, nombre, listados). Tests del dibujo del campo (cursor, selección, desplazamiento, carácter ancho). Manual: doble clic en una pestaña que no es la activa; `cmd+shift+r`; escribir con acentos y con el IME; `escape`; clic en el terminal guarda; `cmd+t` mientras se edita no abre pestaña | Cumplido |
+| Un nombre manual tiene prioridad sobre el automático | R6 | Manual: renombrar, hacer `cd` y abrir `vim`: el nombre no cambia; renombrar a vacío vuelve al título automático | Cumplido |
+| Reordenar arrastrando | R7, R8 | Tests de `Tabs::move_tab`. Manual: arrastrar la primera al final y la última al principio; la activa sigue siendo la misma; `tab-title-format = {index}: {process}` se renumera | Cumplido |
+| Documentación | R9 | `atajos.md`, `interfaz.md`, `memoria.md` | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
 1. **Edición en la propia pestaña** (aprobada por el usuario), en lugar de un diálogo del sistema. Se dibuja con la misma barra y el mismo atlas; el editor es una estructura pura que se prueba sin ventana.
