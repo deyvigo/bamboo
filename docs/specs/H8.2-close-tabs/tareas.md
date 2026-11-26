@@ -9,4 +9,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: `close_tab`, `remove_tab` común con `close_session`, salir sin pestañas (R4, R5)
 - [x] Documentación: `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs (R7)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual y `footprint` (R6)
+- [x] Verificación manual y `footprint` (R6)

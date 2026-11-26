@@ -2,7 +2,7 @@
 
 Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#h82-cerrar-pestañas)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 La acción `close_tab` (por defecto `cmd+w`) cierra la pestaña activa. Si en ella hay un programa en primer plano distinto de la shell (`vim`, `cargo run`, `sleep`), un diálogo pide confirmación antes. Al cerrar la última pestaña se cierra la ventana.
@@ -35,12 +35,12 @@ La acción `close_tab` (por defecto `cmd+w`) cierra la pestaña activa. Si en el
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `close_tab` cierra la pestaña activa | R1, R4 | Tests de `utrr-input`: `cmd+w` y `ctrl+shift+w`, el nombre se lee y se lista. Tests de `utrr-config`: la línea ya no se ignora. Manual: tres pestañas, `cmd+w` en la del medio activa la de la derecha; en la última activa la de la izquierda; `keybind = cmd+w=unbind` | Pendiente |
-| Si hay un proceso distinto de la shell, se pide confirmación | R2, R3 | Tests de `utrr-pty`: con la shell en su prompt no hay proceso; con `sleep` en marcha sí, con su pid y el nombre `sleep`; tras acabar vuelve a no haberlo. Manual: `cmd+w` con `vim` abierto pregunta y *Cancel* lo deja; *Close* cierra; con `sleep 100 &` no pregunta | Pendiente |
-| Al cerrar la última pestaña se cierra la ventana | R5 | Manual: `cmd+w` en la única pestaña cierra la ventana y la aplicación | Pendiente |
+| `close_tab` cierra la pestaña activa | R1, R4 | Tests de `utrr-input`: `cmd+w` y `ctrl+shift+w`, el nombre se lee y se lista. Tests de `utrr-config`: la línea ya no se ignora. Manual: tres pestañas, `cmd+w` en la del medio activa la de la derecha; en la última activa la de la izquierda; `keybind = cmd+w=unbind` | Cumplido |
+| Si hay un proceso distinto de la shell, se pide confirmación | R2, R3 | Tests de `utrr-pty`: con la shell en su prompt no hay proceso; con `sleep` en marcha sí, con su pid y el nombre `sleep`; tras acabar vuelve a no haberlo. Manual: `cmd+w` con `vim` abierto pregunta y *Cancel* lo deja; *Close* cierra; con `sleep 100 &` no pregunta | Cumplido |
+| Al cerrar la última pestaña se cierra la ventana | R5 | Manual: `cmd+w` en la única pestaña cierra la ventana y la aplicación | Cumplido |
 | Memoria | R6 | Manual: `footprint` con 1 pestaña, tras abrir 20 y tras cerrarlas; `heap`, hilos y `leaks` en tres ciclos. La lectura baja de `footprint` queda en +13,5 %, excepción explicada en `memoria.md` (el heap vivo no crece por ciclo) | Cumplido |
-| Documentación | R7 | `atajos.md`, `interfaz.md`, `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Documentación | R7 | `atajos.md`, `interfaz.md`, `memoria.md` | Cumplido |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
 1. **Diálogo del sistema** (`NSAlert`), como el de pegar: no hace falta interfaz propia y el usuario reconoce el aviso. Bloquea el bucle mientras está abierto; la salida de las shells se acumula y se dibuja al cerrarlo.
