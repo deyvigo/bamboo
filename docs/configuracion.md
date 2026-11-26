@@ -75,7 +75,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
-| `tab-bar-height` | entero | `32` | Altura de la barra |
+| `tab-bar-height` | entero | `32` | Altura de la barra (aún no se aplica: es fija en 32, [H8.1](specs/H8.1-open-tabs/spec.md)) |
 | `tab-show-close-button` | `always` \| `hover` \| `never` | `hover` | Botón de cerrar |
 | `tab-title-format` | plantilla | `{process} · {cwd}` | Variables: `{process}`, `{cwd}`, `{title}`, `{index}` |
 

@@ -117,6 +117,11 @@ const KEY_NAMES: &[(&str, BindKey)] = &[
 /// `atajos.md`. The order is the one of `+list-actions` and `+list-keybinds`.
 const ACTIONS: &[(&str, Action, &str)] = &[
     (
+        "new_tab",
+        Action::NewTab,
+        "Opens a new tab with its own shell",
+    ),
+    (
         "copy",
         Action::Copy,
         "Copies the selection to the clipboard",
@@ -213,7 +218,6 @@ pub(crate) fn action_rank(action: &Action) -> usize {
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "new_tab",
     "close_tab",
     "next_tab",
     "previous_tab",
@@ -674,11 +678,11 @@ mod tests {
     #[test]
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
-            "cmd+t=new_tab",
+            "cmd+w=close_tab",
             "cmd+1=goto_tab:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
-            "ctrl+a>c=new_tab",
+            "ctrl+a>c=next_tab",
             "ctrl+a>b>c=goto_tab:1",
         ] {
             assert_eq!(parse_keybind(text), Ok(None), "{text}");
@@ -929,7 +933,7 @@ mod tests {
         for (name, action, _) in ACTIONS {
             assert_eq!(bind(&format!("cmd+j={name}")).1, *action);
         }
-        assert_eq!(listed[0].0, "copy");
+        assert_eq!(listed[0].0, "new_tab");
         assert_eq!(listed[listed.len() - 2].0, "send_text:<text>");
         assert_eq!(listed[listed.len() - 1].0, "unbind");
     }

@@ -11,6 +11,8 @@ use crate::{Directive, Key, KeybindEntry, Modifiers, Steps};
 /// What a keybinding does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Opens a tab with a shell of its own and makes it the active one.
+    NewTab,
     Copy,
     Paste,
     /// One page towards older output.
@@ -239,6 +241,7 @@ impl Keybinds {
         // platform key made `ctrl+shift`: `cmd+,` and `cmd+shift+,` would both become
         // `ctrl+shift+,`, so opening the configuration is `ctrl+,` there.
         let rows: Vec<(Trigger, Option<Trigger>, Action)> = vec![
+            (Trigger::new(Char('t'), M::CMD), None, Action::NewTab),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
             (
@@ -970,9 +973,29 @@ mod tests {
         let binds = mac();
         let first = listed(&binds);
         assert_eq!(first.len(), binds.len());
-        assert_eq!(first[0], "cmd+c=copy");
+        assert_eq!(first[0], "cmd+t=new_tab");
         assert_eq!(listed(&binds.clone()), first);
         assert!(listed(&Keybinds::with_directives(mac(), &[KeybindEntry::Clear])).is_empty());
+    }
+
+    // --- tabs (H8.1: R1) ---
+
+    #[test]
+    fn a_new_tab_is_cmd_t_on_macos_and_ctrl_shift_t_on_linux() {
+        assert_eq!(get(&mac(), Char('t'), BindMods::CMD), Some(Action::NewTab));
+        let linux = Keybinds::defaults(Platform::Linux);
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        assert_eq!(get(&linux, Char('t'), ctrl_shift), Some(Action::NewTab));
+        assert!(!Action::NewTab.main_screen_only());
+        assert_eq!(
+            mac().get(&Trigger::new(Char('t'), BindMods::CMD), true),
+            Some(&Action::NewTab),
+            "it works on the alternate screen too"
+        );
     }
 
     // --- full screen (H7.7: R1, R2) ---

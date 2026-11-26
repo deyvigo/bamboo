@@ -627,8 +627,8 @@ mod tests {
         assert!(err.is_empty(), "the file is not read: {err}");
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), utrr_input::actions().count());
-        assert!(lines[0].starts_with("copy "), "{out}");
-        assert!(lines[0].ends_with("Copies the selection to the clipboard"));
+        assert!(lines[0].starts_with("new_tab "), "{out}");
+        assert!(lines[0].ends_with("Opens a new tab with its own shell"));
         // Every description starts in the same column.
         let column = |line: &str, description: &str| line.len() - description.len();
         let starts: Vec<usize> = lines

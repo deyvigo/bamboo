@@ -50,10 +50,11 @@ App
                      └── Session { pty, term: Terminal, title, cwd, exit_status }
 ```
 
-- **Session**: un proceso shell + su PTY + su `Terminal`. Un hilo lector por PTY parsea bytes y avisa al hilo principal mediante `EventLoopProxy`.
+- **Session**: un proceso shell + su PTY + su `Terminal`. Un hilo lector por PTY parsea bytes y avisa al hilo principal mediante `EventLoopProxy`, con el id de la sesión (`utrr-app/src/session.rs`).
+- **Pestañas**: `utrr-ui` guarda la lista y la activa (`Tabs<T>`) y coloca la barra (`TabStrip`), sin winit ni wgpu. Hay **un** renderer por ventana, que dibuja la pestaña activa; las demás solo conservan su `Terminal` y su PTY, y se ajustan al tamaño de la ventana al volver a mostrarse ([H8.1](specs/H8.1-open-tabs/spec.md)).
 - **Terminal**: aplica las acciones de `vte::Perform` sobre el grid. Mantiene pantalla principal y alternativa, scrollback (bloques de filas comprimidos con LZ4, ver [memoria.md](memoria.md)), atributos SGR y modos (DECCKM, bracketed paste, ratón, foco…).
 - **Reflow**: al cambiar el número de columnas, `Terminal::resize` re-envuelve la pantalla principal y su historial (`utrr-term/src/reflow.rs`): une las filas marcadas con `WRAPLINE` en líneas lógicas, las parte al nuevo ancho sin partir los caracteres anchos y recoloca los cursores y la vista sobre su carácter. La pantalla alternativa no se re-envuelve. Va en el hilo que llama a `resize`, que es el principal ([H6.5](specs/H6.5-reflow/spec.md)).
-- **Render**: solo dibuja si hay *damage*. Construye instancias de celdas (fondo + glifo) en un buffer reutilizable y dibuja en 2-3 draw calls. La UI (pestañas, barra lateral) usa el mismo pipeline.
+- **Render**: solo dibuja si hay *damage*. Construye instancias de celdas (fondo + glifo) en un buffer reutilizable y dibuja en 2-3 draw calls. La UI (pestañas, barra lateral) usa el mismo pipeline: la barra de pestañas son dos capas de instancias más (fondo y texto), cada una con su bloque de uniformes (offset dinámico).
 
 ## Flujo de un frame
 
