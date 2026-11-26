@@ -239,6 +239,9 @@ fn duration_text(duration: Duration) -> String {
 /// The longest wait between the steps of a sequence of shortcuts.
 const SEQUENCE_TIMEOUT_MAX_MS: u64 = 60_000;
 
+/// The longest a brief notice stays: longer, it would hide the prompt for too long.
+const NOTICE_DURATION_MAX_MS: u64 = 10_000;
+
 /// The most rows of history `scrollback-lines` takes.
 const SCROLLBACK_MAX: u32 = 1_000_000;
 
@@ -553,6 +556,20 @@ pub(crate) static KEYS: &[Key] = &[
             config.keybind_sequence_timeout = Config::default().keybind_sequence_timeout;
         },
         show: |config| vec![duration_text(config.keybind_sequence_timeout)],
+    },
+    Key {
+        name: "notice-duration",
+        description: "How long a brief notice at the bottom right of the window (`Copied`) stays on the screen. 0 shows none; the notice of a pending sequence of shortcuts shows anyway.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a duration from 0 to 10s: digits and ms or s (milliseconds without a unit)",
+        template: "notice-duration = 500ms",
+        apply: |config, value| {
+            config.notice_duration = duration(value, NOTICE_DURATION_MAX_MS)?;
+            Ok(())
+        },
+        reset: |config| config.notice_duration = Config::default().notice_duration,
+        show: |config| vec![duration_text(config.notice_duration)],
     },
     Key {
         name: "palette",

@@ -39,6 +39,8 @@ pub struct Settings {
     /// How long a sequence of shortcuts waits for its next step (`keybind-sequence-timeout`);
     /// `None` waits for ever.
     pub sequence_timeout: Option<Duration>,
+    /// How long a brief notice stays; `None` shows none.
+    pub notice_duration: Option<Duration>,
     /// The background of the selected cells (`selection-background`).
     pub selection: Rgb,
     /// Horizontal and vertical window padding, in points.
@@ -130,15 +132,6 @@ pub fn window_title_with_fonts(
     }
 }
 
-/// The title of the window while a sequence of shortcuts waits for its next step: the title
-/// there is, then `·` and the steps pressed (`ctrl+a …`). Without a sequence it is `base`.
-pub fn title_with_sequence(base: &str, pending: Option<&str>) -> String {
-    match pending {
-        Some(steps) => format!("{base} · {steps}"),
-        None => base.to_string(),
-    }
-}
-
 /// The smallest and the largest size the font keybindings reach, in points.
 pub const MIN_FONT_SIZE_PT: f32 = 6.0;
 pub const MAX_FONT_SIZE_PT: f32 = 72.0;
@@ -188,6 +181,8 @@ pub struct Changes {
     pub keybinds: bool,
     /// How long a sequence of shortcuts waits.
     pub sequence_timeout: bool,
+    /// How long a brief notice stays.
+    pub notice_duration: bool,
     pub cursor_style: bool,
     pub blink_style: bool,
     pub opacity: bool,
@@ -230,6 +225,7 @@ impl Settings {
             paste_warn: self.paste_warn_lines != new.paste_warn_lines,
             keybinds: self.keybinds != new.keybinds,
             sequence_timeout: self.sequence_timeout != new.sequence_timeout,
+            notice_duration: self.notice_duration != new.notice_duration,
             cursor_style: self.cursor_style != new.cursor_style,
             blink_style: self.blink_style != new.blink_style,
             opacity: self.opacity != new.opacity,
@@ -265,6 +261,7 @@ impl Settings {
             paste_warn_lines: config.paste_warn_lines as usize,
             sequence_timeout: Some(config.keybind_sequence_timeout)
                 .filter(|timeout| !timeout.is_zero()),
+            notice_duration: Some(config.notice_duration).filter(|duration| !duration.is_zero()),
             keybinds: Arc::new(keybinds_of(config)),
             selection: rgb(config.selection_background()),
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
@@ -786,6 +783,7 @@ mod tests {
                 paste_warn: false,
                 keybinds: false,
                 sequence_timeout: false,
+                notice_duration: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,
@@ -1061,17 +1059,30 @@ mod tests {
         );
     }
 
+    // --- notices (H7.8: R13) ---
+
     #[test]
-    fn the_title_shows_the_sequence_that_waits() {
-        assert_eq!(title_with_sequence("uTrr", None), "uTrr");
+    fn the_notice_duration_comes_from_the_file_and_is_a_change() {
         assert_eq!(
-            title_with_sequence("uTrr", Some("ctrl+a …")),
-            "uTrr · ctrl+a …"
+            settings("").notice_duration,
+            Some(Duration::from_millis(500))
         );
-        let errors = "uTrr: configuration error, line 2: unknown key `x`";
         assert_eq!(
-            title_with_sequence(errors, Some("ctrl+a ctrl+b …")),
-            format!("{errors} · ctrl+a ctrl+b …")
+            settings("notice-duration = 2s\n").notice_duration,
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(settings("notice-duration = 0\n").notice_duration, None);
+        assert_eq!(
+            settings("").diff(&settings("notice-duration = 1s\n")),
+            Changes {
+                notice_duration: true,
+                ..Changes::default()
+            }
+        );
+        assert!(
+            settings("")
+                .diff(&settings("notice-duration = 500\n"))
+                .is_empty()
         );
     }
 }

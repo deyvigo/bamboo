@@ -50,7 +50,7 @@ Un atajo puede tener varios pasos: `keybind = ctrl+a>c=copy` (pulsar `ctrl+a` y,
 **Aplicación (`utrr-app`)**
 - **R16** `handle_key` pasa cada tecla por el `Sequencer` (con la extensión de selección de H6.2 antes, como hasta ahora): `Action` se ejecuta, `Pending` no hace nada más, `Cancelled` escribe el `replay` en el shell (como lo que se teclea: vuelve la vista al final y borra la selección) y sigue con R7, `Unbound` va a `encode`.
 - **R17** `about_to_wait` despierta en el plazo del `Sequencer` junto con el parpadeo y la recarga; al cumplirse, `expire` y escribe los bytes. Sin secuencia pendiente no hay plazo ni temporizador.
-- **R18** **Indicador.** Mientras haya una secuencia pendiente, el título de la ventana añade `· ctrl+a …` al título que ya tiene (el de los avisos de la configuración, si los hay); al acabar la secuencia vuelve al título anterior. El título se toca solo cuando cambia.
+- **R18** **Indicador.** Mientras haya una secuencia pendiente, el título de la ventana añade `· ctrl+a …` al título que ya tiene (el de los avisos de la configuración, si los hay); al acabar la secuencia vuelve al título anterior. El título se toca solo cuando cambia. *Sustituido en [H7.8](../H7.8-on-screen-notices/spec.md): el indicador es el aviso de abajo a la derecha y el título ya no muestra la secuencia.*
 - **R19** Al perder el foco la ventana y al aplicar una recarga que cambia la tabla (`Changes.keybinds`) se llama a `cancel()` y se restaura el título.
 
 **Memoria y documentación**

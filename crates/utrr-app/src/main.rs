@@ -4,6 +4,7 @@ mod blink;
 mod clipboard;
 mod commands;
 mod dialog;
+mod notices;
 mod paste;
 mod pointer;
 mod settings;

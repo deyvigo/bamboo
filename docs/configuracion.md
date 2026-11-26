@@ -112,6 +112,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Clave | Tipo | Descripción |
 |---|---|---|
 | `keybind` | `atajo=acción`, `atajo=unbind` o `clear` (repetible) | Ver [atajos.md](atajos.md). Redefine, desactiva o quita atajos; `atajo=send_text:<texto>` escribe texto en el shell (con escapes `\xNN`, `\n`, `\r`, `\t`, `\\`, ver [Enviar texto](atajos.md#enviar-texto)); se aplica al guardar |
+| `notice-duration` | duración de `0` a `10s` (`ms` o `s`; sin unidad, milisegundos), defecto `500ms` | Lo que dura un aviso breve abajo a la derecha de la ventana («Copied»). `0` no muestra ninguno; el de una secuencia de atajos pendiente se ve igual. Ver [atajos.md](atajos.md#avisos). Se aplica al guardar |
 | `keybind-sequence-timeout` | duración de `0` a `60s` (`ms` o `s`; sin unidad, milisegundos), defecto `1000ms` | Espera máxima entre pasos de una secuencia de atajos; `0` espera sin límite. Si se agota, las teclas pulsadas van al programa. Se aplica al guardar |
 
 ## Comandos de línea

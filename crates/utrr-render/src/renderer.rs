@@ -148,6 +148,12 @@ impl Renderer {
         self.grid.resize_grid(&self.device, rows, cols);
     }
 
+    /// Shows a notice at the bottom right of the window, over the grid, or takes it away
+    /// with `None`. It is drawn on the next frame; the grid is not rebuilt.
+    pub fn set_notice(&mut self, text: Option<&str>) {
+        self.grid.set_notice(text);
+    }
+
     /// Tells the renderer whether the window has the keyboard focus. Without it the
     /// cursor is a hollow outline that does not blink.
     pub fn set_focused(&mut self, focused: bool) {
