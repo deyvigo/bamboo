@@ -571,6 +571,24 @@ pub(crate) static KEYS: &[Key] = &[
         show: |config| vec![duration_text(config.notice_duration)],
     },
     Key {
+        name: "tab-min-width",
+        description: "The narrowest a tab gets, in cells. With more tabs than fit, the bar shows arrows and scrolls.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a whole number from 4 to 24",
+        template: "tab-min-width = 12",
+        apply: |config, value| {
+            let width = integer(value, utrr_ui::TAB_MAX_WIDTH as u32)?;
+            if width < utrr_ui::TAB_MIN_WIDTH_FLOOR as u32 {
+                return Err(Invalid);
+            }
+            config.tab_min_width = width;
+            Ok(())
+        },
+        reset: |config| config.tab_min_width = Config::default().tab_min_width,
+        show: |config| vec![config.tab_min_width.to_string()],
+    },
+    Key {
         name: "tab-activity-color",
         description: "The line under a tab in the background that wrote something since it was last shown. Without it, the color 4 of the palette.",
         reload: Reload::Live,

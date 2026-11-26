@@ -10,7 +10,10 @@ mod tabs;
 mod title;
 
 pub use edit::{EDIT_MAX_CHARS, EditKey, EditMods, EditOutcome, LineEdit};
-pub use strip::{Hit, NEW_TAB_WIDTH, Span, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStrip};
+pub use strip::{
+    ARROW_WIDTH, Hit, NEW_TAB_WIDTH, Span, StripOptions, TAB_MAX_WIDTH, TAB_MIN_WIDTH,
+    TAB_MIN_WIDTH_FLOOR, TabStrip,
+};
 pub use tabs::Tabs;
 pub use title::{
     DEFAULT_TITLE_FORMAT, ProgramTitle, TitleFormat, TitleVars, UnknownVariable, home_relative,

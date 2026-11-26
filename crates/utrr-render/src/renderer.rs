@@ -154,6 +154,11 @@ impl Renderer {
         self.grid.set_tab_bar(labels, active);
     }
 
+    /// How narrow the tabs get and which one is shown first when they do not all fit.
+    pub fn set_tab_strip(&mut self, options: utrr_ui::StripOptions) {
+        self.grid.set_tab_strip(options);
+    }
+
     /// Marks with a line at the bottom of the bar the tabs that are `true` in
     /// `activity`, in the order of the labels.
     pub fn set_tab_activity(&mut self, activity: &[bool]) {

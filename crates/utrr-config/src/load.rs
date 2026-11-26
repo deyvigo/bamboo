@@ -1790,4 +1790,29 @@ mod tests {
         assert!(default_template().contains("# tab-activity-color = #7aa2f7\n"));
         assert!(effective(&Config::default()).contains("# tab-activity-color =\n"));
     }
+
+    // --- tab-min-width (H8.7: R1) ---
+
+    #[test]
+    fn the_tab_min_width_takes_cells_from_4_to_24() {
+        assert_eq!(Config::default().tab_min_width, 12);
+        for (text, width) in [("4", 4), ("24", 24), ("16", 16)] {
+            let (config, warnings) = parse(&format!("tab-min-width = {text}\n"));
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.tab_min_width, width);
+        }
+        for text in ["3", "25", "0", "-1", "wide"] {
+            let (config, warnings) = parse(&format!("tab-min-width = {text}\n"));
+            assert_eq!(
+                messages(&warnings),
+                [format!(
+                    "line 1: `tab-min-width` expects a whole number from 4 to 24, found `{text}`"
+                )]
+            );
+            assert_eq!(config.tab_min_width, 12);
+        }
+        let (config, _) = parse("tab-min-width = 20\n");
+        assert!(effective(&config).contains("tab-min-width = 20\n"));
+        assert!(default_template().contains("tab-min-width = 12\n"));
+    }
 }

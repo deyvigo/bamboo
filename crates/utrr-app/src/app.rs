@@ -15,7 +15,7 @@ use utrr_render::{
     scaled_padding, tab_bar_height,
 };
 use utrr_term::{SelectionMove, Terminal};
-use utrr_ui::{EditKey, EditOutcome, Hit, LineEdit, TabStrip, Tabs};
+use utrr_ui::{EditKey, EditOutcome, Hit, LineEdit, StripOptions, TabStrip, Tabs};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -143,6 +143,10 @@ struct Gui {
     bar_drag: Option<usize>,
     /// The name of a tab being edited in the bar.
     renaming: Option<Renaming>,
+    /// The first tab shown when they do not all fit in the bar.
+    bar_offset: usize,
+    /// Pixels of a trackpad gesture over the bar not turned into a tab yet.
+    bar_wheel: f64,
     clipboard: SystemClipboard,
 }
 
@@ -212,6 +216,10 @@ impl Gui {
 
         renderer.set_blink_style(settings.blink_style);
         renderer.set_tab_activity_color(settings.tab_activity);
+        renderer.set_tab_strip(StripOptions {
+            min_width: settings.tab_min_width,
+            offset: 0,
+        });
         renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
         let cell = renderer.cell_metrics();
@@ -271,6 +279,8 @@ impl Gui {
             last_bar_click: None,
             bar_drag: None,
             renaming: None,
+            bar_offset: 0,
+            bar_wheel: 0.0,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
@@ -485,6 +495,10 @@ impl Gui {
         }
         self.settings = new;
         if changes.tab_title && self.update_tab_titles() {
+            self.refresh_tab_bar();
+        }
+        if changes.tab_min_width {
+            self.reveal_active_tab();
             self.refresh_tab_bar();
         }
         if changes.keybinds {
@@ -838,6 +852,7 @@ impl Gui {
         self.pointer = Pointer::default();
         self.selector = Selector::default();
         self.renderer.invalidate();
+        self.reveal_active_tab();
         self.refresh_tab_bar();
         self.restart_blink();
         self.window.request_redraw();
@@ -859,6 +874,9 @@ impl Gui {
             })
             .collect();
         self.renderer.set_tab_bar(&labels, self.tabs.active_index());
+        // The offset as the layout limits it, so the arrows move from what is shown.
+        self.bar_offset = self.bar_strip().first;
+        self.renderer.set_tab_strip(self.strip_options());
         let activity: Vec<bool> = self.tabs.iter().map(|session| session.activity).collect();
         self.renderer.set_tab_activity(&activity);
         self.renderer
@@ -892,6 +910,14 @@ impl Gui {
                 self.last_bar_click = None;
                 self.new_tab();
             }
+            Some(Hit::ScrollLeft) => {
+                self.last_bar_click = None;
+                self.scroll_tabs(-1);
+            }
+            Some(Hit::ScrollRight) => {
+                self.last_bar_click = None;
+                self.scroll_tabs(1);
+            }
             None => self.last_bar_click = None,
         }
     }
@@ -900,8 +926,67 @@ impl Gui {
     fn bar_hit(&self) -> Option<Hit> {
         let width = self.renderer.cell_metrics().width.max(1);
         let col = (self.position.0.max(0.0) / f64::from(width)) as usize;
+        self.bar_strip().hit(col)
+    }
+
+    /// How the tabs are placed now: the same layout the renderer draws.
+    fn bar_strip(&self) -> TabStrip {
+        let width = self.renderer.cell_metrics().width.max(1);
         let columns = self.window.inner_size().width.div_ceil(width) as usize;
-        TabStrip::layout(self.tabs.len(), columns).hit(col)
+        TabStrip::layout(self.tabs.len(), columns, self.strip_options())
+    }
+
+    fn strip_options(&self) -> StripOptions {
+        StripOptions {
+            min_width: self.settings.tab_min_width,
+            offset: self.bar_offset,
+        }
+    }
+
+    /// Scrolls the bar so that the active tab is shown, as little as it takes.
+    fn reveal_active_tab(&mut self) {
+        self.bar_offset = self.bar_strip().offset_showing(self.tabs.active_index());
+    }
+
+    /// Scrolls the bar `steps` tabs, to the right when positive. It does not change the
+    /// active tab.
+    fn scroll_tabs(&mut self, steps: isize) {
+        let first = self.bar_strip().first;
+        let offset = first.saturating_add_signed(steps);
+        if offset != first {
+            self.bar_offset = offset;
+            self.refresh_tab_bar();
+        }
+    }
+
+    /// The wheel or the trackpad over the bar: it scrolls the tabs, one per notch of the
+    /// wheel or per width of a tab along the gesture. What scrolls the history up moves
+    /// the bar to the left.
+    fn bar_wheel(&mut self, delta: MouseScrollDelta) {
+        let strip = self.bar_strip();
+        let Some(tab) = strip.tabs.first().filter(|_| strip.scroll_left.is_some()) else {
+            self.bar_wheel = 0.0;
+            return;
+        };
+        let dominant = |x: f64, y: f64| if x.abs() > y.abs() { x } else { y };
+        match delta {
+            MouseScrollDelta::LineDelta(x, y) => {
+                let lines = dominant(f64::from(x), f64::from(y));
+                if lines != 0.0 {
+                    let steps = (lines.abs().round() as isize).max(1);
+                    self.scroll_tabs(if lines > 0.0 { -steps } else { steps });
+                }
+            }
+            MouseScrollDelta::PixelDelta(position) => {
+                let step = (tab.width as u32 * self.renderer.cell_metrics().width.max(1)) as f64;
+                self.bar_wheel -= dominant(position.x, position.y);
+                let steps = (self.bar_wheel / step).trunc();
+                if steps != 0.0 {
+                    self.bar_wheel -= steps * step;
+                    self.scroll_tabs(steps as isize);
+                }
+            }
+        }
     }
 
     /// The pointer moved with a tab held: over another tab, the held one takes its place.
@@ -1357,6 +1442,10 @@ impl Gui {
     }
 
     fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.position.1 < f64::from(self.renderer.tab_bar_height()) {
+            self.bar_wheel(delta);
+            return;
+        }
         let (lines, notch) = match delta {
             MouseScrollDelta::LineDelta(_, y) => (y, true),
             MouseScrollDelta::PixelDelta(position) => {
