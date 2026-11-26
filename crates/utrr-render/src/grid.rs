@@ -7,8 +7,8 @@ use crate::layout::scaled_padding;
 use crate::palette::{self, Palette};
 
 mod tab_bar;
-use tab_bar::TabBar;
-pub use tab_bar::TabEdit;
+use tab_bar::{BarGpu, TabBar};
+pub use tab_bar::{TabBarStyle, TabEdit, TabHover};
 
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
 /// underline color with the decorations.
@@ -18,19 +18,15 @@ pub(crate) const NOTICE_MAX_CELLS: usize = 32;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
 const UNIFORM_SIZE: usize = 40;
 
-/// What is drawn with each uniform block: the same shader places the cells of the grid,
-/// the background of the tab bar and its text, each from its own origin and quad size.
+/// What is drawn with each uniform block. Only the grid now: the tab bar has a pipeline
+/// of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
     Grid = 0,
-    BarBackground = 1,
-    BarText = 2,
-    /// The line of activity under the tabs, at the bottom edge of the bar.
-    BarLine = 3,
 }
 
 impl Layer {
-    const COUNT: u64 = 4;
+    const COUNT: u64 = 1;
 }
 
 /// The height of the line of activity under a tab, in points.
@@ -368,8 +364,9 @@ pub(crate) struct GridRenderer {
     notice_buffer: Option<wgpu::Buffer>,
     /// Cells of `notice_buffer` to draw.
     notice_instances: u32,
-    /// The tabs above the grid.
+    /// The tabs above the grid, and what draws them.
     tab_bar: TabBar,
+    bar_gpu: BarGpu,
     #[cfg(test)]
     stats: PrepareStats,
     /// Times the atlas was created again, as a font or scale change does.
@@ -571,6 +568,7 @@ impl GridRenderer {
             notice_buffer: None,
             notice_instances: 0,
             tab_bar: TabBar::default(),
+            bar_gpu: BarGpu::new(device, format),
             #[cfg(test)]
             stats: PrepareStats::default(),
             #[cfg(test)]
@@ -684,12 +682,10 @@ impl GridRenderer {
         (self.padding.0, self.padding.1 + self.tab_bar_height())
     }
 
-    /// Writes the uniform block of each [`Layer`]. The background of the tab bar has quads
-    /// as tall as the bar, and its text is centered in it.
+    /// Writes the uniform block of each [`Layer`].
     fn write_uniforms(&self, queue: &wgpu::Queue) {
         let metrics = self.font.cell_metrics();
         let cell = (metrics.width, metrics.height);
-        let bar = self.tab_bar_height();
         let block = |quad: (u32, u32), origin: (u32, u32)| {
             uniform_bytes(
                 self.surface_size,
@@ -701,18 +697,7 @@ impl GridRenderer {
                 pack_color(self.background()),
             )
         };
-        let blocks = [
-            (Layer::Grid, block(cell, self.grid_origin())),
-            (Layer::BarBackground, block((cell.0, bar.max(1)), (0, 0))),
-            (
-                Layer::BarText,
-                block(cell, (0, bar.saturating_sub(cell.1) / 2)),
-            ),
-            (Layer::BarLine, {
-                let line = activity_line_height(self.settings.scale_factor).min(bar.max(1));
-                block((cell.0, line), (0, bar.saturating_sub(line)))
-            }),
-        ];
+        let blocks = [(Layer::Grid, block(cell, self.grid_origin()))];
         let mut bytes = vec![0u8; self.uniform_stride as usize * Layer::COUNT as usize];
         for (layer, block) in blocks {
             let offset = self.layer_offset(layer) as usize;
@@ -871,6 +856,7 @@ impl GridRenderer {
         {
             self.atlas_rebuilds += 1;
         }
+        self.bar_gpu.bind_group = None;
         self.bind_group = Self::create_bind_group(
             device,
             &self.bind_group_layout,
@@ -977,8 +963,8 @@ impl GridRenderer {
         }
         // What makes every row new (the font, the colors, the size) makes the notice and
         // the tab bar new.
-        if self.force_all {
-            self.notice_dirty = true;
+        if self.force_all || self.tab_bar.animating() {
+            self.notice_dirty |= self.force_all;
             self.tab_bar.mark_dirty();
         }
         self.collect_dirty_rows(terminal);
@@ -1275,6 +1261,7 @@ impl GridRenderer {
         if self.font.is_color(glyphs) {
             if self.color_atlas.ensure(&self.device) {
                 // The shader reads the atlas that now exists instead of the 1×1 texture.
+                self.bar_gpu.bind_group = None;
                 self.bind_group = Self::create_bind_group(
                     &self.device,
                     &self.bind_group_layout,
@@ -4888,11 +4875,31 @@ mod gpu_tests {
         harness
     }
 
-    /// Every pixel of the column `col` of the bar.
-    fn bar_column(frame: &Frame, harness: &Harness, col: u32) -> Vec<Pixel> {
-        let x0 = col * harness.metrics.width;
+    /// The tabs as the bar places them in the harness.
+    fn strip_of(harness: &Harness, count: usize, active: usize) -> utrr_ui::TabStrip {
+        utrr_ui::TabStrip::layout(
+            count,
+            active,
+            utrr_ui::StripBar {
+                width: harness.size.0 as f32,
+                height: harness.bar as f32,
+                cell: harness.metrics.width as f32,
+                scale: SCALE as f32,
+            },
+            utrr_ui::StripOptions::default(),
+        )
+    }
+
+    /// The middle of a tab, just inside its top edge: above its text, past its border.
+    fn inside(strip: &utrr_ui::TabStrip, index: usize) -> (u32, u32) {
+        let place = strip.tabs[index];
+        ((place.x + strip.width / 2.0) as u32, 12)
+    }
+
+    /// Every pixel of the bar between `from` and `to` in x.
+    fn bar_pixels(frame: &Frame, harness: &Harness, from: f32, to: f32) -> Vec<Pixel> {
         (0..harness.bar)
-            .flat_map(|y| (x0..x0 + harness.metrics.width).map(move |x| (x, y)))
+            .flat_map(|y| (from as u32..to as u32).map(move |x| (x, y)))
             .map(|(x, y)| frame.at(x, y))
             .collect()
     }
@@ -4925,8 +4932,8 @@ mod gpu_tests {
         harness.frame();
         assert_eq!(harness.grid.tab_bar_height(), 0);
         assert_eq!(harness.grid.grid_origin(), harness.padding);
-        assert!(harness.grid.tab_bar.background.is_none());
-        assert_eq!(harness.grid.tab_bar.background_instances, 0);
+        assert!(harness.grid.bar_gpu.instances.is_none());
+        assert_eq!(harness.grid.bar_gpu.count, 0);
     }
 
     #[test]
@@ -4948,24 +4955,132 @@ mod gpu_tests {
     }
 
     #[test]
-    fn the_active_tab_has_the_terminal_colors_and_the_others_the_bar() {
+    fn the_active_tab_is_rounded_with_a_border_and_the_others_are_the_bar() {
         let Some(mut harness) = bar_harness(4, 60) else {
             return;
         };
         harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        harness
+            .grid
+            .set_tab_shortcuts(&[Some("⌘1".into()), Some("⌘2".into())]);
         let frame = harness.frame();
-        // The last column of the active tab is blank, so it is all background.
-        assert!(all_equal(&bar_column(&frame, &harness, 23), BACKGROUND));
-        assert!(all_equal(&bar_column(&frame, &harness, 30), bar_tint()));
-        assert!(all_equal(&bar_column(&frame, &harness, 59), bar_tint()));
-        // ` zsh `: the z in the text color, the v of ` vim ` dimmer.
-        assert!(bar_column(&frame, &harness, 1).contains(&pixel(FOREGROUND)));
-        let v = bar_column(&frame, &harness, 25);
-        assert!(!v.contains(&pixel(FOREGROUND)));
-        assert!(v.iter().any(|p| *p != pixel(bar_tint())), "the v is drawn");
-        // The `+` right after the second tab.
-        assert!(bar_column(&frame, &harness, 49).contains(&pixel(FOREGROUND)));
+        let strip = strip_of(&harness, 2, 0);
+        let (x, y) = inside(&strip, 0);
+        assert_eq!(frame.at(x, y), pixel(BACKGROUND));
+        let (x1, y1) = inside(&strip, 1);
+        assert_eq!(frame.at(x1, y1), pixel(bar_tint()));
+        // The border: 1 point along the top edge of the tab, 2 points below the top,
+        // where the zone of the tabs starts too.
+        let border = palette::mix(BACKGROUND, FOREGROUND, 102);
+        assert_eq!(frame.at(x, 4), pixel(border));
+        assert_eq!(frame.at(x, 5), pixel(border));
+        assert_eq!(frame.at(x1, 4), pixel(bar_tint()), "no border");
+        // The end is round: its very tip is out of it, and out of the round zone of the
+        // tabs too, so it is the terminal. The rectangle starts a point of gap after the
+        // tab.
+        let left = strip.tabs[0].x as u32 + 2;
+        assert_eq!(frame.at(left, 4), pixel(BACKGROUND));
+        // The zone of the tabs is round as well: the corner of the bar is the terminal.
+        assert_eq!(frame.at(0, 0), pixel(BACKGROUND));
+        assert_eq!(
+            frame.at(harness.size.0 - 1, harness.bar - 1),
+            pixel(BACKGROUND)
+        );
+        assert_eq!(frame.at(left, 32), pixel(border), "the straight side");
+        // The title of the active tab in the text color, the other one dimmer.
+        let place = |index: usize| strip.tabs[index];
+        let title = |index: usize| {
+            let middle = place(index).x + strip.width / 2.0;
+            bar_pixels(&frame, &harness, middle - 30.0, middle + 30.0)
+        };
+        assert!(title(0).contains(&pixel(FOREGROUND)));
+        assert!(!title(1).contains(&pixel(FOREGROUND)));
+        assert!(
+            title(1).iter().any(|p| *p != pixel(bar_tint())),
+            "vim is drawn"
+        );
+        // The `+` at the right of the bar.
+        let button = strip.new_tab.unwrap();
+        assert!(
+            bar_pixels(&frame, &harness, button.start, button.end).contains(&pixel(FOREGROUND))
+        );
         snapshot("tab_bar", &frame);
+    }
+
+    #[test]
+    fn a_scrolled_bar_keeps_the_active_tab_at_the_edge_over_its_stack() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        let names: Vec<String> = (1..=20).map(|n| format!("tab {n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let shortcuts: Vec<Option<String>> = (1..=20)
+            .map(|n| (n <= 9).then(|| format!("⌘{n}")))
+            .collect();
+        harness.grid.set_tab_bar(&names, 2);
+        harness.grid.set_tab_shortcuts(&shortcuts);
+        let options = utrr_ui::StripOptions {
+            scroll: 1500.0,
+            ..utrr_ui::StripOptions::default()
+        };
+        harness.grid.set_tab_strip(options);
+        harness.grid.set_tab_hover(Some(TabHover {
+            index: 6,
+            close: false,
+        }));
+        let frame = harness.frame();
+        let strip = utrr_ui::TabStrip::layout(
+            20,
+            2,
+            utrr_ui::StripBar {
+                width: harness.size.0 as f32,
+                height: harness.bar as f32,
+                cell: harness.metrics.width as f32,
+                scale: SCALE as f32,
+            },
+            options,
+        );
+        let active = strip.tabs[2];
+        assert_eq!(active.stack, Some(utrr_ui::Stack::Left));
+        let (x, y) = inside(&strip, 2);
+        assert_eq!(
+            frame.at(x, y),
+            pixel(BACKGROUND),
+            "the active tab, held at the edge"
+        );
+        snapshot("tab_bar_scrolled", &frame);
+    }
+
+    #[test]
+    fn the_pointer_over_a_tab_shows_its_close_button() {
+        let Some(mut harness) = bar_harness(4, 60) else {
+            return;
+        };
+        harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        let strip = strip_of(&harness, 2, 0);
+        let close = strip.close_button(&strip.tabs[1]);
+        // The rows of the text, inside the zone of the tabs.
+        let rows = harness.bar / 4..harness.bar * 3 / 4;
+        let at_close = |harness: &mut Harness| {
+            let frame = harness.frame();
+            rows.clone()
+                .flat_map(|y| (close.start as u32..close.end as u32).map(move |x| (x, y)))
+                .any(|(x, y)| frame.at(x, y) != pixel(bar_tint()))
+        };
+        assert!(!at_close(&mut harness));
+        harness.grid.set_tab_hover(Some(TabHover {
+            index: 1,
+            close: false,
+        }));
+        assert!(at_close(&mut harness));
+        harness.grid.set_tab_hover(Some(TabHover {
+            index: 1,
+            close: true,
+        }));
+        assert!(at_close(&mut harness));
+        snapshot("tab_bar_hover", &harness.frame());
+        harness.grid.set_tab_hover(None);
+        assert!(!at_close(&mut harness));
     }
 
     #[test]
@@ -4983,39 +5098,30 @@ mod gpu_tests {
         let frame = harness.frame();
         assert_eq!(harness.grid.stats().tab_bar_writes, 1);
         assert_eq!(harness.grid.stats().rows_rebuilt, 0);
-        assert!(all_equal(&bar_column(&frame, &harness, 23), bar_tint()));
-        assert!(all_equal(&bar_column(&frame, &harness, 47), BACKGROUND));
+        let strip = strip_of(&harness, 2, 1);
+        let (x, y) = inside(&strip, 0);
+        assert_eq!(frame.at(x, y), pixel(bar_tint()));
+        let (x, y) = inside(&strip, 1);
+        assert_eq!(frame.at(x, y), pixel(BACKGROUND));
     }
 
     #[test]
-    fn a_wider_window_rebuilds_the_bar_and_grows_its_buffers() {
+    fn a_wider_window_rebuilds_the_bar_and_the_button_follows_the_edge() {
         let Some(mut harness) = bar_harness(4, 40) else {
             return;
         };
-        // The bar covers the whole width, padding included.
-        let columns = |harness: &Harness| harness.size.0.div_ceil(harness.metrics.width) as usize;
         harness.grid.set_tab_bar(&["zsh"], 0);
         harness.frame();
-        let narrow = columns(&harness);
-        assert!(narrow > 40);
-        assert_eq!(harness.grid.tab_bar.capacity, narrow);
+        let capacity = harness.grid.bar_gpu.capacity;
         harness.grid.reset_stats();
         harness.resize_grid(4, 80);
         let frame = harness.frame();
-        let wide = columns(&harness);
         assert_eq!(harness.grid.stats().tab_bar_writes, 1);
-        assert_eq!(harness.grid.tab_bar.capacity, wide);
-        assert!(all_equal(
-            &bar_column(&frame, &harness, wide as u32 - 2),
-            bar_tint()
-        ));
-        // Narrower again: the buffers stay.
-        harness.resize_grid(4, 30);
-        harness.frame();
-        assert_eq!(harness.grid.tab_bar.capacity, wide);
-        assert_eq!(
-            harness.grid.tab_bar.background_instances as usize,
-            columns(&harness)
+        assert_eq!(harness.grid.bar_gpu.capacity, capacity, "the buffer stays");
+        let button = strip_of(&harness, 1, 0).new_tab.unwrap();
+        assert!(button.end > harness.size.0 as f32 - 20.0);
+        assert!(
+            bar_pixels(&frame, &harness, button.start, button.end).contains(&pixel(FOREGROUND))
         );
     }
 
@@ -5044,19 +5150,18 @@ mod gpu_tests {
         harness.grid.set_tab_activity(&[false, true]);
         harness.grid.set_tab_activity_color(red);
         let frame = harness.frame();
-        let line = activity_line_height(harness.grid.settings.scale_factor) as usize;
-        for col in [24, 30, 47] {
-            let column = bar_column(&frame, &harness, col);
-            let rows: Vec<&[Pixel]> = column.chunks(harness.metrics.width as usize).collect();
-            let (above, below) = rows.split_at(rows.len() - line);
-            assert!(below.iter().all(|row| all_equal(row, red)), "{col}");
-            assert!(above.iter().all(|row| !row.contains(&pixel(red))), "{col}");
+        let line = activity_line_height(harness.grid.settings.scale_factor);
+        let strip = strip_of(&harness, 2, 0);
+        let (x, _) = inside(&strip, 1);
+        for y in 0..harness.bar {
+            let expected = y >= harness.bar - line;
+            assert_eq!(frame.at(x, y) == pixel(red), expected, "{y}");
         }
-        assert!(!bar_column(&frame, &harness, 10).contains(&pixel(red)));
-        assert!(!bar_column(&frame, &harness, 50).contains(&pixel(red)));
+        let (x0, _) = inside(&strip, 0);
+        assert_ne!(frame.at(x0, harness.bar - 1), pixel(red));
         harness.grid.set_tab_activity(&[false, false]);
         let frame = harness.frame();
-        assert!(!bar_column(&frame, &harness, 30).contains(&pixel(red)));
+        assert_ne!(frame.at(x, harness.bar - 1), pixel(red));
     }
 
     #[test]
@@ -5067,7 +5172,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn with_a_translucent_background_the_active_tab_is_as_clear_as_the_terminal() {
+    fn with_a_translucent_background_the_whole_bar_is_more_opaque_than_the_terminal() {
         let Some(mut harness) = bar_harness(4, 60) else {
             return;
         };
@@ -5075,12 +5180,12 @@ mod gpu_tests {
         translucent(&mut harness, 0.5);
         let frame = harness.frame();
         let empty = frame.cell(2, 10)[0][3];
-        assert!(
-            bar_column(&frame, &harness, 23)
-                .iter()
-                .all(|p| p[3] == empty)
-        );
-        assert!(bar_column(&frame, &harness, 30).iter().all(|p| p[3] == 128));
+        let strip = strip_of(&harness, 2, 0);
+        let (x, y) = inside(&strip, 0);
+        assert_eq!(frame.at(x, y)[3], 191, "the active tab");
+        let (x, y) = inside(&strip, 1);
+        assert_eq!(frame.at(x, y)[3], 191, "the rest of the bar");
+        assert!(empty < 191);
     }
 
     #[test]

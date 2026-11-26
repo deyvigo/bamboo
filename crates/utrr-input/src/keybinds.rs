@@ -198,6 +198,49 @@ impl Trigger {
     pub fn from_key(key: Key<'_>, mods: Modifiers) -> Option<Self> {
         Some(Self::new(BindKey::from_key(key)?, mods.into()))
     }
+
+    /// The shortcut as the menus of macOS write it: `⌃⌥⇧⌘` and then the key, letters in
+    /// capitals, as in `⌘1` or `⇧⌘T`.
+    pub fn symbols(&self) -> String {
+        let mut out = String::new();
+        for (held, symbol) in [
+            (self.mods.ctrl, '⌃'),
+            (self.mods.alt, '⌥'),
+            (self.mods.shift, '⇧'),
+            (self.mods.cmd, '⌘'),
+        ] {
+            if held {
+                out.push(symbol);
+            }
+        }
+        let key = match self.key {
+            BindKey::Char(ch) => {
+                out.extend(ch.to_uppercase());
+                return out;
+            }
+            BindKey::Function(number) => {
+                out.push_str(&format!("F{number}"));
+                return out;
+            }
+            BindKey::Space => "␣",
+            BindKey::Enter => "↩",
+            BindKey::Tab => "⇥",
+            BindKey::Backspace => "⌫",
+            BindKey::Escape => "⎋",
+            BindKey::Up => "↑",
+            BindKey::Down => "↓",
+            BindKey::Left => "←",
+            BindKey::Right => "→",
+            BindKey::Home => "↖",
+            BindKey::End => "↘",
+            BindKey::Insert => "Ins",
+            BindKey::Delete => "⌦",
+            BindKey::PageUp => "⇞",
+            BindKey::PageDown => "⇟",
+        };
+        out.push_str(key);
+        out
+    }
 }
 
 /// Which system the defaults are for.
@@ -421,6 +464,19 @@ impl Keybinds {
         out
     }
 
+    /// The shortcut of a single step that does `action`, if there is one. With several,
+    /// the one with the shortest text, so the choice does not depend on the table's order.
+    pub fn trigger_for(&self, action: &Action) -> Option<Trigger> {
+        self.root
+            .iter()
+            .filter(|(_, node)| matches!(node, Node::Action(found) if found == action))
+            .map(|(trigger, _)| *trigger)
+            .min_by_key(|trigger| {
+                let text = trigger.to_string();
+                (text.len(), text)
+            })
+    }
+
     /// How many shortcuts (actions) the table has.
     pub fn len(&self) -> usize {
         fn count(level: &HashMap<Trigger, Node>) -> usize {
@@ -611,6 +667,44 @@ mod tests {
 
     fn unbind(trigger: Trigger) -> KeybindEntry {
         KeybindEntry::Directive(Directive::Unbind(vec![trigger]))
+    }
+
+    #[test]
+    fn a_trigger_is_written_with_the_symbols_of_macos() {
+        let symbols = |key, mods| Trigger::new(key, mods).symbols();
+        assert_eq!(symbols(Char('1'), BindMods::CMD), "⌘1");
+        assert_eq!(symbols(Char('t'), BindMods::CMD_SHIFT), "⇧⌘T");
+        let all = BindMods {
+            shift: true,
+            alt: true,
+            ctrl: true,
+            cmd: true,
+        };
+        assert_eq!(symbols(Left, all), "⌃⌥⇧⌘←");
+        assert_eq!(symbols(Function(5), BindMods::NONE), "F5");
+    }
+
+    #[test]
+    fn each_tab_finds_the_shortcut_that_goes_to_it() {
+        let binds = mac();
+        let goto = |n| binds.trigger_for(&Action::GotoTab(n)).map(|t| t.symbols());
+        assert_eq!(goto(1).as_deref(), Some("⌘1"));
+        assert_eq!(goto(9).as_deref(), Some("⌘9"));
+        assert_eq!(goto(10), None);
+        let binds = Keybinds::with_directives(
+            mac(),
+            &[
+                unbind(Trigger::new(Char('3'), BindMods::CMD)),
+                bind(Trigger::new(Char('3'), BindMods::CTRL), Action::GotoTab(3)),
+            ],
+        );
+        assert_eq!(
+            binds
+                .trigger_for(&Action::GotoTab(3))
+                .map(|t| t.symbols())
+                .as_deref(),
+            Some("⌃3")
+        );
     }
 
     #[test]

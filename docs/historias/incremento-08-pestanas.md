@@ -40,8 +40,15 @@ Como usuario, quiero que con muchas pestañas estas se compriman y luego hagan s
 - **CA**: ancho mínimo configurable; flechas o scroll para el resto.
 
 ### H8.8 Estilo de la barra
+Como usuario, quiero una barra de pestañas cuidada: pestañas redondeadas, cada una con su atajo y su botón de cerrar, y un desplazamiento que no me haga perder la activa.
+- **CA**: pestañas con las esquinas redondeadas; la activa con el borde resaltado y las demás sin borde ni fondo.
+- **CA**: el título centrado, a su derecha el atajo de la pestaña (`⌘1` … `⌘9`) y, a su izquierda, una `×` que aparece al pasar el ratón y la cierra.
+- **CA**: con muchas pestañas, la barra se desplaza con suavidad; las que salen por un borde se apilan en él y la activa se queda fija en el borde al llegar.
+- **CA**: el `+` para abrir una pestaña está siempre a la derecha del todo.
+
+### H8.9 Configurar la barra
 Como usuario, quiero configurar el estilo de la barra de pestañas.
-- **CA**: `tab-bar-height`, `tab-show-close-button` y colores desde el `.conf`, con recarga en caliente.
+- **CA**: `tab-bar-height` y `tab-show-close-button` desde el `.conf`, con recarga en caliente. (El color de la zona, el del borde y su opacidad ya los da [H8.8](../specs/H8.8-tab-bar-style/spec.md).)
 
 ## Control de memoria
 - Las pestañas inactivas no mantienen buffers de render ni instancias GPU; solo su grid.

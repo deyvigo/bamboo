@@ -1,6 +1,7 @@
 mod activity;
 mod app;
 mod appearance;
+mod bar_scroll;
 mod blink;
 mod clipboard;
 mod closing;

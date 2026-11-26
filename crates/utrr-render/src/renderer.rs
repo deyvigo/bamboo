@@ -154,9 +154,35 @@ impl Renderer {
         self.grid.set_tab_bar(labels, active);
     }
 
-    /// How narrow the tabs get and which one is shown first when they do not all fit.
+    /// How narrow the tabs get and how far the row of tabs is scrolled.
     pub fn set_tab_strip(&mut self, options: utrr_ui::StripOptions) {
         self.grid.set_tab_strip(options);
+    }
+
+    /// What identifies each tab, in the order of the labels: when it changes, the tabs
+    /// glide to their new places.
+    pub fn set_tab_ids(&mut self, ids: &[u64]) {
+        self.grid.set_tab_ids(ids);
+    }
+
+    /// Whether the tabs are still gliding: the bar needs more frames.
+    pub fn tab_bar_animating(&self) -> bool {
+        self.grid.tab_bar_animating()
+    }
+
+    /// The tab under the pointer, which shows its `×`, or `None`.
+    pub fn set_tab_hover(&mut self, hover: Option<crate::TabHover>) {
+        self.grid.set_tab_hover(hover);
+    }
+
+    /// The colors and the opacity of the bar that the configuration sets.
+    pub fn set_tab_bar_style(&mut self, style: crate::TabBarStyle) {
+        self.grid.set_tab_bar_style(style);
+    }
+
+    /// The shortcut each tab shows on its right, in the order of the labels.
+    pub fn set_tab_shortcuts(&mut self, shortcuts: &[Option<String>]) {
+        self.grid.set_tab_shortcuts(shortcuts);
     }
 
     /// Marks with a line at the bottom of the bar the tabs that are `true` in

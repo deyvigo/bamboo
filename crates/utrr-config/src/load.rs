@@ -1791,6 +1791,35 @@ mod tests {
         assert!(effective(&Config::default()).contains("# tab-activity-color =\n"));
     }
 
+    // --- tab-bar-background, tab-bar-border, tab-bar-opacity (H8.8: R8) ---
+
+    #[test]
+    fn the_style_of_the_bar_reads_shows_back_and_resets() {
+        let text =
+            "tab-bar-background = #112233\ntab-bar-border = #445566\ntab-bar-opacity = 0.75\n";
+        let (config, warnings) = parse(text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.tab_bar_background, Some(Color::from_hex(0x112233)));
+        assert_eq!(config.tab_bar_border, Some(Color::from_hex(0x445566)));
+        assert_eq!(config.tab_bar_opacity, Some(0.75));
+        let output = effective(&config);
+        for line in text.lines() {
+            assert!(output.contains(&format!("{line}\n")), "{output}");
+        }
+        let (again, _) = parse(&output);
+        assert_eq!(again, config);
+        let (config, warnings) = parse("tab-bar-opacity = 2\ntab-bar-border = gray\n");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(config.tab_bar_opacity, None);
+        assert_eq!(config.tab_bar_border, None);
+        let (config, _) = parse("tab-bar-opacity = 0.5\ntab-bar-opacity =\n");
+        assert_eq!(config.tab_bar_opacity, None);
+        let template = default_template();
+        assert!(template.contains("# tab-bar-background = #24283b\n"));
+        assert!(template.contains("# tab-bar-border = #565f89\n"));
+        assert!(template.contains("# tab-bar-opacity = 0.9\n"));
+    }
+
     // --- tab-min-width (H8.7: R1) ---
 
     #[test]
