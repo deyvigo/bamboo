@@ -237,6 +237,8 @@ fn duration_text(duration: Duration) -> String {
 
 /// The longest wait between the steps of a sequence of shortcuts.
 const SEQUENCE_TIMEOUT_MAX_MS: u64 = 60_000;
+/// The longest the sidebar takes to fold or unfold, in milliseconds.
+const SIDEBAR_ANIMATION_MAX_MS: u64 = 2_000;
 
 /// The longest a brief notice stays: longer, it would hide the prompt for too long.
 const NOTICE_DURATION_MAX_MS: u64 = 10_000;
@@ -674,6 +676,20 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.tab_title_format = Config::default().tab_title_format,
         show: |config| vec![config.tab_title_format.clone()],
+    },
+    Key {
+        name: "sidebar-animation",
+        description: "How long the sidebar takes to fold to its column of icons or unfold (toggle_sidebar). 0 does it at once.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a duration from 0 to 2s: digits and ms or s (milliseconds without a unit)",
+        template: "sidebar-animation = 150ms",
+        apply: |config, value| {
+            config.sidebar_animation = duration(value, SIDEBAR_ANIMATION_MAX_MS)?;
+            Ok(())
+        },
+        reset: |config| config.sidebar_animation = Config::default().sidebar_animation,
+        show: |config| vec![duration_text(config.sidebar_animation)],
     },
     Key {
         name: "palette",

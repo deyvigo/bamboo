@@ -123,6 +123,8 @@ pub struct Config {
     pub notice_duration: Duration,
     /// The narrowest a tab gets, in cells, before the bar scrolls.
     pub tab_min_width: u32,
+    /// How long the sidebar takes to fold or unfold; zero is at once.
+    pub sidebar_animation: Duration,
     /// The line under a tab in the background that wrote something; `None` is the
     /// color 4 of the palette.
     pub tab_activity_color: Option<Color>,
@@ -203,6 +205,7 @@ impl Default for Config {
             keybind_sequence_timeout: Duration::from_millis(1000),
             notice_duration: Duration::from_millis(500),
             tab_min_width: utrr_ui::TAB_MIN_WIDTH as u32,
+            sidebar_animation: Duration::from_millis(150),
             tab_activity_color: None,
             tab_bar_background: None,
             tab_bar_border: None,
