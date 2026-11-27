@@ -3,8 +3,9 @@
 
 /// The width of the sidebar, in points.
 pub const SIDEBAR_WIDTH_PT: f32 = 200.0;
-/// The room between the entries and the sides of the sidebar, in points.
-pub const SIDEBAR_MARGIN_PT: f32 = 6.0;
+/// The room between the entries and the sides of the sidebar, in points: the one from a
+/// tab to the edges of its bar, so a folded sidebar is a column of squares.
+pub const SIDEBAR_MARGIN_PT: f32 = 4.0;
 /// The room between two entries, in points.
 pub const SIDEBAR_GAP_PT: f32 = 4.0;
 /// What an entry leaves above and below its text, and on its sides, in points.
@@ -87,23 +88,23 @@ impl Sidebar {
         if width <= 0.0 {
             return sidebar;
         }
-        let button_height = bar.entry;
-        let button_y = bar.height - margin - button_height;
-        if button_y < bar.top {
+        // The button that opens a window goes first, at the top; the entries follow it.
+        let height = bar.entry;
+        if bar.top + height > bar.height - margin {
             return sidebar;
         }
         sidebar.new_window = Some(Rect {
             x: margin,
-            y: button_y,
+            y: bar.top,
             width,
-            height: button_height,
+            height,
         });
-        let height = bar.entry;
-        let bottom = button_y - gap;
+        let first = bar.top + height + gap;
+        let bottom = bar.height - margin;
         sidebar.entries = (0..count)
             .map(|index| Rect {
                 x: margin,
-                y: bar.top + index as f32 * (height + gap),
+                y: first + index as f32 * (height + gap),
                 width,
                 height,
             })
@@ -140,8 +141,8 @@ impl Sidebar {
 mod tests {
     use super::*;
 
-    /// 200 wide and 600 tall at a scale of 1, entries from 40: entries and a `+` of 26,
-    /// the entries 4 apart and the `+` at 600 − 6 − 26 = 568.
+    /// 200 wide and 600 tall at a scale of 1, from 40 down: the `+` at 40 and the entries
+    /// after it, all 26 tall, 4 from the sides and 4 apart.
     fn bar(height: f32) -> SidebarBar {
         SidebarBar {
             width: 200.0,
@@ -153,27 +154,27 @@ mod tests {
     }
 
     #[test]
-    fn the_entries_go_down_from_the_top_with_the_button_at_the_bottom() {
+    fn the_button_goes_first_at_the_top_and_the_entries_follow_it() {
         let sidebar = Sidebar::layout(3, bar(600.0));
         assert_eq!(
             sidebar.entries,
             [
                 Rect {
-                    x: 6.0,
-                    y: 40.0,
-                    width: 188.0,
-                    height: 26.0
-                },
-                Rect {
-                    x: 6.0,
+                    x: 4.0,
                     y: 70.0,
-                    width: 188.0,
+                    width: 192.0,
                     height: 26.0
                 },
                 Rect {
-                    x: 6.0,
+                    x: 4.0,
                     y: 100.0,
-                    width: 188.0,
+                    width: 192.0,
+                    height: 26.0
+                },
+                Rect {
+                    x: 4.0,
+                    y: 130.0,
+                    width: 192.0,
                     height: 26.0
                 },
             ]
@@ -181,9 +182,9 @@ mod tests {
         assert_eq!(
             sidebar.new_window,
             Some(Rect {
-                x: 6.0,
-                y: 568.0,
-                width: 188.0,
+                x: 4.0,
+                y: 40.0,
+                width: 192.0,
                 height: 26.0
             })
         );
@@ -192,39 +193,64 @@ mod tests {
     }
 
     #[test]
-    fn the_entries_that_do_not_fit_above_the_button_are_left_out() {
-        // Room down to 568 − 4 = 564: one every 30 from 40, and the last one starts at
-        // most at 564 − 26 = 538, the 17th (40 + 16 × 30 = 520).
+    fn the_entries_that_do_not_fit_are_left_out() {
+        // Room down to 600 − 4 = 596: one every 30 from 70, and the last one starts at
+        // most at 596 − 26 = 570, the 17th (70 + 16 × 30 = 550).
         let sidebar = Sidebar::layout(30, bar(600.0));
         assert_eq!(sidebar.entries.len(), 17);
-        assert_eq!(sidebar.entries[16].y, 520.0);
+        assert_eq!(sidebar.entries[16].y, 550.0);
     }
 
     #[test]
     fn a_point_hits_its_entry_or_the_button() {
         let sidebar = Sidebar::layout(2, bar(600.0));
-        assert_eq!(sidebar.hit(10.0, 50.0), Some(SidebarHit::Entry(0)));
-        assert_eq!(sidebar.hit(10.0, 80.0), Some(SidebarHit::Entry(1)));
-        assert_eq!(sidebar.hit(10.0, 68.0), None, "between two entries");
-        assert_eq!(sidebar.hit(3.0, 50.0), None, "the margin");
-        assert_eq!(sidebar.hit(100.0, 580.0), Some(SidebarHit::NewWindow));
-        assert_eq!(sidebar.hit(100.0, 20.0), None, "above the entries");
+        assert_eq!(sidebar.hit(100.0, 50.0), Some(SidebarHit::NewWindow));
+        assert_eq!(sidebar.hit(10.0, 80.0), Some(SidebarHit::Entry(0)));
+        assert_eq!(sidebar.hit(10.0, 110.0), Some(SidebarHit::Entry(1)));
+        assert_eq!(sidebar.hit(10.0, 98.0), None, "between two entries");
+        assert_eq!(sidebar.hit(3.0, 80.0), None, "the margin");
+        assert_eq!(sidebar.hit(100.0, 20.0), None, "above the button");
+        assert_eq!(sidebar.hit(100.0, 580.0), None, "below the entries");
     }
 
     #[test]
     fn the_icon_is_a_square_at_the_left_of_its_entry() {
         let sidebar = Sidebar::layout(1, bar(600.0));
-        // An entry of 26 from (6, 40): a square of 26 − 8 = 18, 4 in.
+        // An entry of 26 from (4, 70): a square of 26 − 8 = 18, 4 in.
         assert_eq!(
             sidebar.icon(sidebar.entries[0]),
             Rect {
-                x: 10.0,
-                y: 44.0,
+                x: 8.0,
+                y: 74.0,
                 width: 18.0,
                 height: 18.0
             }
         );
         assert_eq!(sidebar.icon_radius, 4.0);
+    }
+
+    #[test]
+    fn folded_as_wide_as_the_tab_bar_is_tall_the_entries_are_squares() {
+        // A tab bar of 36 has tabs of 28, 4 from its edges: a sidebar of 36 has entries
+        // of 28 × 28, 4 from its sides, with the icon of 20 in their middle.
+        let sidebar = Sidebar::layout(
+            1,
+            SidebarBar {
+                width: 36.0,
+                entry: 28.0,
+                ..bar(600.0)
+            },
+        );
+        let entry = sidebar.entries[0];
+        assert_eq!((entry.x, entry.width, entry.height), (4.0, 28.0, 28.0));
+        let icon = sidebar.icon(entry);
+        assert_eq!((icon.x, icon.width), (8.0, 20.0));
+        assert_eq!(
+            icon.x - entry.x,
+            entry.x + entry.width - (icon.x + icon.width)
+        );
+        let button = sidebar.new_window.unwrap();
+        assert_eq!((button.x, button.width, button.height), (4.0, 28.0, 28.0));
     }
 
     #[test]
@@ -235,7 +261,7 @@ mod tests {
         let narrow = Sidebar::layout(
             2,
             SidebarBar {
-                width: 10.0,
+                width: 8.0,
                 ..bar(600.0)
             },
         );
