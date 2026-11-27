@@ -9,13 +9,16 @@ use utrr_input::{
     Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome, Sequencer,
     Trigger,
 };
+use utrr_render::{BAR_TEXT_SCALE, Rgb, SIDEBAR_ICON_COLORS, SidebarEntry, TabEdit, TabHover};
 use utrr_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding, tab_bar_height,
 };
-use utrr_render::{TabEdit, TabHover};
 use utrr_term::{SelectionMove, Terminal};
-use utrr_ui::{EditKey, EditOutcome, Hit, LineEdit, StripBar, StripOptions, TabStrip, Tabs};
+use utrr_ui::{
+    EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, StripBar, StripOptions,
+    TabStrip, Tabs,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -53,7 +56,10 @@ const MIN_COLS: usize = 40;
 
 /// The height of the tab bar, in points, until `tab-bar-height` exists (H8.8). It is the
 /// default of that setting.
-const TAB_BAR_PT: f32 = 32.0;
+const TAB_BAR_PT: f32 = 36.0;
+/// How much bigger the text of the tab bar and the sidebar is than [`BAR_TEXT_SCALE`] of
+/// `font-size`, in points.
+const BAR_TEXT_EXTRA_PT: f32 = 1.0;
 
 /// Window size in logical pixels before the font is known; it is fitted to the initial
 /// grid right away.
@@ -94,8 +100,13 @@ struct Gui {
     missing_fonts: Vec<String>,
     main_config: Option<PathBuf>,
     renderer: Renderer,
-    /// The sessions of the window, one per tab.
+    /// The sessions of the active window of the sidebar, one per tab.
     tabs: Tabs<Session>,
+    /// The windows of the sidebar. The active one keeps its tabs in `tabs` while it is
+    /// shown, and an empty list here.
+    windows: Tabs<WindowSlot>,
+    /// What of the sidebar is under the pointer.
+    sidebar_hover: Option<SidebarHit>,
     /// The terminal of the active tab, the one drawn and typed into.
     terminal: SharedTerminal,
     /// The id the next session gets.
@@ -168,17 +179,29 @@ impl Gui {
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
             .with_transparent(settings.transparent())
             .with_titlebar_transparent(true)
+            // The tab bar goes where the title was: the content takes the whole window,
+            // and the buttons of the window sit over the top of the sidebar.
+            .with_fullsize_content_view(true)
+            .with_title_hidden(true)
             .with_inner_size(PROVISIONAL_SIZE);
         let window = Arc::new(event_loop.create_window(attributes)?);
         let scale_factor = window.scale_factor();
 
         // Size the window to fit the grid exactly, now that the cell size is known.
         let (font, missing_fonts) = load_font(settings, scale_factor)?;
-        let bar = tab_bar_height(TAB_BAR_PT, scale_factor, font.cell_metrics());
-        let size = initial_window_size(&font, scale_factor, settings.padding_pt, bar);
+        let bar_font = load_bar_font(settings, settings.font_size_pt, scale_factor);
+        let bar_cell = bar_font
+            .as_ref()
+            .map_or_else(|| font.cell_metrics(), |(font, _)| font.cell_metrics());
+        let bar = tab_bar_height(TAB_BAR_PT, scale_factor, bar_cell);
+        let sidebar = sidebar_width(scale_factor);
+        let size = initial_window_size(&font, scale_factor, settings.padding_pt, (sidebar, bar));
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
-            (size.width, size.height.saturating_sub(bar)),
+            (
+                size.width.saturating_sub(sidebar),
+                size.height.saturating_sub(bar),
+            ),
             font.cell_metrics(),
             scaled_padding(settings.padding_pt, scale_factor),
         );
@@ -220,6 +243,10 @@ impl Gui {
         renderer.set_blink_style(settings.blink_style);
         renderer.set_tab_activity_color(settings.tab_activity);
         renderer.set_tab_bar_style(settings.tab_bar_style);
+        renderer.set_sidebar(SIDEBAR_WIDTH_PT);
+        if let Some((font, size_pt)) = bar_font {
+            renderer.set_bar_font(font, size_pt);
+        }
         renderer.set_tab_strip(StripOptions {
             min_width: settings.tab_min_width,
             scroll: 0.0,
@@ -242,7 +269,7 @@ impl Gui {
         // Lets the system deliver composed text (dead keys, CJK) as `Ime::Commit`.
         window.set_ime_allowed(true);
 
-        let gui = Self {
+        let mut gui = Self {
             window,
             title,
             config_warnings,
@@ -250,6 +277,8 @@ impl Gui {
             main_config,
             renderer,
             tabs: Tabs::new(first),
+            windows: Tabs::new(WindowSlot::new(None)),
+            sidebar_hover: None,
             terminal,
             next_session: 1,
             proxy,
@@ -289,6 +318,7 @@ impl Gui {
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
+        gui.refresh_sidebar();
         Ok(gui)
     }
 
@@ -300,6 +330,7 @@ impl Gui {
             MIN_COLS,
             self.renderer.padding(),
         );
+        let width = width + self.renderer.sidebar_width();
         let height = height + self.renderer.tab_bar_height();
         self.window
             .set_min_inner_size(Some(PhysicalSize::new(width, height)));
@@ -308,7 +339,8 @@ impl Gui {
     /// Runs `apply` on the terminal of every tab: what the configuration says about them
     /// reaches the tabs in the background too.
     fn each_terminal(&self, mut apply: impl FnMut(&mut Terminal)) {
-        for session in self.tabs.iter() {
+        let others = self.windows.iter().flat_map(|slot| slot.tabs.iter());
+        for session in self.tabs.iter().chain(others) {
             apply(&mut lock(&session.terminal));
         }
     }
@@ -338,8 +370,12 @@ impl Gui {
         let file_size = new.font_size_pt;
         new.font_size_pt =
             size_after_reload(self.config_font_size, file_size, self.settings.font_size_pt);
+        let bar_size_changed = file_size != self.config_font_size;
         self.config_font_size = file_size;
         let changes = self.apply_settings(new);
+        if bar_size_changed || changes.font_family || changes.font_weight || changes.font_features {
+            self.reload_bar_font();
+        }
         if changes.is_empty() {
             tracing::info!("configuration reloaded: nothing changed");
         } else {
@@ -348,6 +384,20 @@ impl Gui {
                 elapsed_us = started.elapsed().as_micros() as u64,
                 "configuration reloaded"
             );
+        }
+    }
+
+    /// Loads the font of the bars again from the configuration, after its family, weights,
+    /// features or `font-size` changed. `cmd +` and `cmd -` do not touch it.
+    fn reload_bar_font(&mut self) {
+        if let Some((font, size_pt)) = load_bar_font(
+            &self.settings,
+            self.config_font_size,
+            self.window.scale_factor(),
+        ) {
+            self.renderer.set_bar_font(font, size_pt);
+            self.update_min_window_size();
+            self.sync_size();
         }
     }
 
@@ -592,7 +642,7 @@ impl Gui {
         }
         let (rows, cols) = grid_dimensions(
             (
-                size.width,
+                size.width.saturating_sub(self.renderer.sidebar_width()),
                 size.height.saturating_sub(self.renderer.tab_bar_height()),
             ),
             self.renderer.cell_metrics(),
@@ -684,6 +734,7 @@ impl Gui {
     /// again only if it is the one shown.
     fn session_output(&mut self, id: SessionId) {
         let Some(index) = self.tabs.position(|session| session.id == id) else {
+            self.background_output(id);
             return;
         };
         if let Some(session) = self.tabs.get(index) {
@@ -711,17 +762,76 @@ impl Gui {
         }
     }
 
+    /// A session of a window that is not shown wrote output: its replies go to its shell
+    /// and its title is made again later, for the sidebar.
+    fn background_output(&mut self, id: SessionId) {
+        for window in 0..self.windows.len() {
+            let Some(slot) = self.windows.get_mut(window) else {
+                continue;
+            };
+            let Some(index) = slot.tabs.position(|session| session.id == id) else {
+                continue;
+            };
+            if let Some(session) = slot.tabs.get_mut(index) {
+                session.output_pending.store(false, Ordering::Release);
+                session.flush_replies();
+                session
+                    .title_due
+                    .get_or_insert(Instant::now() + TITLE_DELAY);
+            }
+            return;
+        }
+    }
+
+    /// Makes again the titles of the tabs of the windows not shown whose output has
+    /// settled. Returns whether any changed, and when the next one is due.
+    fn advance_background_titles(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let mut changed = false;
+        let mut next: Option<Instant> = None;
+        for window in 0..self.windows.len() {
+            let Some(slot) = self.windows.get_mut(window) else {
+                continue;
+            };
+            for index in 0..slot.tabs.len() {
+                let Some(session) = slot.tabs.get_mut(index) else {
+                    continue;
+                };
+                match session.title_due {
+                    Some(due) if due <= now => {
+                        session.title_due = None;
+                        let folder = session.folder.clone();
+                        if let Some(title) = session.make_title(
+                            &self.settings.tab_title,
+                            index,
+                            self.home.as_deref(),
+                        ) && title != session.title
+                        {
+                            session.title = title;
+                            changed = true;
+                        }
+                        changed |= session.folder != folder;
+                    }
+                    Some(due) => next = Some(next.map_or(due, |next| next.min(due))),
+                    None => {}
+                }
+            }
+        }
+        (changed, next)
+    }
+
     /// Makes the title of the tab at `index` again. Returns whether it changed.
     fn update_tab_title(&mut self, index: usize) -> bool {
         let Some(session) = self.tabs.get_mut(index) else {
             return false;
         };
+        let folder = session.folder.clone();
         let Some(title) = session.make_title(&self.settings.tab_title, index, self.home.as_deref())
         else {
             return false;
         };
         if title == session.title {
-            return false;
+            // The sidebar shows its folder.
+            return session.folder != folder;
         }
         session.title = title;
         true
@@ -756,30 +866,42 @@ impl Gui {
                 None => {}
             }
         }
+        let (background, due) = self.advance_background_titles(now);
+        changed |= background;
+        if let Some(due) = due {
+            next = Some(next.map_or(due, |next| next.min(due)));
+        }
         if changed {
             self.refresh_tab_bar();
         }
         next
     }
 
-    /// Opens a tab with a new shell at the end and shows it. If the shell cannot start,
-    /// the tabs stay as they were.
-    fn new_tab(&mut self) {
+    /// Starts a shell for a new tab, at the size of the grid. `None` if it cannot start.
+    fn spawn_session(&mut self) -> Option<Session> {
         let id = self.next_session;
         self.next_session += 1;
         let cell = self.renderer.cell_metrics();
-        let session = match Session::spawn(
+        match Session::spawn(
             id,
             &self.settings,
             (cell.width, cell.height),
             self.grid,
             self.proxy.clone(),
         ) {
-            Ok(session) => session,
+            Ok(session) => Some(session),
             Err(error) => {
                 tracing::warn!(%error, "could not open a tab");
-                return;
+                None
             }
+        }
+    }
+
+    /// Opens a tab with a new shell at the end and shows it. If the shell cannot start,
+    /// the tabs stay as they were.
+    fn new_tab(&mut self) {
+        let Some(session) = self.spawn_session() else {
+            return;
         };
         let previous = self.tabs.active_index();
         self.tabs.push(session);
@@ -796,15 +918,102 @@ impl Gui {
         }
     }
 
-    /// The shell of the session `id` ended: its tab closes. Returns whether any tab is
-    /// left.
-    fn close_session(&mut self, id: SessionId) -> bool {
-        match self.tabs.position(|session| session.id == id) {
-            // Its shell has exited, so dropping the session does not wait for it.
-            Some(index) => self.remove_tab(index),
-            // A tab closed with `close_tab`: its shell ends after the tab is gone.
-            None => !self.tabs.is_empty(),
+    /// Opens a window in the sidebar with a tab of its own, at the end, and shows it. If
+    /// the shell cannot start, nothing changes.
+    fn new_window(&mut self) {
+        let Some(session) = self.spawn_session() else {
+            return;
+        };
+        self.leave_window();
+        let last = (0..self.windows.len())
+            .last()
+            .and_then(|index| self.windows.get(index))
+            .map(|slot| slot.icon);
+        self.windows.push(WindowSlot::new(last));
+        self.tabs = Tabs::new(session);
+        self.enter_window();
+    }
+
+    /// Shows the window of the sidebar at `index`, with its tabs, if it is not the one
+    /// shown.
+    fn activate_window(&mut self, index: usize) {
+        if index == self.windows.active_index() || index >= self.windows.len() {
+            return;
         }
+        self.leave_window();
+        self.windows.activate(index);
+        self.tabs = self
+            .windows
+            .active_mut()
+            .map(|slot| std::mem::take(&mut slot.tabs))
+            .unwrap_or_default();
+        self.enter_window();
+    }
+
+    /// Before another window is shown: the name being edited is kept, the tab shown is
+    /// left, and the tabs go back to their window.
+    fn leave_window(&mut self) {
+        self.finish_rename();
+        self.bar_drag = None;
+        if let Some(session) = self.tabs.active_mut() {
+            session.left_at = Some(Instant::now());
+            if self.focused {
+                report_focus(session, false);
+            }
+        }
+        if let Some(slot) = self.windows.active_mut() {
+            slot.tabs = std::mem::take(&mut self.tabs);
+        }
+    }
+
+    /// After the tabs of a window are in `tabs`: they appear in their places, and its
+    /// active tab is shown.
+    fn enter_window(&mut self) {
+        self.renderer.reset_tab_ids();
+        self.bar_scroll = BarScroll::default();
+        self.update_tab_titles();
+        self.show_active_tab(None);
+    }
+
+    /// The window shown has no tabs left: it goes, and its neighbor is shown. Returns
+    /// whether any window is left.
+    fn remove_empty_window(&mut self) -> bool {
+        drop(self.windows.remove(self.windows.active_index()));
+        let Some(slot) = self.windows.active_mut() else {
+            return false;
+        };
+        self.tabs = std::mem::take(&mut slot.tabs);
+        self.enter_window();
+        true
+    }
+
+    /// The shell of the session `id` ended: its tab closes, and its window with its last
+    /// tab. Returns whether any tab is left.
+    fn close_session(&mut self, id: SessionId) -> bool {
+        if let Some(index) = self.tabs.position(|session| session.id == id) {
+            // Its shell has exited, so dropping the session does not wait for it.
+            return self.remove_tab(index);
+        }
+        // A tab of a window not shown.
+        let found = (0..self.windows.len()).find_map(|window| {
+            let index = self
+                .windows
+                .get(window)?
+                .tabs
+                .position(|session| session.id == id)?;
+            Some((window, index))
+        });
+        if let Some((window, index)) = found
+            && let Some(slot) = self.windows.get_mut(window)
+        {
+            drop(slot.tabs.remove(index));
+            if slot.tabs.is_empty() {
+                drop(self.windows.remove(window));
+            }
+            self.refresh_tab_bar();
+        }
+        // Otherwise a tab closed with `close_tab`: its shell ends after the tab is gone.
+        !self.tabs.is_empty()
     }
 
     /// Closes the active tab, asking first when a program other than the shell runs in
@@ -837,7 +1046,7 @@ impl Gui {
         }
         drop(self.tabs.remove(index));
         if self.tabs.is_empty() {
-            return false;
+            return self.remove_empty_window();
         }
         // The tabs after it moved one place to the left.
         self.update_tab_titles();
@@ -892,6 +1101,7 @@ impl Gui {
         self.renderer.set_tab_shortcuts(&shortcuts);
         self.update_bar_hover();
         self.refresh_title();
+        self.refresh_sidebar();
         let editing = self.renaming.as_ref().and_then(|renaming| {
             let index = self.tabs.position(|session| session.id == renaming.id)?;
             Some((index, &renaming.edit))
@@ -917,6 +1127,82 @@ impl Gui {
                 selected: edit.all_selected(),
             }));
         self.window.request_redraw();
+    }
+
+    /// Gives the renderer the windows of the sidebar, with the title of their active tab.
+    fn refresh_sidebar(&mut self) {
+        let active = self.windows.active_index();
+        let entries: Vec<SidebarEntry> = self
+            .windows
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                let tabs = if index == active {
+                    &self.tabs
+                } else {
+                    &slot.tabs
+                };
+                SidebarEntry {
+                    icon: slot.icon,
+                    folder: tabs
+                        .active()
+                        .map(|session| session.folder.clone())
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        self.renderer.set_sidebar_entries(&entries, active);
+        self.window.request_redraw();
+    }
+
+    /// Whether the pointer is over the sidebar.
+    fn on_sidebar(&self) -> bool {
+        self.position.0 >= 0.0 && self.position.0 < f64::from(self.renderer.sidebar_width())
+    }
+
+    /// Whether the pointer is over the tab bar, right of the sidebar.
+    fn on_tab_bar(&self) -> bool {
+        !self.on_sidebar()
+            && self.position.1 >= 0.0
+            && self.position.1 < f64::from(self.renderer.tab_bar_height())
+    }
+
+    /// What of the sidebar is under the pointer.
+    fn sidebar_hit(&self) -> Option<SidebarHit> {
+        if !self.on_sidebar() {
+            return None;
+        }
+        self.renderer
+            .sidebar_layout(self.windows.len())
+            .hit(self.position.0 as f32, self.position.1 as f32)
+    }
+
+    /// Shows the border of what of the sidebar is under the pointer.
+    fn update_sidebar_hover(&mut self) {
+        let hover = self.pointer_inside.then(|| self.sidebar_hit()).flatten();
+        if hover != self.sidebar_hover {
+            self.sidebar_hover = hover;
+            self.renderer.set_sidebar_hover(hover);
+            self.window.request_redraw();
+        }
+    }
+
+    /// The left button went down on the sidebar: a window is shown, or the `+` opens one.
+    /// Anywhere else it moves the window, as the title bar did.
+    fn sidebar_click(&mut self) {
+        match self.sidebar_hit() {
+            Some(SidebarHit::Entry(index)) => self.activate_window(index),
+            Some(SidebarHit::NewWindow) => self.new_window(),
+            None => self.drag_window(),
+        }
+    }
+
+    /// Moves the window with the pointer while the button is held: the content covers
+    /// the title bar, so the empty places at the top do what it did.
+    fn drag_window(&self) {
+        if let Err(error) = self.window.drag_window() {
+            tracing::debug!(%error, "could not move the window");
+        }
     }
 
     /// The left button went down on the tab bar: a tab becomes active and can be dragged,
@@ -953,14 +1239,18 @@ impl Gui {
                 self.last_bar_click = None;
                 self.scroll_tabs(1.0);
             }
-            None => self.last_bar_click = None,
+            None => {
+                self.last_bar_click = None;
+                self.drag_window();
+            }
         }
     }
 
     /// What of the bar is under the pointer. The `×` of the tab whose name is being
     /// edited does not show, so there it is the tab.
     fn bar_hit(&self) -> Option<Hit> {
-        let hit = self.bar_strip().hit(self.position.0 as f32)?;
+        let x = self.position.0 as f32 - self.renderer.sidebar_width() as f32;
+        let hit = self.bar_strip().hit(x)?;
         let editing = self
             .renaming
             .as_ref()
@@ -983,9 +1273,9 @@ impl Gui {
             self.tabs.len(),
             self.tabs.active_index(),
             StripBar {
-                width: size.width as f32,
+                width: size.width.saturating_sub(self.renderer.sidebar_width()) as f32,
                 height: self.renderer.tab_bar_height() as f32,
-                cell: self.renderer.cell_metrics().width.max(1) as f32,
+                cell: self.renderer.bar_cell_metrics().width.max(1) as f32,
                 scale: self.window.scale_factor() as f32,
             },
             StripOptions {
@@ -1107,9 +1397,8 @@ impl Gui {
 
     /// Shows the `×` of the tab under the pointer, if it is over the bar.
     fn update_bar_hover(&mut self) {
-        let on_bar = self.pointer_inside
-            && self.position.1 >= 0.0
-            && self.position.1 < f64::from(self.renderer.tab_bar_height());
+        self.update_sidebar_hover();
+        let on_bar = self.pointer_inside && self.on_tab_bar();
         let hover = match on_bar.then(|| self.bar_hit()).flatten() {
             Some(Hit::Tab(index)) => Some(TabHover {
                 index,
@@ -1388,6 +1677,7 @@ impl Gui {
             Action::ReloadConfig => self.reload_config(),
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::NewTab => self.new_tab(),
+            Action::NewWorkspace => self.new_window(),
             Action::CloseTab => self.close_tab(),
             Action::RenameTab => self.start_rename(self.tabs.active_index()),
             Action::NextTab => self.activate_tab(self.tabs.next_index()),
@@ -1523,7 +1813,8 @@ impl Gui {
             winit::event::MouseButton::Right => MouseButton::Right,
             _ => return,
         };
-        let on_bar = self.position.1 < f64::from(self.renderer.tab_bar_height());
+        let on_sidebar = self.on_sidebar();
+        let on_bar = self.on_tab_bar();
         if state == ElementState::Pressed && self.renaming.is_some() {
             // A press on the field leaves it as it is; anywhere else it keeps the name
             // and then does what it does.
@@ -1539,6 +1830,13 @@ impl Gui {
         }
         // The bar takes its clicks: they neither select nor reach the program.
         match state {
+            ElementState::Pressed if on_sidebar => {
+                self.bar_press = true;
+                if button == MouseButton::Left {
+                    self.sidebar_click();
+                }
+                return;
+            }
             ElementState::Pressed if on_bar => {
                 self.bar_press = true;
                 if button == MouseButton::Left {
@@ -1586,7 +1884,10 @@ impl Gui {
     }
 
     fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        if self.position.1 < f64::from(self.renderer.tab_bar_height()) {
+        if self.on_sidebar() {
+            return;
+        }
+        if self.on_tab_bar() {
             self.bar_wheel(delta);
             return;
         }
@@ -1650,6 +1951,32 @@ fn load_font(
     Ok((font, missing_before_main(&settings.font_family, &missing)))
 }
 
+/// The font of the tab bar and the sidebar: the family, weights and features of the
+/// terminal, without its `line-height` and `letter-spacing`, and big enough that their
+/// text is [`BAR_TEXT_EXTRA_PT`] bigger than [`BAR_TEXT_SCALE`] of `font-size`. Its size
+/// comes from the configuration (`config_size_pt`), not from `cmd +` and `cmd -`. `None`
+/// if it cannot be loaded: the bars then use the font of the terminal.
+fn load_bar_font(
+    settings: &Settings,
+    config_size_pt: f32,
+    scale_factor: f64,
+) -> Option<(Font, f32)> {
+    let size_pt = config_size_pt + BAR_TEXT_EXTRA_PT / BAR_TEXT_SCALE;
+    let bar = Settings {
+        font_size_pt: size_pt,
+        line_height: 1.0,
+        letter_spacing_pt: 0.0,
+        ..settings.clone()
+    };
+    match load_font(&bar, scale_factor) {
+        Ok((font, _)) => Some((font, size_pt)),
+        Err(error) => {
+            tracing::warn!(%error, "the bars keep the font of the terminal");
+            None
+        }
+    }
+}
+
 /// How long a change of the blink phase takes to show with `style`.
 fn blink_transition(style: BlinkStyle) -> Duration {
     match style {
@@ -1675,11 +2002,59 @@ fn initial_window_size(
     font: &Font,
     scale_factor: f64,
     padding_pt: (f32, f32),
-    bar: u32,
+    (sidebar, bar): (u32, u32),
 ) -> PhysicalSize<u32> {
     let padding = scaled_padding(padding_pt, scale_factor);
     let (width, height) = grid_pixel_size(font.cell_metrics(), INITIAL_ROWS, INITIAL_COLS, padding);
-    PhysicalSize::new(width, height + bar)
+    PhysicalSize::new(width + sidebar, height + bar)
+}
+
+/// The width of the sidebar in physical pixels, as the renderer rounds it.
+fn sidebar_width(scale_factor: f64) -> u32 {
+    (f64::from(SIDEBAR_WIDTH_PT) * scale_factor).round() as u32
+}
+
+/// A window of the sidebar.
+struct WindowSlot {
+    /// Its tabs, while it is not the one shown.
+    tabs: Tabs<Session>,
+    /// The color of its icon, picked when it opens.
+    icon: Rgb,
+}
+
+impl WindowSlot {
+    /// A window with no tabs yet and an icon of a color at random, other than `avoid`
+    /// (the one of the window before it).
+    fn new(avoid: Option<Rgb>) -> Self {
+        Self {
+            tabs: Tabs::default(),
+            icon: random_icon_color(avoid),
+        }
+    }
+}
+
+/// A color of [`SIDEBAR_ICON_COLORS`] at random, other than `avoid`.
+fn random_icon_color(avoid: Option<Rgb>) -> Rgb {
+    use std::hash::{BuildHasher, Hasher};
+    // Each `RandomState` has keys of its own: enough chance for a color.
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        hasher.write_u128(now.as_nanos());
+    }
+    pick_icon_color(hasher.finish(), avoid)
+}
+
+/// The color of [`SIDEBAR_ICON_COLORS`] that `random` picks, or the next one when that
+/// one is `avoid`.
+fn pick_icon_color(random: u64, avoid: Option<Rgb>) -> Rgb {
+    let count = SIDEBAR_ICON_COLORS.len();
+    let index = (random % count as u64) as usize;
+    let color = SIDEBAR_ICON_COLORS[index];
+    if Some(color) == avoid {
+        SIDEBAR_ICON_COLORS[(index + 1) % count]
+    } else {
+        color
+    }
 }
 
 /// Tells the program of `session` that it gained or lost the focus, if it asked to know.
@@ -2004,6 +2379,26 @@ impl ApplicationHandler<UserEvent> for App {
 
 #[cfg(test)]
 mod option_tests {
+    #[test]
+    fn the_icon_color_comes_from_the_list_and_is_not_the_one_before() {
+        let colors = utrr_render::SIDEBAR_ICON_COLORS;
+        for random in 0..colors.len() as u64 * 3 {
+            let color = super::pick_icon_color(random, None);
+            assert!(colors.contains(&color));
+            let other = super::pick_icon_color(random, Some(color));
+            assert_ne!(other, color);
+            assert!(colors.contains(&other));
+        }
+        // At random, more than one color comes out.
+        let picked: std::collections::HashSet<_> = (0..64)
+            .map(|_| {
+                let color = super::random_icon_color(None);
+                (color.r, color.g, color.b)
+            })
+            .collect();
+        assert!(picked.len() > 1);
+    }
+
     use super::*;
 
     #[test]
