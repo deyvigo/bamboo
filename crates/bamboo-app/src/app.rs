@@ -1875,12 +1875,6 @@ impl Gui {
         // The combination comes from the event, not from `translate_key`: with the
         // platform key held the event has no text, and the shortcuts must still work.
         let trigger = trigger_of(event, mods);
-        let key = translate_key(event, mods);
-        if trigger.is_none() && key.is_none() {
-            // A modifier on its own, or a key that means nothing: it does not touch a
-            // sequence that waits.
-            return;
-        }
         let (input_modes, alternate, rows) = {
             let terminal = lock(&self.terminal);
             (
@@ -1889,6 +1883,16 @@ impl Gui {
                 terminal.rows(),
             )
         };
+        let modes = pointer::key_modes(input_modes);
+        // With the kitty protocol, `ctrl` and Meta send the code of the key without
+        // modifiers (H3.5).
+        let base = base_key(event);
+        let key = translate_key(event, mods, base.as_deref(), modes);
+        if trigger.is_none() && key.is_none() {
+            // A modifier on its own, or a key that means nothing: it does not touch a
+            // sequence that waits.
+            return;
+        }
         // With something selected, `shift` and an arrow grow the selection instead of
         // going to the program.
         if let Some(key) = key
@@ -1902,7 +1906,6 @@ impl Gui {
                 return;
             }
         }
-        let modes = pointer::key_modes(input_modes);
         let bytes_of = |key: Option<Key<'_>>| {
             key.and_then(|key| bamboo_input::encode(key, mods, modes))
                 .map(std::borrow::Cow::into_owned)
@@ -2522,8 +2525,23 @@ fn keypad_key(text: &str) -> Option<KeypadKey> {
     })
 }
 
-/// Converts a winit key event into the windowing-independent key type.
-fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
+/// The key of a character key press without `shift` or `option`, if it is a character.
+fn base_key(event: &KeyEvent) -> Option<winit::keyboard::SmolStr> {
+    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+    match event.key_without_modifiers() {
+        WinitKey::Character(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// Converts a winit key event into the windowing-independent key type. `base` is the key
+/// without modifiers (see [`base_key`]), which the kitty protocol needs.
+fn translate_key<'a>(
+    event: &'a KeyEvent,
+    mods: Modifiers,
+    base: Option<&'a str>,
+    modes: bamboo_input::KeyModes,
+) -> Option<Key<'a>> {
     Some(match &event.logical_key {
         WinitKey::Named(NamedKey::Enter) if event.location == KeyLocation::Numpad => {
             Key::Keypad(KeypadKey::Enter)
@@ -2551,9 +2569,13 @@ fn translate_key(event: &KeyEvent, mods: Modifiers) -> Option<Key<'_>> {
         WinitKey::Named(NamedKey::Space) => Key::Text(" "),
         // With `ctrl` held, macOS may already report a control character as the text,
         // so the logical key is the reliable source.
-        WinitKey::Character(text) if mods.ctrl => Key::Text(text.as_str()),
+        WinitKey::Character(text) if mods.ctrl => {
+            Key::Text(pointer::key_text(text.as_str(), base, mods, modes))
+        }
         // Otherwise the text already reflects layout, shift and dead keys.
-        WinitKey::Character(_) => Key::Text(event.text.as_deref()?),
+        WinitKey::Character(_) => {
+            Key::Text(pointer::key_text(event.text.as_deref()?, base, mods, modes))
+        }
         _ => return None,
     })
 }
@@ -2575,7 +2597,9 @@ fn trigger_of(event: &KeyEvent, mods: Modifiers) -> Option<Trigger> {
             _ => None,
         };
     }
-    Trigger::from_key(translate_key(event, mods)?, mods)
+    // The keys left are not characters, so the kitty protocol does not change them.
+    let classic = bamboo_input::KeyModes::default();
+    Trigger::from_key(translate_key(event, mods, None, classic)?, mods)
 }
 
 fn extend_move(action: ExtendAction) -> SelectionMove {
