@@ -1081,9 +1081,11 @@ impl Gui {
         }
     }
 
-    /// A session of a window that is not shown wrote output: its replies go to its shell
-    /// and its title is made again later, for the sidebar.
+    /// A session of a window that is not shown wrote output: its replies go to its shell,
+    /// its title is made again later, for the sidebar, and its tab and its window get the
+    /// line of activity.
     fn background_output(&mut self, id: SessionId) {
+        let now = Instant::now();
         for window in 0..self.windows.len() {
             let Some(slot) = self.windows.get_mut(window) else {
                 continue;
@@ -1091,12 +1093,18 @@ impl Gui {
             let Some(index) = slot.tabs.position(|session| session.id == id) else {
                 continue;
             };
+            let mut marked = false;
             if let Some(session) = slot.tabs.get_mut(index) {
                 session.output_pending.store(false, Ordering::Release);
                 session.flush_replies();
-                session
-                    .title_due
-                    .get_or_insert(Instant::now() + TITLE_DELAY);
+                session.title_due.get_or_insert(now + TITLE_DELAY);
+                if !session.activity && activity::marks(now, session.left_at) {
+                    session.activity = true;
+                    marked = true;
+                }
+            }
+            if marked {
+                self.refresh_sidebar();
             }
             return;
         }
@@ -1495,6 +1503,10 @@ impl Gui {
                 };
                 Some(SidebarEntry {
                     icon: slot.icon,
+                    activity: activity::window_marked(
+                        index == active,
+                        slot.tabs.iter().map(|session| session.activity),
+                    ),
                     label,
                 })
             })
