@@ -23,8 +23,16 @@ Bamboo lanza `zsh -l` (shell de login) y define:
 - Pantalla alternativa y reporte de foco.
 - Anchos correctos de caracteres Unicode, emoji e iconos Nerd Font.
 - Respuestas a consultas de dispositivo (DA1, DA2, XTVERSION) y de color (OSC 10/11), usadas por temas que detectan fondo claro u oscuro.
+- Salida sincronizada (`CSI ? 2026 h` … `l`): mientras dura, Bamboo no dibuja el contenido del terminal, así que un prompt que se redibuja no parpadea. Si un programa no la cierra, a 1 s se dibuja igualmente.
+- Consulta de modos (DECRQM, `CSI ? Ps $ p`), con la que los programas averiguan, por ejemplo, si existe la salida sincronizada.
 
 Plugins y temas contemplados: oh-my-zsh, zinit, powerlevel10k (incluido *instant prompt*), zsh-autosuggestions, zsh-syntax-highlighting, fzf-tab, modo vi.
+
+### Cómo probarlos
+
+`scripts/zsh-plugins.sh omz` y `scripts/zsh-plugins.sh zinit` abren zsh, dentro de Bamboo, con todos esos plugins en un entorno aislado en `$TMPDIR/bamboo-zsh-plugins/`: ni se leen ni se tocan `~/.zshrc`, `~/.p10k.zsh` ni `~/.cache`. Los plugins se clonan la primera vez; `scripts/zsh-plugins.sh clean` lo borra todo. fzf-tab necesita `fzf` instalado.
+
+Para ver qué secuencias ignora Bamboo, se arranca con `RUST_LOG=bamboo_term::unsupported=debug`: cada una se registra en forma legible (`CSI ? 2027 h`, `OSC 4 ?`), sin el texto de los `OSC`.
 
 ## Inyección no intrusiva
 
