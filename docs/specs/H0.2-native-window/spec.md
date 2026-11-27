@@ -16,15 +16,15 @@ Tampoco entran la pantalla completa (`cmd+ctrl+f`, ver H7.7) ni el comportamient
 - **R3** Se reconfigura la superficie en `Resized` y en `ScaleFactorChanged`, de modo que mover la ventana entre pantallas con distinto factor de escala mantiene el contenido nítido.
 - **R4** Un tamaño de 0 en cualquier eje (ventana minimizada) no provoca pánico ni reconfiguración; se omite el dibujo hasta que vuelva a haber tamaño.
 - **R5** Se dibuja solo cuando hace falta (`RedrawRequested` por resize, cambio de escala, exposición o ventana ocluida que vuelve a ser visible). No hay bucle de redibujo continuo: `ControlFlow::Wait`.
-- **R6** El color de fondo por defecto es `#1a1b26` (el del [ejemplo de configuración](../../ejemplos/utrr.conf)), mostrado tal cual: se elige un formato de superficie **no sRGB** para que el hex se vea sin conversión.
+- **R6** El color de fondo por defecto es `#1a1b26` (el del [ejemplo de configuración](../../ejemplos/bamboo.conf)), mostrado tal cual: se elige un formato de superficie **no sRGB** para que el hex se vea sin conversión.
 - **R7** `CloseRequested` sale del bucle de eventos y el proceso termina con código 0. Los logs van a stderr; en una ejecución normal no aparecen líneas `WARN` ni `ERROR`.
-- **R8** La inicialización de GPU vive en `utrr-render` y el bucle de ventana en `utrr-app`. Las versiones de las dependencias se centralizan en `[workspace.dependencies]`.
+- **R8** La inicialización de GPU vive en `bamboo-render` y el bucle de ventana en `bamboo-app`. Las versiones de las dependencias se centralizan en `[workspace.dependencies]`.
 - **R9** El RSS en reposo se mide y se registra en [memoria.md](../../memoria.md). Objetivo ≤ 32 MB (revisado tras medir; ver [memoria.md](../../memoria.md)).
 
 ## CA → verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Ventana con winit y superficie wgpu (Metal) | R1, R8 | `cargo run` abre la ventana; el log de arranque indica backend `Metal`; `cargo tree -p utrr-render` no incluye `vulkan`, `gles` ni `dx12` | Pasa (log `backend=Metal`; solo se enlaza `objc2-metal`) |
+| Ventana con winit y superficie wgpu (Metal) | R1, R8 | `cargo run` abre la ventana; el log de arranque indica backend `Metal`; `cargo tree -p bamboo-render` no incluye `vulkan`, `gles` ni `dx12` | Pasa (log `backend=Metal`; solo se enlaza `objc2-metal`) |
 | Contenido nítido en Retina | R2, R6 | Manual: el tamaño de superficie en el log es `inner_size` (físico) y coincide con `ventana lógica × scale_factor` | Pasa (log: 1920×1200 con factor 2.0) |
 | Se actualiza al cambiar de pantalla con otro factor de escala | R3 | Manual: arrastrar la ventana entre pantallas; el log muestra `ScaleFactorChanged` y la nueva superficie | Pasa (probado con un cambio real de factor entre el portátil y el monitor externo en modo sin HiDPI (`2.0 ↔ 1.0`, varias veces); el log muestra `scale factor changed` con el valor nuevo) |
 | Redimensionable sin fallos | R3, R4 | Manual: redimensionar y minimizar/restaurar sin pánico. Test unitario de la función que acota el tamaño (`0` → omitir) | Pasa (redimensión, minimizar y restaurar confirmados por el usuario; tests unitarios pasan) |

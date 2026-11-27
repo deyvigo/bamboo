@@ -3,10 +3,10 @@
 ## Dónde vive cada cosa
 | Pieza | Dónde | Por qué |
 |---|---|---|
-| `OptionAsMeta` (`None`, `Left`, `Right`, `Both`) y `acts_as_meta(left, right)` | `utrr-input` | Es lógica pura y se prueba sin ventana. |
-| `Modifiers::meta` | `utrr-input` | `alt` ya significa "`option` pulsado" y mueve por palabras con las flechas aunque el ajuste esté desactivado; `meta` significa "envía `ESC` delante del texto". |
-| Qué `option` están pulsados | `utrr-app` | Winit lo da en `ModifiersChanged` (`lalt_state`, `ralt_state`). |
-| Que la ventana no componga el `option` Meta | `utrr-app` | `Window::set_option_as_alt` (extensión de macOS de winit). |
+| `OptionAsMeta` (`None`, `Left`, `Right`, `Both`) y `acts_as_meta(left, right)` | `bamboo-input` | Es lógica pura y se prueba sin ventana. |
+| `Modifiers::meta` | `bamboo-input` | `alt` ya significa "`option` pulsado" y mueve por palabras con las flechas aunque el ajuste esté desactivado; `meta` significa "envía `ESC` delante del texto". |
+| Qué `option` están pulsados | `bamboo-app` | Winit lo da en `ModifiersChanged` (`lalt_state`, `ralt_state`). |
+| Que la ventana no componga el `option` Meta | `bamboo-app` | `Window::set_option_as_alt` (extensión de macOS de winit). |
 
 ## Flujo
 1. Al crear la ventana, la aplicación pasa a winit `OptionAsAlt::{None, OnlyLeft, OnlyRight, Both}` según el ajuste. Con un `option` Meta pulsado winit entrega el texto sin componer en `event.text` (por dentro sustituye el evento ignorando los caracteres de `option`); sin Meta lo compone como siempre.

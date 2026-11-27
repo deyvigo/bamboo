@@ -1,7 +1,7 @@
 #!/bin/sh
 # Sends the queries a program can make to the terminal (device attributes, cursor
-# position, size, colors) and compares the reply with what uTrr should answer. Run it
-# inside uTrr. ESC is shown as ^[ and BEL as ^G.
+# position, size, colors) and compares the reply with what Bamboo should answer. Run it
+# inside Bamboo. ESC is shown as ^[ and BEL as ^G.
 #   scripts/queries.sh
 
 size=$(stty size)
@@ -35,7 +35,7 @@ ask() {
 ask "DA1  CSI c" '\033[c' '^[[?62;22c'
 ask "DA1  CSI 0 c" '\033[0c' '^[[?62;22c'
 ask "DA2  CSI > c" '\033[>c' '^[[>1;10;0c'
-ask "XTVERSION  CSI > q" '\033[>q' '^[P>|uTrr ' prefix
+ask "XTVERSION  CSI > q" '\033[>q' '^[P>|Bamboo ' prefix
 ask "DSR  CSI 5 n" '\033[5n' '^[[0n'
 ask "CPR  CSI 6 n at 5;10" '\033[5;10H\033[6n' '^[[5;10R'
 ask "size  CSI 18 t" '\033[18t' "^[[8;$rows;${cols}t"

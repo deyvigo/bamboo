@@ -140,6 +140,99 @@ dependencies = [
 ]
 
 [[package]]
+name = "bamboo-app"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "bamboo-config",
+ "bamboo-font",
+ "bamboo-input",
+ "bamboo-pty",
+ "bamboo-render",
+ "bamboo-term",
+ "bamboo-ui",
+ "notify",
+ "objc2 0.6.5",
+ "signal-hook",
+ "tracing",
+ "tracing-subscriber",
+ "winit",
+]
+
+[[package]]
+name = "bamboo-bench"
+version = "0.0.1"
+
+[[package]]
+name = "bamboo-config"
+version = "0.0.1"
+dependencies = [
+ "bamboo-input",
+ "bamboo-ui",
+]
+
+[[package]]
+name = "bamboo-font"
+version = "0.0.1"
+dependencies = [
+ "harfrust",
+ "memmap2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "swash",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "bamboo-input"
+version = "0.0.1"
+
+[[package]]
+name = "bamboo-pty"
+version = "0.0.1"
+dependencies = [
+ "rustix 1.1.6",
+ "tracing",
+]
+
+[[package]]
+name = "bamboo-render"
+version = "0.0.1"
+dependencies = [
+ "bamboo-font",
+ "bamboo-term",
+ "bamboo-ui",
+ "png",
+ "pollster",
+ "thiserror 2.0.21",
+ "tracing",
+ "unicode-width",
+ "wgpu",
+]
+
+[[package]]
+name = "bamboo-shell"
+version = "0.0.1"
+
+[[package]]
+name = "bamboo-term"
+version = "0.0.1"
+dependencies = [
+ "dhat",
+ "lz4_flex",
+ "tracing",
+ "unicode-width",
+ "vte",
+]
+
+[[package]]
+name = "bamboo-ui"
+version = "0.0.1"
+
+[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2120,99 +2213,6 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
-
-[[package]]
-name = "utrr-app"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "arboard",
- "notify",
- "objc2 0.6.5",
- "signal-hook",
- "tracing",
- "tracing-subscriber",
- "utrr-config",
- "utrr-font",
- "utrr-input",
- "utrr-pty",
- "utrr-render",
- "utrr-term",
- "utrr-ui",
- "winit",
-]
-
-[[package]]
-name = "utrr-bench"
-version = "0.0.1"
-
-[[package]]
-name = "utrr-config"
-version = "0.0.1"
-dependencies = [
- "utrr-input",
- "utrr-ui",
-]
-
-[[package]]
-name = "utrr-font"
-version = "0.0.1"
-dependencies = [
- "harfrust",
- "memmap2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-text",
- "swash",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "utrr-input"
-version = "0.0.1"
-
-[[package]]
-name = "utrr-pty"
-version = "0.0.1"
-dependencies = [
- "rustix 1.1.6",
- "tracing",
-]
-
-[[package]]
-name = "utrr-render"
-version = "0.0.1"
-dependencies = [
- "png",
- "pollster",
- "thiserror 2.0.21",
- "tracing",
- "unicode-width",
- "utrr-font",
- "utrr-term",
- "utrr-ui",
- "wgpu",
-]
-
-[[package]]
-name = "utrr-shell"
-version = "0.0.1"
-
-[[package]]
-name = "utrr-term"
-version = "0.0.1"
-dependencies = [
- "dhat",
- "lz4_flex",
- "tracing",
- "unicode-width",
- "vte",
-]
-
-[[package]]
-name = "utrr-ui"
-version = "0.0.1"
 
 [[package]]
 name = "version_check"

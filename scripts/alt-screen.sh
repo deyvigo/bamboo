@@ -1,6 +1,6 @@
 #!/bin/sh
 # Enters and leaves the alternate screen the way vim, less and man do. Run it inside
-# uTrr; each step says what you should see, and Enter moves on.
+# Bamboo; each step says what you should see, and Enter moves on.
 #   scripts/alt-screen.sh
 
 esc=$(printf '\033')

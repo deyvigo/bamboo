@@ -6,7 +6,7 @@ En H1.1, `on_exit` se llamaba cuando el hilo lector veía EOF en el maestro, es 
 - `Drop` hacía `kill` (SIGKILL) solo al proceso de la shell. Una shell interactiva que muere por SIGKILL no avisa a sus trabajos, que se quedan huérfanos.
 
 ## Detección del fin: un hilo que espera al hijo
-`Pty::spawn` mueve el `Child` a un hilo `utrr-pty-waiter` que llama a `child.wait()` (bloquea en el kernel, sin CPU). Al volver:
+`Pty::spawn` mueve el `Child` a un hilo `bamboo-pty-waiter` que llama a `child.wait()` (bloquea en el kernel, sin CPU). Al volver:
 1. Marca el estado compartido como terminado y despierta con una `Condvar` a quien espere (el `Drop`).
 2. Llama a `on_exit(status)`; el estado es `None` solo si `wait` falla (por ejemplo, `ECHILD`).
 
@@ -41,7 +41,7 @@ killpg(pid, SIGKILL), ignorando ESRCH  ← lo que haya quedado en el grupo de la
 - **Limpieza de trabajos**: con el `Drop` anterior (solo `SIGKILL` al proceso de la shell) fallan los dos tests de limpieza; con el nuevo pasan. Se comprobó con una mutación del código en cada cambio de los tests.
 - **Cerrar el maestro antes de señalar (hangup del kernel)**: se probó haciendo que el hilo lector sondee con `poll` sobre el maestro y una tubería de aviso, para poder soltar su copia del descriptor y cerrar el terminal. Con el mismo reposo previo al cierre, el resultado fue idéntico al de solo señales (15/15 desde 2 ms en ambos), y la zsh interactiva falla igual si se cierra en el instante exacto del prompt. No aporta nada medible, añade dos funciones de `rustix` y una tubería, y se descartó.
 - **Orden de la salida y del aviso de fin**: `on_exit` puede adelantarse a los últimos bytes de salida, así que los tests esperan primero a la salida. También esperan al prompt antes de teclear en un `sh` interactivo, porque lo tecleado antes de que arranque se pierde (fallaba una de cada ~150 ejecuciones, y más bajo carga).
-- **Estabilidad**: los tests de `utrr-pty` pasan 200/200 sin carga y 80/80 con 8 bucles de CPU ocupando la máquina.
+- **Estabilidad**: los tests de `bamboo-pty` pasan 200/200 sin carga y 80/80 con 8 bucles de CPU ocupando la máquina.
 
 ## `Cmd+Q` y señales
 `Cmd+Q` y las señales (`SIGTERM`) pueden terminar el proceso sin ejecutar los destructores, de modo que la secuencia de `Drop` no corre. Aun así el kernel cierra el maestro y envía `SIGHUP` al grupo en primer plano; una zsh interactiva, al recibirlo, lo reenvía a sus trabajos. Se comprueba con una prueba de la aplicación real (ver la spec). El comportamiento de cierre propio de macOS llega en H12.5.

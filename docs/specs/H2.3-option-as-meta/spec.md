@@ -21,15 +21,15 @@ Un ajuste `macos-option-as-alt` decide si `option` envía Meta (`ESC` seguido de
 - **R4** Si hay un `option` Meta pulsado, `shift` se respeta (`option+B` envía `ESC B`) y `ctrl` también (`ctrl+option+b` envía `ESC` seguido de `Ctrl+B`).
 - **R5** `option` combinado con `cmd` no envía nada, como el resto de combinaciones con `cmd`.
 - **R6** Las flechas, `Backspace`, `Enter`, `Tab` y `Escape` no cambian con el ajuste.
-- **R7** La decisión de qué teclas son Meta (valor del ajuste y qué teclas `option` están pulsadas) vive en `utrr-input` como una función pura, sin depender de la librería de ventanas. La aplicación le dice a la ventana qué `option` no debe componer.
+- **R7** La decisión de qué teclas son Meta (valor del ajuste y qué teclas `option` están pulsadas) vive en `bamboo-input` como una función pura, sin depender de la librería de ventanas. La aplicación le dice a la ventana qué `option` no debe componer.
 
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `false` no cambia nada | R1, R2 | Tests de `utrr-input`: con `false` ninguna combinación es Meta y el texto compuesto pasa tal cual; manual: `option+1` escribe `\|` | Pasa (tests de `utrr-input`; comprobado a mano en la ventana real) |
-| `left`, `right` y `true` eligen la tecla | R1, R3, R7 | Tests de `utrr-input` de la tabla de valores × `option` izquierdo/derecho/ambos | Pasa (tests de `utrr-input`) |
-| Meta envía `ESC` + carácter | R3, R4 | Tests de `utrr-input`: `ESC b`, `ESC B`, `ESC` + `Ctrl+B`, y texto de varios bytes | Pasa (tests de `utrr-input`) |
-| `cmd` y las teclas con nombre no cambian | R5, R6 | Tests de `utrr-input` que ya existen más uno nuevo para `cmd`+`option` | Pasa (tests de `utrr-input`) |
+| `false` no cambia nada | R1, R2 | Tests de `bamboo-input`: con `false` ninguna combinación es Meta y el texto compuesto pasa tal cual; manual: `option+1` escribe `\|` | Pasa (tests de `bamboo-input`; comprobado a mano en la ventana real) |
+| `left`, `right` y `true` eligen la tecla | R1, R3, R7 | Tests de `bamboo-input` de la tabla de valores × `option` izquierdo/derecho/ambos | Pasa (tests de `bamboo-input`) |
+| Meta envía `ESC` + carácter | R3, R4 | Tests de `bamboo-input`: `ESC b`, `ESC B`, `ESC` + `Ctrl+B`, y texto de varios bytes | Pasa (tests de `bamboo-input`) |
+| `cmd` y las teclas con nombre no cambian | R5, R6 | Tests de `bamboo-input` que ya existen más uno nuevo para `cmd`+`option` | Pasa (tests de `bamboo-input`) |
 | Funciona en la ventana real | R2, R3 | Manual con la constante en `left`: `option` izquierdo + `b`/`f` mueve por palabras en zsh y el derecho escribe `\|`; y con la constante en `false`, `option+1` escribe `\|` | Pasa (comprobado por el usuario con `None` y con `Left`) |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 

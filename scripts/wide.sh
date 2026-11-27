@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prints wide characters (CJK, emoji), symbols and Nerd Font icons, to try the double
-# width and the fallback fonts without having to type or paste them. Run it inside uTrr.
+# width and the fallback fonts without having to type or paste them. Run it inside Bamboo.
 #   scripts/wide.sh
 #
 # Every line that has "|" marks puts them at the same column in both lines of a pair:

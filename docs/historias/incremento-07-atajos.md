@@ -31,7 +31,7 @@ Como usuario, quiero enviar texto arbitrario con un atajo.
 
 ### H7.5 Introspección
 Como usuario, quiero listar las acciones y los atajos activos.
-- **CA**: `utrr +list-actions` y `utrr +list-keybinds` imprimen la lista vigente.
+- **CA**: `bamboo +list-actions` y `bamboo +list-keybinds` imprimen la lista vigente.
 
 ### H7.6 Abrir la configuración
 Como usuario, quiero abrir el archivo de configuración con `cmd+,`.

@@ -22,7 +22,7 @@ Los errores y los conflictos se avisan como el resto de la configuración (en el
 keybind = cmd+foo=copy     →  `keybind`: unknown key `foo` in `cmd+foo=copy`
 keybind = cmd+j=copi       →  `keybind`: unknown action `copi`; did you mean `copy`? in `cmd+j=copi`
 keybind = cmd+j=copy
-keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at utrr.conf:12; `paste` replaces it
+keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at bamboo.conf:12; `paste` replaces it
 ```
 
 Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
@@ -37,7 +37,7 @@ Los atajos habituales de edición de texto en macOS (como `cmd+backspace`) funci
 
 ## Secuencias
 
-Una secuencia es un atajo de varios pasos, como `ctrl+a>c`. Al pulsar el primer paso uTrr **espera** el siguiente, y la tecla no llega al programa.
+Una secuencia es un atajo de varios pasos, como `ctrl+a>c`. Al pulsar el primer paso Bamboo **espera** el siguiente, y la tecla no llega al programa.
 
 - **Espera**: `keybind-sequence-timeout` (defecto `1000ms`; `500ms`, `2s`; de `0` a `60s`) es la espera máxima **entre pasos**: cada paso la renueva. `0` no tiene plazo: la secuencia espera hasta otra tecla o `escape`.
 - **Indicador**: mientras hay una secuencia pendiente, un aviso abajo a la derecha de la ventana muestra los pasos pulsados: `ctrl+a …`. Desaparece al acabar la secuencia. Ver [Avisos](#avisos).
@@ -137,7 +137,7 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 - Los clics deben ir en la misma celda y a menos de 400 ms uno del otro; el cuarto vuelve a empezar.
 - Una palabra son letras, dígitos y `_-.~/:@%+#`, así que una ruta, una URL corta o un `--flag` se seleccionan de un doble clic.
 - Arrastrar por encima o por debajo del texto desplaza la vista una fila por cada movimiento del ratón (solo en la pantalla principal), y la selección sigue creciendo. La selección está anclada a las líneas, no a la pantalla: sigue sobre su texto aunque llegue salida nueva o te desplaces por el historial.
-- Con el ratón reportado (`vim` con `mouse=a`, `htop`), el arrastre va a la aplicación; con `shift` pulsado selecciona uTrr.
+- Con el ratón reportado (`vim` con `mouse=a`, `htop`), el arrastre va a la aplicación; con `shift` pulsado selecciona Bamboo.
 
 **Teclado:**
 
@@ -187,10 +187,10 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 
 ## Listar acciones y atajos
 
-`utrr +list-actions` imprime las acciones que se pueden poner en un atajo, una por línea y con lo que hacen. Las que aún no hacen nada salen marcadas «(not available yet)» y las de desplazamiento «(main screen only)». No lee la configuración.
+`bamboo +list-actions` imprime las acciones que se pueden poner en un atajo, una por línea y con lo que hacen. Las que aún no hacen nada salen marcadas «(not available yet)» y las de desplazamiento «(main screen only)». No lee la configuración.
 
 ```
-$ utrr +list-actions
+$ bamboo +list-actions
 copy                Copies the selection to the clipboard
 paste               Pastes the clipboard
 …
@@ -198,10 +198,10 @@ send_text:<text>    Writes <text> to the shell, with \xNN, \n, \r, \t and \\ esc
 unbind              Leaves the shortcut without an action, so the key goes to the program
 ```
 
-`utrr +list-keybinds` imprime los atajos activos, los que usaría la ventana: los de por defecto de la plataforma con tus líneas `keybind` aplicadas encima. Con `--default` imprime solo los de por defecto, sin leer el archivo. Los avisos de la configuración van a la salida de errores.
+`bamboo +list-keybinds` imprime los atajos activos, los que usaría la ventana: los de por defecto de la plataforma con tus líneas `keybind` aplicadas encima. Con `--default` imprime solo los de por defecto, sin leer el archivo. Los avisos de la configuración van a la salida de errores.
 
 ```
-$ utrr +list-keybinds
+$ bamboo +list-keybinds
 cmd+c            copy
 ctrl+a>c         copy
 cmd+v            paste
@@ -209,7 +209,7 @@ cmd+v            paste
 cmd+backspace    send_text:\x15
 ```
 
-- Los atajos van **agrupados por acción**, en el orden de la tabla de arriba (los `send_text` al final), y dentro de cada acción por orden alfabético. Para buscar una tecla: `utrr +list-keybinds | grep cmd+k`.
+- Los atajos van **agrupados por acción**, en el orden de la tabla de arriba (los `send_text` al final), y dentro de cada acción por orden alfabético. Para buscar una tecla: `bamboo +list-keybinds | grep cmd+k`.
 - Atajo y acción salen en forma canónica: cada línea es un `keybind` cambiando los espacios por `=` (`keybind = ctrl+a>c=copy`).
 - Las acciones de incrementos futuros no salen en ninguna de las dos listas: se aceptan en el `.conf` y no hacen nada.
 

@@ -4,19 +4,19 @@ Enlaces: [spec](spec.md), [H0.2](../H0.2-native-window/diseno.md#pantalla-comple
 
 ## Dónde se engancha
 ```
-utrr-input  Action::ToggleFullscreen                                       R1
+bamboo-input  Action::ToggleFullscreen                                       R1
             ACTIONS: ("toggle_fullscreen", …, "Enters or leaves full screen"), fuera de LATER_ACTIONS   R1
             Keybinds::defaults: (cmd+ctrl+f, Some(f11), ToggleFullscreen)  R2
-utrr-app    Gui::apply_action: toggle_fullscreen()                         R4
+bamboo-app    Gui::apply_action: toggle_fullscreen()                         R4
             appearance::pin_frames_to_top_left (al crear la ventana)       R9
 ```
 
-## `utrr-input`
+## `bamboo-input`
 - La fila de por defecto usa el segundo campo (el atajo de Linux explícito) que ya existe para `open_config`: `(Trigger::new(Char('f'), CMD | CTRL), Some(Trigger::new(Function(11), NONE)), ToggleFullscreen)`.
 - `main_screen_only` no cambia (la acción no está en su lista).
 - El rango de `ACTIONS` (H7.5) la coloca entre `reset_font_size` y `open_config`.
 
-## `utrr-app`
+## `bamboo-app`
 - `apply_action` añade `Action::ToggleFullscreen => self.toggle_fullscreen()`:
   ```rust
   let next = match self.window.fullscreen() {

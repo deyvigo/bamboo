@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prints box drawing, block elements and Powerline separators, to check that they fit
-# the cell and join without gaps. Run it inside uTrr.
+# the cell and join without gaps. Run it inside Bamboo.
 #   scripts/boxes.sh
 #
 # Look for: no gaps or bites in the lines and corners, the double lines joining as in

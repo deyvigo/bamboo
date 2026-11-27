@@ -10,8 +10,8 @@ Ventana, winit y wgpu (H0.2). Medición de RSS (requiere ventana, H0.2).
 
 ## Requisitos
 - **R1** Workspace en la raíz con `members = ["crates/*"]`, edición 2024 y configuración compartida (`workspace.package`, `workspace.lints`).
-- **R2** Existen `utrr-app`, `utrr-config`, `utrr-term`, `utrr-pty`, `utrr-font`, `utrr-render`, `utrr-ui`, `utrr-input`, `utrr-shell` y `utrr-bench`; los no usados solo tienen documentación de propósito.
-- **R3** `utrr-app` produce el binario `utrr`, que por ahora termina con código 0.
+- **R2** Existen `bamboo-app`, `bamboo-config`, `bamboo-term`, `bamboo-pty`, `bamboo-font`, `bamboo-render`, `bamboo-ui`, `bamboo-input`, `bamboo-shell` y `bamboo-bench`; los no usados solo tienen documentación de propósito.
+- **R3** `bamboo-app` produce el binario `bamboo`, que por ahora termina con código 0.
 - **R4** Perfil `release`: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
 - **R5** CI en macOS que ejecuta `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace`.
 

@@ -1,17 +1,17 @@
 # Integración con zsh
 
-Objetivo: que zsh se comporte exactamente igual que siempre (plugins, temas, prompts complejos) y que además comparta con uTrr información útil como el directorio actual y el resultado de cada comando.
+Objetivo: que zsh se comporte exactamente igual que siempre (plugins, temas, prompts complejos) y que además comparta con Bamboo información útil como el directorio actual y el resultado de cada comando.
 
 ## Entorno
 
-uTrr lanza `zsh -l` (shell de login) y define:
+Bamboo lanza `zsh -l` (shell de login) y define:
 
 | Variable | Valor |
 |---|---|
-| `TERM` | `xterm-256color` (o `utrr` si el terminfo propio está instalado en `~/.terminfo`) |
+| `TERM` | `xterm-256color` (o `bamboo` si el terminfo propio está instalado en `~/.terminfo`) |
 | `COLORTERM` | `truecolor` |
-| `TERM_PROGRAM` | `utrr` |
-| `TERM_PROGRAM_VERSION` | versión de uTrr |
+| `TERM_PROGRAM` | `bamboo` |
+| `TERM_PROGRAM_VERSION` | versión de Bamboo |
 | `LANG` | el heredado; `en_US.UTF-8` si no hay ninguno |
 
 ## Compatibilidad necesaria para los plugins
@@ -30,10 +30,10 @@ Plugins y temas contemplados: oh-my-zsh, zinit, powerlevel10k (incluido *instant
 
 Con `shell-integration = auto` o `zsh`:
 
-1. uTrr guarda el valor real de `ZDOTDIR` del usuario en una variable propia.
+1. Bamboo guarda el valor real de `ZDOTDIR` del usuario en una variable propia.
 2. Apunta `ZDOTDIR` a `shell-integration/zsh/`.
 3. El `.zshenv` de ese directorio restaura el `ZDOTDIR` original, carga los archivos del usuario y registra los hooks.
-4. El `.zshrc` y los plugins del usuario se cargan **intactos y una sola vez**. uTrr nunca modifica los archivos del usuario.
+4. El `.zshrc` y los plugins del usuario se cargan **intactos y una sola vez**. Bamboo nunca modifica los archivos del usuario.
 
 ## Hooks y secuencias emitidas
 
@@ -61,5 +61,5 @@ Se registran en `precmd` y `preexec`:
 Con `shell-integration = none`, la inyección se desactiva. Para activar solo los hooks, añadir al `.zshrc`:
 
 ```zsh
-source "$UTRR_RESOURCES/shell-integration/zsh/utrr.zsh"
+source "$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh"
 ```

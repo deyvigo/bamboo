@@ -1,6 +1,6 @@
 # Incremento 11 — Comodidades
 
-**Demo**: buscar en la salida, abrir una URL con `cmd+clic`, cerrar uTrr y reabrirlo con todo restaurado.
+**Demo**: buscar en la salida, abrir una URL con `cmd+clic`, cerrar Bamboo y reabrirlo con todo restaurado.
 
 **Depende de**: incremento 10.
 
@@ -17,7 +17,7 @@ Como usuario, quiero que las URLs sean clicables.
 - **CA**: soporte de hipervínculos OSC 8.
 
 ### H11.3 Restaurar estado
-Como usuario, quiero que al reabrir uTrr se restauren mis ventanas y pestañas.
+Como usuario, quiero que al reabrir Bamboo se restauren mis ventanas y pestañas.
 - **CA**: con `window-save-state = always` se restauran ventanas, pestañas, directorios, visibilidad, lado y ancho de la barra lateral.
 - **CA**: con `never` no se guarda nada.
 

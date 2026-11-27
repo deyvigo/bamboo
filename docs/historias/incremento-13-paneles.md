@@ -21,4 +21,4 @@ Como usuario, quiero que cada panel cuente como una pestaña en el presupuesto d
 - **CA**: cada panel adicional ≤ 2 MB; los paneles no visibles no mantienen buffers de render.
 
 ## Control de memoria
-- Verificar con `utrr-bench` abriendo y cerrando paneles repetidamente.
+- Verificar con `bamboo-bench` abriendo y cerrando paneles repetidamente.

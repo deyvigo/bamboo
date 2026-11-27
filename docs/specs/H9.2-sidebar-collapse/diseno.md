@@ -4,15 +4,15 @@ Enlaces: [spec](spec.md), [H9.1](../H9.1-window-list/diseno.md).
 
 ## Dónde se engancha
 ```
-utrr-ui      SidebarWidth { current, target, from, start }: anima el ancho en points      R6 a R10
+bamboo-ui      SidebarWidth { current, target, from, start }: anima el ancho en points      R6 a R10
              (pura, con el instante dado); SIDEBAR_MARGIN_PT = 4; sidebar_edge_hit
-utrr-input   Action::ToggleSidebar ("toggle_sidebar"), cmd+shift+b / ctrl+shift+b          R6
-utrr-config  sidebar-animation (duración, 150ms)                                             R7
-utrr-render  set_sidebar(width_pt) ya existe; set_title_buttons(width_pt): la reserva de R5  R5
-utrr-app     sidebar: SidebarWidth; toggle, arrastre, cursor, un solo resize al final        R6 a R10
+bamboo-input   Action::ToggleSidebar ("toggle_sidebar"), cmd+shift+b / ctrl+shift+b          R6
+bamboo-config  sidebar-animation (duración, 150ms)                                             R7
+bamboo-render  set_sidebar(width_pt) ya existe; set_title_buttons(width_pt): la reserva de R5  R5
+bamboo-app     sidebar: SidebarWidth; toggle, arrastre, cursor, un solo resize al final        R6 a R10
 ```
 
-## Ancho animado (`utrr-ui`)
+## Ancho animado (`bamboo-ui`)
 - `SidebarWidth::new(max)`: desplegada al máximo. `value(now)`, `target()`, `animating(now)`.
 - `animate_to(width, now, duration)`: desde el valor de ahora hasta `width`; con duración 0, salta. Curva `1 − (1 − t)³`.
 - `set(width)`: salta sin animar (el arrastre). `expanded`: el último ancho por encima del mínimo, el que recupera el toggle.

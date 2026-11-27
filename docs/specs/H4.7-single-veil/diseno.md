@@ -18,4 +18,4 @@ Contenido: `1 - (1 - a)²`. Barra: `a`.
 
 ## Alternativas descartadas
 - **Dibujar bajo la barra** (`fullsize_content_view`): ver la decisión 1 de la spec.
-- **Poner el color de la ventana transparente y pintar la barra aparte:** la barra la pinta el sistema, no uTrr.
+- **Poner el color de la ventana transparente y pintar la barra aparte:** la barra la pinta el sistema, no Bamboo.

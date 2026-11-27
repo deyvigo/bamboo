@@ -10,10 +10,10 @@
 Como desarrollador, quiero un workspace Cargo con los crates base y CI para iterar con seguridad.
 - **CA**: `cargo build` y `cargo test` pasan en macOS.
 - **CA**: la CI ejecuta `cargo fmt --check`, `clippy -D warnings` y `test`, y está en verde.
-- **CA**: existen los crates `utrr-app`, `utrr-config`, `utrr-term`, `utrr-pty`, `utrr-font`, `utrr-render`, `utrr-ui`, `utrr-input`, `utrr-shell` y `utrr-bench` (los no usados aún, vacíos).
+- **CA**: existen los crates `bamboo-app`, `bamboo-config`, `bamboo-term`, `bamboo-pty`, `bamboo-font`, `bamboo-render`, `bamboo-ui`, `bamboo-input`, `bamboo-shell` y `bamboo-bench` (los no usados aún, vacíos).
 
 ### H0.2 Ventana nativa
-Como usuario, quiero abrir uTrr y ver una ventana con fondo de color que respete HiDPI y se pueda redimensionar.
+Como usuario, quiero abrir Bamboo y ver una ventana con fondo de color que respete HiDPI y se pueda redimensionar.
 - **CA**: ventana creada con winit y superficie wgpu (Metal).
 - **CA**: el contenido es nítido en pantallas Retina y se actualiza al mover la ventana entre pantallas con distinto factor de escala.
 - **CA**: cerrar la ventana termina el proceso con código 0 y sin errores.

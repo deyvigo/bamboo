@@ -3,7 +3,7 @@
 Enlaces: [spec](spec.md), [arquitectura.md](../../arquitectura.md), [memoria.md](../../memoria.md), [H6.1](../H6.1-scrolling/diseno.md), [H6.2](../H6.2-selection-clipboard/diseno.md).
 
 ## Dónde se engancha
-Todo está en `crates/utrr-term/src/history.rs`; el resto del terminal sigue llamando a la misma API.
+Todo está en `crates/bamboo-term/src/history.rs`; el resto del terminal sigue llamando a la misma API.
 
 ```
 History (pub(crate))                              antes                      ahora
@@ -12,8 +12,8 @@ History (pub(crate))                              antes                      aho
   len / cap / discarded / clear / set_cap         igual                      cuentan filas, no bloques
   set_limit(bytes) / bytes() / release_cache()    nuevo                      R5, R7, R3
 Terminal                                          set_scrollback_lines       + set_scrollback_limit, history_bytes
-utrr-config   scrollback-limit (tamaño)           PENDING                    Config.scrollback_limit: u64 bytes
-utrr-app      Settings.scrollback_limit           —                          set_scrollback_limit junto a set_scrollback_lines
+bamboo-config   scrollback-limit (tamaño)           PENDING                    Config.scrollback_limit: u64 bytes
+bamboo-app      Settings.scrollback_limit           —                          set_scrollback_limit junto a set_scrollback_lines
 ```
 
 ## El almacén

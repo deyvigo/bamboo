@@ -4,17 +4,17 @@ Enlaces: [spec](spec.md), [H8.8](../H8.8-tab-bar-style/diseno.md) (pipeline de l
 
 ## Dónde se engancha
 ```
-utrr-ui      SidebarBar { width, height, top, cell, scale }; Sidebar::layout(count,   R5 a R9
+bamboo-ui      SidebarBar { width, height, top, cell, scale }; Sidebar::layout(count,   R5 a R9
              bar) → Sidebar { entries: Vec<Rect>, new_window: Option<Rect> };
              hit(x, y) → Entry(i) | NewWindow
-utrr-input   Action::NewWorkspace ("new_workspace"), cmd+n / ctrl+shift+n         R10
-utrr-render  GridRenderer::set_sidebar(width_pt), set_sidebar_entries(&[SidebarEntry],  R5 a R8
+bamboo-input   Action::NewWorkspace ("new_workspace"), cmd+n / ctrl+shift+n         R10
+bamboo-render  GridRenderer::set_sidebar(width_pt), set_sidebar_entries(&[SidebarEntry],  R5 a R8
              active), set_sidebar_hover; la barra de pestañas y el grid se corren
              `sidebar_width()` a la derecha
-utrr-app     windows: Tabs<WindowSlot>; WindowSlot { tabs: Tabs<Session> }  R1 a R4, R10, R11
+bamboo-app     windows: Tabs<WindowSlot>; WindowSlot { tabs: Tabs<Session> }  R1 a R4, R10, R11
 ```
 
-## Disposición (`utrr-ui`)
+## Disposición (`bamboo-ui`)
 - `margin = 6 pt`, `gap = 4 pt`, `pad = 6 pt` (dentro de la entrada, arriba y abajo).
 - Alto de una entrada y del `+`: el de una pestaña (`SidebarBar::entry`, que el renderer calcula con la misma función que las pestañas: la barra menos `BAR_INSET_PT` arriba y abajo). El texto va centrado en vertical.
 - Entrada `i`: `[margin, top + i × (alto + gap), width − 2 × margin, alto]`.
@@ -26,7 +26,7 @@ utrr-app     windows: Tabs<WindowSlot>; WindowSlot { tabs: Tabs<Session> }  R1 a
 - Las entradas y el `+` van al mismo búfer de instancias de la barra, después de las de la barra de pestañas: `RectShape` con radio `6 pt` y `TextRun` con su propia fila (`TextRun::y`).
   - Activa: relleno `active` (el fondo del terminal), borde `border`. Inactiva: relleno `bar` (la zona de pestañas), sin borde; con hover, borde `border`.
   - La carpeta (`SidebarEntry::folder`) en `text` en la activa y en `dim` en las demás, cortada con `fit_cells` al ancho de la entrada menos `2 × pad`.
-- `Session::folder` se rehace en `make_title` con `folder_name(cwd, home)` (`utrr-ui`); un cambio de carpeta refresca la barra aunque el título no cambie.
+- `Session::folder` se rehace en `make_title` con `folder_name(cwd, home)` (`bamboo-ui`); un cambio de carpeta refresca la barra aunque el título no cambie.
 - La barra lateral marca la barra sucia; sin entradas (o con ancho 0) no se dibuja nada.
 
 ## Aplicación

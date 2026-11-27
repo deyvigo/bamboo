@@ -4,8 +4,8 @@
 | Estado | Dónde | Por qué |
 |---|---|---|
 | Forma y parpadeo pedidos por la shell | `Terminal` | Es estado de la sesión: lo cambia DECSCUSR y no depende de la ventana. |
-| Fase de parpadeo (encendido o apagado) y foco | `utrr-app`, pasados al `Renderer` | Es estado de la ventana: dos ventanas con la misma sesión parpadearían por separado y el foco es de la ventana, no de la shell. |
-| Reloj del parpadeo | `utrr-app`, un tipo pequeño y puro | Recibe instantes como argumento, así que se prueba sin esperar. |
+| Fase de parpadeo (encendido o apagado) y foco | `bamboo-app`, pasados al `Renderer` | Es estado de la ventana: dos ventanas con la misma sesión parpadearían por separado y el foco es de la ventana, no de la shell. |
+| Reloj del parpadeo | `bamboo-app`, un tipo pequeño y puro | Recibe instantes como argumento, así que se prueba sin esperar. |
 
 La fase **no** va en `Terminal`: el hilo lector tendría que despertarse y bloquear el terminal cada 530 ms, y el *damage* del terminal mezclaría eventos de la shell con eventos de la interfaz.
 

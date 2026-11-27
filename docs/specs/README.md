@@ -1,6 +1,6 @@
 # Specs (SDD ligero)
 
-uTrr se desarrolla con **desarrollo guiado por especificación**: la spec se escribe y se revisa antes del código, y cada criterio de aceptación (CA) se enlaza a una verificación concreta.
+Bamboo se desarrolla con **desarrollo guiado por especificación**: la spec se escribe y se revisa antes del código, y cada criterio de aceptación (CA) se enlaza a una verificación concreta.
 
 ## Flujo
 

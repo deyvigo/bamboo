@@ -9,15 +9,15 @@ Centralizadas en `[workspace.dependencies]`:
 | `wgpu` | `30` | `default-features = false`, `features = ["std", "parking_lot", "metal"]`. Sin `wgsl` por ahora (no hay shaders); se añade cuando se necesite. |
 | `pollster` | `1` | Bloquea sobre `request_adapter` / `request_device` sin runtime async, coherente con "sin runtime async". |
 | `tracing`, `tracing-subscriber` | — | Logs de arranque, tamaño y escala. |
-| `anyhow` / `thiserror` | — | `thiserror` en `utrr-render` (errores tipados), `anyhow` en `utrr-app`. |
+| `anyhow` / `thiserror` | — | `thiserror` en `bamboo-render` (errores tipados), `anyhow` en `bamboo-app`. |
 
 ## Reparto de responsabilidades
-- **`utrr-render`**: `Renderer` (instancia, superficie, dispositivo, cola y configuración).
+- **`bamboo-render`**: `Renderer` (instancia, superficie, dispositivo, cola y configuración).
   - `Renderer::new(window)` crea la superficie sobre `Arc<Window>` y elige un formato **no sRGB**.
   - `resize(width, height)` reconfigura solo si ambos son > 0.
   - `render(clear)` limpia con el color y presenta; reconfigura y reintenta si la superficie está `Outdated`/`Lost`, y omite el frame si está `Occluded`/`Timeout`.
   - `Rgb` y su conversión a `wgpu::Color`, con tests.
-- **`utrr-app`**: `ApplicationHandler` de winit 0.30. Crea la ventana en `resumed`, delega en el renderer y gestiona `CloseRequested`, `Resized`, `ScaleFactorChanged` y `RedrawRequested`.
+- **`bamboo-app`**: `ApplicationHandler` de winit 0.30. Crea la ventana en `resumed`, delega en el renderer y gestiona `CloseRequested`, `Resized`, `ScaleFactorChanged` y `RedrawRequested`.
 
 ## Decisiones
 - **Píxeles físicos**: el tamaño de la superficie siempre sale de `window.inner_size()`. Tanto `Resized` como `ScaleFactorChanged` releen `inner_size()` y reconfiguran; `Renderer::resize` ignora la llamada si el tamaño no cambió, así que el doble evento no reconfigura dos veces.

@@ -31,15 +31,15 @@ Las aplicaciones a pantalla completa (`vim`, `less`, `man`, `htop`) piden una se
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `?1049` entra y sale sin perder la principal ni el cursor | R1, R7 | Tests de `utrr-term`: contenido de la principal intacto tras dibujar en la alternativa, cursor, estilo, DECOM y espera de ajuste restaurados, región restablecida | Pasa (tests de `utrr-term`) |
-| `?1047`, `?47` y `?1048` | R2, R3 | Tests de `utrr-term`: entran y salen sin tocar el cursor guardado; `?1048` guarda y restaura | Pasa (tests de `utrr-term`) |
-| Cada entrada es una pantalla en blanco | R4 | Test de `utrr-term`: lo dibujado en una entrada no aparece en la siguiente | Pasa (test de `utrr-term`) |
-| Cursor guardado por pantalla | R5 | Test de `utrr-term`: `ESC 7` dentro de la alternativa no cambia lo que restaura `?1049 l` | Pasa (tests de `utrr-term`; falla si se comparte el cursor guardado) |
-| Entradas y salidas repetidas | R6 | Tests de `utrr-term`: entrar dos veces o salir sin haber entrado no cambian nada | Pasa (test de `utrr-term`) |
-| Redimensionar y reiniciar | R8, R9 | Tests de `utrr-term`: redimensionar con la alternativa activa y salir, y `ESC c` | Pasa (tests de `utrr-term`, incluido reducir con el cursor guardado en una fila que desaparecería) |
-| Redibujado | R10 | Test de `utrr-term` sobre `damaged_rows` y sobre `alternate_screen()` | Pasa (tests de `utrr-term`) |
+| `?1049` entra y sale sin perder la principal ni el cursor | R1, R7 | Tests de `bamboo-term`: contenido de la principal intacto tras dibujar en la alternativa, cursor, estilo, DECOM y espera de ajuste restaurados, región restablecida | Pasa (tests de `bamboo-term`) |
+| `?1047`, `?47` y `?1048` | R2, R3 | Tests de `bamboo-term`: entran y salen sin tocar el cursor guardado; `?1048` guarda y restaura | Pasa (tests de `bamboo-term`) |
+| Cada entrada es una pantalla en blanco | R4 | Test de `bamboo-term`: lo dibujado en una entrada no aparece en la siguiente | Pasa (test de `bamboo-term`) |
+| Cursor guardado por pantalla | R5 | Test de `bamboo-term`: `ESC 7` dentro de la alternativa no cambia lo que restaura `?1049 l` | Pasa (tests de `bamboo-term`; falla si se comparte el cursor guardado) |
+| Entradas y salidas repetidas | R6 | Tests de `bamboo-term`: entrar dos veces o salir sin haber entrado no cambian nada | Pasa (test de `bamboo-term`) |
+| Redimensionar y reiniciar | R8, R9 | Tests de `bamboo-term`: redimensionar con la alternativa activa y salir, y `ESC c` | Pasa (tests de `bamboo-term`, incluido reducir con el cursor guardado en una fila que desaparecería) |
+| Redibujado | R10 | Test de `bamboo-term` sobre `damaged_rows` y sobre `alternate_screen()` | Pasa (tests de `bamboo-term`) |
 | La pantalla alternativa se libera al salir | R4 | Test de `dhat`: la memoria viva sube en una rejilla al entrar, vuelve al valor anterior al salir, y 1 000 ciclos no la hacen crecer | Pasa (test de `dhat`: entrar suma una rejilla de 60×200, salir devuelve la memoria y 1 000 ciclos no la hacen crecer; falla si se fuga la rejilla) |
-| Se ve en la ventana real | R1, R2 | `scripts/alt-screen.sh`, y `less`, `man` y `vim` en uTrr: al salir vuelve la shell tal como estaba | Pasa (comprobado por el usuario con `scripts/alt-screen.sh` y `less`: al salir con `q` vuelve la shell con su estado anterior) |
+| Se ve en la ventana real | R1, R2 | `scripts/alt-screen.sh`, y `less`, `man` y `vim` en Bamboo: al salir vuelve la shell tal como estaba | Pasa (comprobado por el usuario con `scripts/alt-screen.sh` y `less`: al salir con `q` vuelve la shell con su estado anterior) |
 | Memoria con `vim` | R4 | `footprint` con `vim` abierto y tras cerrarlo, registrado en [memoria.md](../../memoria.md) | Pasa (registrado en memoria.md con `less` en lugar de `vim`: 78 MB con foco y 36 MB sin foco; pico de 126 MB sin explicar) |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
