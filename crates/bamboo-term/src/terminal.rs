@@ -2,8 +2,11 @@ use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
 mod selection;
+mod unsupported;
 
 pub use selection::{SelectionKind, SelectionMove};
+
+use unsupported::Seq;
 
 use crate::history::History;
 use crate::keyboard::KeyboardStack;
@@ -203,6 +206,11 @@ pub struct Terminal {
     allow_column_mode: bool,
     /// DECSCNM: the default text and background colors are drawn swapped.
     reverse_screen: bool,
+    /// `?2026`: the program is in the middle of a synchronized update.
+    synchronized: bool,
+    /// The private modes kept by XTSAVE, with their state. At most one entry per mode
+    /// DECRQM reports.
+    saved_modes: Vec<(u16, bool)>,
     /// G0, G1 and which one is active. They belong to the terminal, not to a screen.
     charsets: Charsets,
     /// One flag per column: there is a tab stop there. Shared by both screens.
@@ -261,6 +269,8 @@ impl Terminal {
             protect_new: false,
             allow_column_mode: false,
             reverse_screen: false,
+            synchronized: false,
+            saved_modes: Vec::new(),
             charsets: Charsets::default(),
             tab_stops: default_tab_stops(cols),
             input_modes: InputModes::default(),
@@ -296,6 +306,12 @@ impl Terminal {
     /// DECSCNM: whether the default text and background colors are drawn swapped.
     pub fn reverse_screen(&self) -> bool {
         self.reverse_screen
+    }
+
+    /// `?2026`: whether the program is in the middle of a synchronized update, so what
+    /// is on the screen may be half written and should not be shown yet.
+    pub fn synchronized(&self) -> bool {
+        self.synchronized
     }
 
     /// How the program wants keys, the mouse and the focus.
@@ -930,6 +946,8 @@ impl Terminal {
         self.allow_column_mode = false;
         self.tab_stops = default_tab_stops(self.cols());
         self.reverse_screen = false;
+        self.synchronized = false;
+        self.saved_modes.clear();
         self.charsets = Charsets::default();
         self.input_modes = InputModes::default();
         self.keyboard = KeyboardStack::default();
@@ -1052,6 +1070,51 @@ impl Terminal {
             _ => return false,
         }
         true
+    }
+
+    /// DECRQM (`CSI ? Ps $ p` and `CSI Ps $ p`): replies whether the mode is set (`1`),
+    /// reset (`2`) or not known (`0`).
+    fn report_mode(&mut self, private: bool, mode: u16) {
+        let (marker, state) = if private {
+            ("?", self.private_mode_state(mode))
+        } else {
+            let state = match mode {
+                20 => Some(self.input_modes.newline),
+                _ => None,
+            };
+            ("", state)
+        };
+        let value = match state {
+            Some(true) => 1,
+            Some(false) => 2,
+            None => 0,
+        };
+        let reply = format!("\x1b[{marker}{mode};{value}$y");
+        self.reply(reply.as_bytes());
+    }
+
+    /// Whether a private mode is set, for DECRQM; `None` if it is not kept as a state.
+    /// A mode added to [`Self::set_private_mode`] is added here too.
+    fn private_mode_state(&self, mode: u16) -> Option<bool> {
+        let modes = &self.input_modes;
+        Some(match mode {
+            1 => modes.cursor_keys,
+            5 => self.reverse_screen,
+            6 => self.origin_mode,
+            7 => self.auto_wrap,
+            25 => self.cursor_visible,
+            40 => self.allow_column_mode,
+            47 | 1047 | 1049 => self.inactive.is_some(),
+            1000 => modes.mouse_level == MouseLevel::Click,
+            1002 => modes.mouse_level == MouseLevel::Drag,
+            1003 => modes.mouse_level == MouseLevel::Motion,
+            1004 => modes.focus_reporting,
+            1006 => modes.mouse_format == MouseFormat::Sgr,
+            1007 => modes.alternate_scroll,
+            2004 => modes.bracketed_paste,
+            2026 => self.synchronized,
+            _ => return None,
+        })
     }
 
     fn reply(&mut self, bytes: &[u8]) {
@@ -1268,67 +1331,120 @@ impl Terminal {
         for mode in params.iter().filter_map(|param| param.first()) {
             if *mode == 20 {
                 self.input_modes.newline = enable;
+            } else {
+                unsupported::log(&Seq::Mode {
+                    private: false,
+                    mode: *mode,
+                    enable,
+                });
             }
         }
     }
 
     fn set_private_mode(&mut self, params: &Params, enable: bool) {
-        for mode in params.iter().filter_map(|param| param.first()) {
-            match *mode {
-                6 => {
-                    self.origin_mode = enable;
-                    let row = self.origin_row();
-                    self.move_cursor(row, 0);
-                }
-                7 => {
-                    self.auto_wrap = enable;
-                    if !enable {
-                        self.pending_wrap = false;
-                    }
-                }
-                // DECCOLM: 132 or 80 columns, and a clear screen. The window does not
-                // change, so the grid is drawn clipped or with room to spare until the
-                // window is resized. Only once the program allowed it with `?40`.
-                3 if self.allow_column_mode => {
-                    self.resize(self.rows(), if enable { 132 } else { 80 });
-                    self.grid.clear(Cell::BLANK);
-                    self.scroll_top = 0;
-                    self.scroll_bottom = self.rows() - 1;
-                    self.origin_mode = false;
-                    self.move_cursor(0, 0);
-                    self.damage_all();
-                }
-                5 if enable != self.reverse_screen => {
-                    self.reverse_screen = enable;
-                    self.damage_all();
-                }
-                40 => self.allow_column_mode = enable,
-                1 => self.input_modes.cursor_keys = enable,
-                1000 => self.set_mouse_level(MouseLevel::Click, enable),
-                1002 => self.set_mouse_level(MouseLevel::Drag, enable),
-                1003 => self.set_mouse_level(MouseLevel::Motion, enable),
-                1004 => self.input_modes.focus_reporting = enable,
-                2004 => self.input_modes.bracketed_paste = enable,
-                1006 => {
-                    self.input_modes.mouse_format = if enable {
-                        MouseFormat::Sgr
-                    } else {
-                        MouseFormat::Normal
-                    }
-                }
-                1007 => self.input_modes.alternate_scroll = enable,
-                25 => {
-                    self.cursor_visible = enable;
-                    self.damage_row(self.cursor.row);
-                }
-                47 | 1047 if enable => self.enter_alternate(false),
-                47 | 1047 => self.leave_alternate(false),
-                1048 if enable => self.save_cursor(),
-                1048 => self.restore_cursor(),
-                1049 if enable => self.enter_alternate(true),
-                1049 => self.leave_alternate(true),
-                _ => {}
+        for &mode in params.iter().filter_map(|param| param.first()) {
+            self.set_one_private_mode(mode, enable);
+        }
+    }
+
+    /// XTSAVE (`CSI ? Pm s`): keeps the state of each mode that DECRQM reports, to be put
+    /// back by XTRESTORE. Saving a mode again replaces what was kept.
+    fn save_private_modes(&mut self, params: &Params) {
+        for &mode in params.iter().filter_map(|param| param.first()) {
+            let Some(state) = self.private_mode_state(mode) else {
+                unsupported::log(&Seq::Mode {
+                    private: true,
+                    mode,
+                    enable: true,
+                });
+                continue;
+            };
+            match self
+                .saved_modes
+                .iter_mut()
+                .find(|(saved, _)| *saved == mode)
+            {
+                Some(saved) => saved.1 = state,
+                None => self.saved_modes.push((mode, state)),
             }
+        }
+    }
+
+    /// XTRESTORE (`CSI ? Pm r`): sets each mode back to the state XTSAVE kept. A mode that
+    /// was never saved is left as it is.
+    fn restore_private_modes(&mut self, params: &Params) {
+        for &mode in params.iter().filter_map(|param| param.first()) {
+            let saved = self.saved_modes.iter().find(|(saved, _)| *saved == mode);
+            if let Some(&(_, state)) = saved
+                && self.private_mode_state(mode) != Some(state)
+            {
+                self.set_one_private_mode(mode, state);
+            }
+        }
+    }
+
+    fn set_one_private_mode(&mut self, mode: u16, enable: bool) {
+        match mode {
+            6 => {
+                self.origin_mode = enable;
+                let row = self.origin_row();
+                self.move_cursor(row, 0);
+            }
+            7 => {
+                self.auto_wrap = enable;
+                if !enable {
+                    self.pending_wrap = false;
+                }
+            }
+            // DECCOLM: 132 or 80 columns, and a clear screen. The window does not
+            // change, so the grid is drawn clipped or with room to spare until the
+            // window is resized. Only once the program allowed it with `?40`.
+            3 if self.allow_column_mode => {
+                self.resize(self.rows(), if enable { 132 } else { 80 });
+                self.grid.clear(Cell::BLANK);
+                self.scroll_top = 0;
+                self.scroll_bottom = self.rows() - 1;
+                self.origin_mode = false;
+                self.move_cursor(0, 0);
+                self.damage_all();
+            }
+            5 if enable != self.reverse_screen => {
+                self.reverse_screen = enable;
+                self.damage_all();
+            }
+            40 => self.allow_column_mode = enable,
+            1 => self.input_modes.cursor_keys = enable,
+            1000 => self.set_mouse_level(MouseLevel::Click, enable),
+            1002 => self.set_mouse_level(MouseLevel::Drag, enable),
+            1003 => self.set_mouse_level(MouseLevel::Motion, enable),
+            1004 => self.input_modes.focus_reporting = enable,
+            2004 => self.input_modes.bracketed_paste = enable,
+            1006 => {
+                self.input_modes.mouse_format = if enable {
+                    MouseFormat::Sgr
+                } else {
+                    MouseFormat::Normal
+                }
+            }
+            1007 => self.input_modes.alternate_scroll = enable,
+            25 => {
+                self.cursor_visible = enable;
+                self.damage_row(self.cursor.row);
+            }
+            47 | 1047 if enable => self.enter_alternate(false),
+            47 | 1047 => self.leave_alternate(false),
+            1048 if enable => self.save_cursor(),
+            1048 => self.restore_cursor(),
+            1049 if enable => self.enter_alternate(true),
+            1049 => self.leave_alternate(true),
+            2026 => self.synchronized = enable,
+            // Without `?40`, `?3` is ignored on purpose; `?5` that changes nothing too.
+            3 | 5 => {}
+            _ => unsupported::log(&Seq::Mode {
+                private: true,
+                mode,
+                enable,
+            }),
         }
     }
 }
@@ -1523,10 +1639,23 @@ impl Perform for Terminal {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        let unsupported = || {
+            unsupported::log(&Seq::Csi {
+                params,
+                intermediates,
+                action,
+            });
+        };
         if ignore {
+            unsupported();
             return;
         }
         if action == 'u' && self.keyboard_protocol(params, intermediates) {
+            return;
+        }
+        // DECRQM: whether a mode is set.
+        if action == 'p' && matches!(intermediates, b"?$" | b"$") && params.len() <= 1 {
+            self.report_mode(intermediates == b"?$", raw(params, 0));
             return;
         }
         if intermediates == b"?" {
@@ -1535,7 +1664,9 @@ impl Perform for Terminal {
                 'l' => self.set_private_mode(params, false),
                 'J' => self.erase_in_display(mode(params), true),
                 'K' => self.erase_in_line(mode(params), true),
-                _ => {}
+                's' => self.save_private_modes(params),
+                'r' => self.restore_private_modes(params),
+                _ => unsupported(),
             }
             return;
         }
@@ -1554,6 +1685,8 @@ impl Perform for Terminal {
                     self.cursor_style = style;
                     self.damage_row(self.cursor.row);
                 }
+            } else {
+                unsupported();
             }
             return;
         }
@@ -1566,8 +1699,10 @@ impl Perform for Terminal {
                         let version = format!("\x1bP>|Bamboo {}\x1b\\", env!("CARGO_PKG_VERSION"));
                         self.reply(version.as_bytes());
                     }
-                    _ => {}
+                    _ => unsupported(),
                 }
+            } else {
+                unsupported();
             }
             return;
         }
@@ -1577,12 +1712,15 @@ impl Perform for Terminal {
                 match mode(params) {
                     1 => self.protect_new = true,
                     0 | 2 => self.protect_new = false,
-                    _ => {}
+                    _ => unsupported(),
                 }
+            } else {
+                unsupported();
             }
             return;
         }
         if !intermediates.is_empty() {
+            unsupported();
             return;
         }
 
@@ -1621,8 +1759,7 @@ impl Perform for Terminal {
             's' => self.save_cursor(),
             'u' => self.restore_cursor(),
             'm' => self.select_graphic_rendition(params),
-            // Reports and the remaining modes are not supported yet.
-            _ => {}
+            _ => unsupported(),
         }
     }
 
@@ -1639,7 +1776,8 @@ impl Perform for Terminal {
         }
         // Only the queries for the default colors are answered; setting them and every
         // other OSC are ignored.
-        let [kind, b"?"] = params else {
+        let [kind @ (b"10" | b"11"), b"?"] = params else {
+            unsupported::log(&Seq::Osc { params });
             return;
         };
         let Some((foreground, background)) = self.default_colors else {
@@ -1658,12 +1796,21 @@ impl Perform for Terminal {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        let unsupported = || {
+            unsupported::log(&Seq::Esc {
+                intermediates,
+                byte,
+            });
+        };
         if ignore {
+            unsupported();
             return;
         }
         if intermediates == b"#" {
             if byte == b'8' {
                 self.screen_alignment();
+            } else {
+                unsupported();
             }
             return;
         }
@@ -1677,10 +1824,13 @@ impl Perform for Terminal {
             };
             if let Some(charset) = charset {
                 self.charsets.g[usize::from(*slot == b')')] = charset;
+            } else {
+                unsupported();
             }
             return;
         }
         if !intermediates.is_empty() {
+            unsupported();
             return;
         }
         match byte {
@@ -1699,8 +1849,19 @@ impl Perform for Terminal {
             b'c' => self.reset(),
             b'=' => self.input_modes.keypad = true,
             b'>' => self.input_modes.keypad = false,
-            _ => {}
+            // ST: the end of an OSC or a DCS, already dispatched.
+            b'\\' => {}
+            _ => unsupported(),
         }
+    }
+
+    fn hook(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
+        // No DCS is supported; its data is dropped by the parser.
+        unsupported::log(&Seq::Dcs {
+            params,
+            intermediates,
+            action,
+        });
     }
 }
 
@@ -4855,5 +5016,406 @@ mod tests {
         feed(&mut terminal, "\x1b[<u");
         assert_eq!(keyboard_flags(&terminal), 0);
         assert_eq!(replies("\x1b[>1u\x1bc\x1b[?u"), "\x1b[?0u");
+    }
+
+    // --- synchronized output (?2026) ---
+
+    #[test]
+    fn synchronized_updates_start_and_end_with_mode_2026() {
+        let mut terminal = Terminal::new(24, 80);
+        assert!(!terminal.synchronized());
+        feed(&mut terminal, "\x1b[?2026h");
+        assert!(terminal.synchronized());
+        feed(&mut terminal, "\x1b[?2026l");
+        assert!(!terminal.synchronized());
+    }
+
+    #[test]
+    fn a_reset_ends_a_synchronized_update_and_switching_screens_does_not() {
+        assert!(!term("\x1b[?2026h\x1bc").synchronized());
+        assert!(term("\x1b[?2026h\x1b[?1049h").synchronized());
+        assert!(term("\x1b[?1049h\x1b[?2026h\x1b[?1049l").synchronized());
+    }
+
+    #[test]
+    fn a_synchronized_update_keeps_damaging_rows() {
+        let mut terminal = term("\x1b[?2026h");
+        terminal.clear_damage();
+        feed(&mut terminal, "a\r\nb");
+        assert_eq!(terminal.damaged_rows().collect::<Vec<_>>(), [0, 1]);
+    }
+
+    // --- DECRQM ---
+
+    /// The private modes DECRQM reports, all of them set by `h` and reset by `l`.
+    const REPORTED_MODES: [u16; 17] = [
+        1, 5, 6, 7, 25, 40, 47, 1000, 1002, 1003, 1004, 1006, 1007, 1047, 1049, 2004, 2026,
+    ];
+
+    #[test]
+    fn decrqm_reports_each_private_mode_set_and_reset() {
+        for mode in REPORTED_MODES {
+            assert_eq!(
+                replies(&format!("\x1b[?{mode}h\x1b[?{mode}$p")),
+                format!("\x1b[?{mode};1$y"),
+                "?{mode} set"
+            );
+            assert_eq!(
+                replies(&format!("\x1b[?{mode}h\x1b[?{mode}l\x1b[?{mode}$p")),
+                format!("\x1b[?{mode};2$y"),
+                "?{mode} reset"
+            );
+        }
+    }
+
+    #[test]
+    fn decrqm_reports_the_defaults() {
+        assert_eq!(replies("\x1b[?7$p"), "\x1b[?7;1$y");
+        assert_eq!(replies("\x1b[?25$p"), "\x1b[?25;1$y");
+        assert_eq!(replies("\x1b[?1007$p"), "\x1b[?1007;1$y");
+        assert_eq!(replies("\x1b[?2026$p"), "\x1b[?2026;2$y");
+        assert_eq!(replies("\x1b[?2004$p"), "\x1b[?2004;2$y");
+    }
+
+    #[test]
+    fn decrqm_answers_zero_for_modes_it_does_not_keep() {
+        for mode in [3, 12, 1048, 2027, 9999] {
+            assert_eq!(
+                replies(&format!("\x1b[?{mode}$p")),
+                format!("\x1b[?{mode};0$y")
+            );
+        }
+    }
+
+    #[test]
+    fn decrqm_for_ansi_modes_reports_only_lnm() {
+        assert_eq!(replies("\x1b[20$p"), "\x1b[20;2$y");
+        assert_eq!(replies("\x1b[20h\x1b[20$p"), "\x1b[20;1$y");
+        assert_eq!(replies("\x1b[4$p"), "\x1b[4;0$y");
+    }
+
+    #[test]
+    fn decrqm_with_several_parameters_is_not_answered_and_changes_nothing() {
+        assert_eq!(replies("\x1b[?1;2$p"), "");
+        let terminal = term("ab\x1b[?2026$p");
+        assert_eq!(terminal.cursor(), (0, 2));
+        assert_eq!(text(&terminal, 0), "ab");
+    }
+
+    // --- XTSAVE and XTRESTORE ---
+
+    #[test]
+    fn xtrestore_puts_back_the_modes_xtsave_kept() {
+        // As fzf does with wrapping: save, turn off, restore.
+        assert_eq!(replies("\x1b[?7s\x1b[?7l\x1b[?7r\x1b[?7$p"), "\x1b[?7;1$y");
+        assert_eq!(
+            replies("\x1b[?7l\x1b[?7s\x1b[?7h\x1b[?7r\x1b[?7$p"),
+            "\x1b[?7;2$y"
+        );
+        // Several modes at once, and saving again replaces what was kept.
+        let terminal = term(
+            "\x1b[?2004;1004s\x1b[?2004h\x1b[?2004s\x1b[?2004;1004h\x1b[?2004l\x1b[?2004;1004r",
+        );
+        let modes = terminal.input_modes();
+        assert!(modes.bracketed_paste);
+        assert!(!modes.focus_reporting);
+    }
+
+    #[test]
+    fn xtrestore_of_a_mode_never_saved_changes_nothing() {
+        assert_eq!(replies("\x1b[?7l\x1b[?7r\x1b[?7$p"), "\x1b[?7;2$y");
+        // A reset forgets what was saved.
+        assert_eq!(
+            replies("\x1b[?2004s\x1bc\x1b[?2004h\x1b[?2004r\x1b[?2004$p"),
+            "\x1b[?2004;1$y"
+        );
+    }
+
+    #[test]
+    fn xtrestore_brings_back_the_screen_and_the_cursor() {
+        let mut terminal = term("\x1b[?25s\x1b[?1049s\x1b[?25l\x1b[?1049h");
+        assert!(!terminal.cursor_visible());
+        feed(&mut terminal, "\x1b[?25;1049r");
+        assert!(terminal.cursor_visible());
+        assert_eq!(replies_of(&mut terminal, "\x1b[?1049$p"), "\x1b[?1049;2$y");
+    }
+
+    fn replies_of(terminal: &mut Terminal, input: &str) -> String {
+        feed(terminal, input);
+        String::from_utf8(terminal.take_replies()).unwrap()
+    }
+
+    // --- unsupported sequences are logged ---
+
+    fn unsupported_in(input: &str) -> Vec<String> {
+        unsupported::tests::recorded(|| {
+            term(input);
+        })
+    }
+
+    #[test]
+    fn unsupported_sequences_are_logged_in_a_readable_form() {
+        assert_eq!(
+            unsupported_in(concat!(
+                "\x1b[?2027h",       // unknown private mode
+                "\x1b[4l",           // unknown ANSI mode
+                "\x1b[?6n",          // DECXCPR
+                "\x1b[>4;1m",        // xterm modifyOtherKeys
+                "\x1b[3 x",          // unknown intermediate
+                "\x1b[2;3:4z",       // unknown action, subparameters
+                "\x1b]4;1;?\x07",    // palette query
+                "\x1b]133;A\x1b\\",  // prompt mark
+                "\x1b#3",            // double height
+                "\x1b(A",            // British charset
+                "\x1bP+q544e\x1b\\", // XTGETTCAP
+            )),
+            [
+                "CSI ? 2027 h",
+                "CSI 4 l",
+                "CSI ? 6 n",
+                "CSI > 4;1 m",
+                "CSI 3 SP x",
+                "CSI 2;3:4 z",
+                "OSC 4 ?",
+                "OSC 133",
+                "ESC # 3",
+                "ESC ( A",
+                "DCS + q",
+            ]
+        );
+    }
+
+    #[test]
+    fn supported_sequences_are_not_logged() {
+        assert!(
+            unsupported_in(concat!(
+                "a\x1b[1;31mb\x1b[0m",
+                "\x1b]2;title\x07\x1b]11;?\x07",
+                "\x1b[?2004h\x1b[?2026h\x1b[?2026l\x1b[?1h\x1b=",
+                "\x1b[6n\x1b[>c\x1b[6 q\x1b(0\x1b(B\x1b7\x1b8",
+                "\x1b[?7s\x1b[?7l\x1b[?7r",
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_text_of_an_osc_is_never_logged() {
+        let logged = unsupported_in("\x1b]7;file://host/home/secret\x07\x1b]52;c;c2VjcmV0\x07");
+        assert_eq!(logged, ["OSC 7", "OSC 52"]);
+    }
+
+    #[test]
+    fn without_a_subscriber_nothing_is_formatted() {
+        let before = unsupported::tests::formats();
+        term("\x1b[?2027h\x1b]133;A\x07\x1b#3");
+        assert_eq!(unsupported::tests::formats(), before);
+    }
+
+    // --- zsh and its plugins (H10.1) ---
+    // The sequences are written by hand after what zsh 5.9, powerlevel10k, fzf and the
+    // plugins emit, on a narrower screen.
+
+    /// zsh's `PROMPT_SP`: the reverse `%` mark, `columns - 1` spaces and `CR SP CR`.
+    fn prompt_sp(cols: usize) -> String {
+        format!(
+            "\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m{}\r \r",
+            " ".repeat(cols - 1)
+        )
+    }
+
+    fn rows_text(terminal: &Terminal) -> Vec<String> {
+        (0..terminal.rows())
+            .map(|row| text(terminal, row))
+            .collect()
+    }
+
+    #[test]
+    fn prompt_sp_leaves_an_empty_line_without_scrolling() {
+        let terminal = term(&prompt_sp(80));
+        assert_eq!(text(&terminal, 0), "");
+        assert_eq!(terminal.cursor(), (0, 0));
+        assert_eq!(terminal.history_len(), 0);
+    }
+
+    #[test]
+    fn prompt_sp_after_output_without_a_newline_keeps_the_mark_and_moves_down() {
+        let mut terminal = Terminal::new(5, 20);
+        feed(&mut terminal, &format!("foo{}", prompt_sp(20)));
+        assert_eq!(rows_text(&terminal), ["foo%", "", "", "", ""]);
+        assert_eq!(terminal.cursor(), (1, 0));
+        let mark = style_at(&terminal, 0, 3).attrs;
+        assert!(mark.contains(Attrs::BOLD) && mark.contains(Attrs::INVERSE));
+    }
+
+    #[test]
+    fn a_right_prompt_that_ends_in_the_last_column_does_not_scroll() {
+        // ZLE_RPROMPT_INDENT=0: the right prompt reaches the last column and zsh goes back
+        // to the command line with CR and CUF, or with CUB from the wrap position.
+        for back in ["\r\x1b[4C", "\x1b[15D"] {
+            let mut terminal = Terminal::new(5, 20);
+            feed(&mut terminal, &format!("~ % \x1b[12Cmain{back}ls"));
+            assert_eq!(text(&terminal, 0), "~ % ls          main", "{back:?}");
+            assert_eq!(text(&terminal, 1), "");
+            assert_eq!(terminal.cursor(), (0, 6));
+            assert_eq!(terminal.history_len(), 0);
+        }
+    }
+
+    /// A powerlevel10k prompt whose directory does not fit in one row, so it wraps: the
+    /// cursor ends on the second row, column 6. The right prompt is empty.
+    const P10K_PROMPT: &str = concat!(
+        "\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b[0m\x1b[49m\x1b[39m\x1b[0m\x1b[49m\x1b[34m",
+        "/private/tmp/scratchpad",
+        "\x1b[0m\x1b[34m\x1b[49m \x1b[0m\x1b[34m\x1b[49m\x1b[35m❯\x1b[0m\x1b[35m\x1b[49m",
+        "\x1b[39m \x1b[0m\x1b[49m\x1b[39m\x1b[K\x1b[10C\x1b[0m\x1b[49m\x1b[39m\x1b[10D",
+    );
+
+    /// The titles and directory zsh, oh-my-zsh and powerlevel10k set before each prompt.
+    const PRECMD: &str = concat!(
+        "\x1b]2;user@host:/private/tmp/scratchpad\x07\x1b]1;..scratchpad\x07",
+        "\x1b]7;file://host/private/tmp/scratchpad\x1b\\",
+    );
+
+    #[test]
+    fn a_wrapped_p10k_prompt_is_redrawn_in_place_by_zle() {
+        let mut terminal = Terminal::new(5, 20);
+        // The prompt is printed, then zle starts and draws it again from its first row.
+        feed(
+            &mut terminal,
+            &format!("{}{PRECMD}\r{P10K_PROMPT}", prompt_sp(20)),
+        );
+        feed(
+            &mut terminal,
+            &format!("\x1b[?1h\x1b=\x1b[?2004h\x1b[?25l\r\r\x1b[A{P10K_PROMPT}\x1b[?25h"),
+        );
+        assert_eq!(
+            rows_text(&terminal),
+            ["/private/tmp/scratch", "pad ❯", "", "", ""]
+        );
+        assert_eq!(terminal.cursor(), (1, 6));
+        assert_eq!(style_at(&terminal, 0, 0).fg, Color::Indexed(4));
+        let modes = terminal.input_modes();
+        assert!(modes.cursor_keys && modes.keypad && modes.bracketed_paste);
+        assert!(terminal.cursor_visible());
+    }
+
+    #[test]
+    fn the_p10k_transient_prompt_replaces_the_prompt_before_the_output() {
+        let mut terminal = Terminal::new(5, 20);
+        feed(
+            &mut terminal,
+            &format!("{}{PRECMD}\r{P10K_PROMPT}", prompt_sp(20)),
+        );
+        feed(&mut terminal, "\x1b[?1h\x1b=\x1b[?2004h");
+        // Typing, with the first letter drawn again by zsh-autosuggestions.
+        feed(&mut terminal, "e\x08echo hi");
+        // Enter: zle leaves, the prompt collapses to one row and the command runs.
+        feed(
+            &mut terminal,
+            concat!(
+                "\x1b[?1l\x1b>\x1b[?25l\x1b[?2004l\r\r\x1b[A\x1b[0m\x1b[27m\x1b[24m\x1b[J",
+                "\x1b[0m\x1b[49m\x1b[27m\x1b[24m\x1b[35m❯\x1b[0m\x1b[35m\x1b[49m\x1b[39m",
+                "\x1b[27m\x1b[24m echo hi\x1b[K\x1b[?25h\r\r\n",
+                "\x1b]2;echo hi\x07\x1b]1;echo\x07hi\r\n",
+            ),
+        );
+        assert_eq!(rows_text(&terminal), ["❯ echo hi", "hi", "", "", ""]);
+        assert_eq!(terminal.cursor(), (2, 0));
+        let modes = terminal.input_modes();
+        assert!(!modes.cursor_keys && !modes.keypad && !modes.bracketed_paste);
+        assert_eq!(terminal.title(), Some("echo hi"));
+    }
+
+    #[test]
+    fn the_p10k_instant_prompt_is_replaced_without_leftovers() {
+        // A two-row prompt: the first row filled with spaces, the second the prompt sign.
+        let row1 = format!(
+            "\x1b[0m\x1b[49m\x1b[38;5;31m― ~\x1b[0m{}\x1b[0m\r\n",
+            " ".repeat(16)
+        );
+        let row2 = "\x1b[0m\x1b[49m\x1b[38;5;76m❯\x1b[0m \x1b[0m\x1b[49m\x1b[39m";
+        let mut terminal = Terminal::new(5, 20);
+        // The instant prompt: room for two rows, the cursor saved at the first one, the
+        // prompt drawn while the configuration loads.
+        feed(
+            &mut terminal,
+            &format!(
+                "\x1b[0m\x1b[49m\x1b[39m\x1b[27m\x1b[24m\r\x1b[K\r\n\r\n\x1b[2A\x1b7{row1}{row2}\x1b[?2004h\x1b[?25l"
+            ),
+        );
+        assert_eq!(rows_text(&terminal), ["― ~", "❯", "", "", ""]);
+        assert_eq!(terminal.cursor(), (1, 2));
+        // Loaded: back to the saved cursor, clear, and the real prompt in the same place.
+        feed(
+            &mut terminal,
+            &format!(
+                "\x1b8\x1b[0m\x1b[J{PRECMD}{}\r\x1b[K\r\x1b[0m\x1b[J\x1b[0m\r\n\x1b[A{row1}{row2}\x1b[K",
+                prompt_sp(20)
+            ),
+        );
+        feed(&mut terminal, "\x1b[?1h\x1b=\x1b[6 q\x1b[?25h\x1b[?2004h");
+        assert_eq!(rows_text(&terminal), ["― ~", "❯", "", "", ""]);
+        assert_eq!(terminal.cursor(), (1, 2));
+        assert!(terminal.cursor_visible());
+        assert_eq!(terminal.history_len(), 0);
+    }
+
+    #[test]
+    fn fzf_with_a_height_draws_below_the_prompt_and_leaves_it_as_it_was() {
+        let mut terminal = Terminal::new(5, 20);
+        feed(&mut terminal, "\n\n\n\n~ % cd ");
+        // fzf asks where the cursor is, turns wrapping off and makes room by scrolling.
+        feed(&mut terminal, "\x1b[6n\x1b[?7l\n\n\n\x1b[3A");
+        assert_eq!(terminal.take_replies(), b"\x1b[5;8R");
+        assert_eq!(terminal.cursor(), (1, 7));
+        feed(
+            &mut terminal,
+            "\r\n> \x1b[K\r\n  src/\x1b[K\r\n  docs/ and a very long name",
+        );
+        assert_eq!(text(&terminal, 3), "  src/");
+        // Without wrapping, the rest of the line overwrites the last column.
+        assert_eq!(text(&terminal, 4), "  docs/ and a very e");
+        assert_eq!(terminal.cursor(), (4, 19));
+        // On exit it clears its rows, turns wrapping back on and returns to the prompt.
+        feed(&mut terminal, "\x1b[3A\x1b[8G\x1b[J\x1b[?7h");
+        assert_eq!(rows_text(&terminal), ["", "~ % cd", "", "", ""]);
+        assert_eq!(terminal.cursor(), (1, 7));
+        assert_eq!(replies("\x1b[?7l\x1b[?7h\x1b[?7$p"), "\x1b[?7;1$y");
+    }
+
+    #[test]
+    fn vi_mode_changes_the_cursor_and_restores_it_on_enter() {
+        let mut terminal = term("~ % ls");
+        feed(&mut terminal, "\x1b[2 q");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Block, false));
+        feed(&mut terminal, "\x1b[6 q");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Bar, false));
+        feed(&mut terminal, "\x1b[0 q\r\n");
+        assert_eq!(cursor_style(&terminal), (CursorShape::Block, true));
+        assert_eq!(text(&terminal, 0), "~ % ls");
+    }
+
+    #[test]
+    fn highlighting_and_suggestions_leave_no_style_behind() {
+        let mut terminal = term("~ % ");
+        // zsh-syntax-highlighting: a command in green, an existing path underlined.
+        feed(&mut terminal, "\x1b[32mcd\x1b[39m \x1b[4m/tmp\x1b[24m");
+        assert_eq!(style_at(&terminal, 0, 4).fg, Color::Indexed(2));
+        assert_eq!(style_at(&terminal, 0, 7).underline, Underline::Single);
+        assert_eq!(style_at(&terminal, 0, 6).underline, Underline::None);
+        // zsh-autosuggestions: the rest of a past command, dimmed, and the cursor back.
+        feed(&mut terminal, "\x1b[38;5;8m/foo\x1b[39m\x1b[4D");
+        assert_eq!(text(&terminal, 0), "~ % cd /tmp/foo");
+        assert_eq!(style_at(&terminal, 0, 11).fg, Color::Indexed(8));
+        assert_eq!(terminal.cursor(), (0, 11));
+        // Erasing a character removes the suggestion without leaving its color.
+        feed(&mut terminal, "\x08\x1b[K");
+        assert_eq!(text(&terminal, 0), "~ % cd /tm");
+        assert_eq!(style_at(&terminal, 0, 11), Style::default());
+        // A dimmed suggestion is erased the same way.
+        feed(&mut terminal, "\x1b[2mp/foo\x1b[22m\x1b[5D\x1b[K");
+        assert_eq!(text(&terminal, 0), "~ % cd /tm");
+        assert_eq!(style_at(&terminal, 0, 12), Style::default());
     }
 }
