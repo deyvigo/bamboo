@@ -2,7 +2,7 @@
 
 Historia: [incremento-09-barra-lateral.md](../../historias/incremento-09-barra-lateral.md#h91-lista-de-ventanas)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Aparece una barra lateral a la izquierda con la lista de las **ventanas** (espacios de trabajo): cada ventana agrupa sus propias pestañas y la barra de pestañas de arriba muestra solo las de la ventana activa. Cada entrada es un rectángulo redondeado (6 pt de radio, menos que las píldoras de las pestañas) con la carpeta actual de su pestaña activa (`~`, `dev`, `ondesanmarcos`). Un clic en una entrada cambia de ventana. Para poder tener varias, esta historia trae ya `new_workspace` (`cmd+n`) y un botón `+` al pie de la barra.
@@ -46,13 +46,13 @@ Aparece una barra lateral a la izquierda con la lista de las **ventanas** (espac
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| La entrada activa está resaltada | R5 a R9, R6b | Tests de la disposición de la barra lateral (entradas, `+`, `hit`, las que no caben), de su dibujo (radio, colores de activa e inactiva, iconos y su letra, textos, hover, nombre largo), del color al azar del icono y de GPU (grid y barra de pestañas corridos, píxeles de las entradas). Manual: tema claro y oscuro | Tests en verde; manual pendiente |
-| Un clic cambia el conjunto de pestañas | R1 a R4, R11 | Los tests de `Tabs` cubren a qué ventana se pasa al quitar una (la lista de ventanas es un `Tabs`); el resto vive en `Gui`, que necesita una ventana del sistema. Manual: dos ventanas con pestañas distintas, cambiar con clic, salida y títulos de la ventana que no se ve, cerrar la última pestaña de una y de la última | Pendiente |
-| Crear ventanas | R10 | Tests de `new_workspace` en los atajos (ya no es una acción de un incremento posterior). Manual: `cmd+n` y `+` | Tests en verde; manual pendiente |
+| La entrada activa está resaltada | R5 a R9, R6b | Tests de la disposición de la barra lateral (entradas, `+`, `hit`, las que no caben), de su dibujo (radio, colores de activa e inactiva, iconos y su letra, textos, hover, nombre largo), del color al azar del icono y de GPU (grid y barra de pestañas corridos, píxeles de las entradas). Manual: tema claro y oscuro | Hecho |
+| Un clic cambia el conjunto de pestañas | R1 a R4, R11 | Los tests de `Tabs` cubren a qué ventana se pasa al quitar una (la lista de ventanas es un `Tabs`); el resto vive en `Gui`, que necesita una ventana del sistema. Manual: dos ventanas con pestañas distintas, cambiar con clic, salida y títulos de la ventana que no se ve, cerrar la última pestaña de una y de la última | Hecho |
+| Crear ventanas | R10 | Tests de `new_workspace` en los atajos (ya no es una acción de un incremento posterior). Manual: `cmd+n` y `+` | Hecho |
 | Pestañas en la barra de título | R13 | Manual: un clic sintético a 16 pt del borde superior en el `+` de las pestañas abre una pestaña (la barra del sistema no se queda el clic), y arrastrar desde arriba de la barra lateral mueve la ventana (comprobados con eventos de `CGEvent`). Los avisos de configuración, que iban en el título, se ven solo con `utrr +validate-config` (y en el registro), como decidió el usuario | Hecho |
-| Texto de las barras propio | R14 | Test de GPU: con la fuente de las barras puesta, cambiar el tamaño del terminal no cambia su celda, el alto de la barra ni la línea de la barra lateral; cambiar la escala sí. Manual: `cmd +` y `cmd -` | Tests en verde; manual pendiente |
+| Texto de las barras propio | R14 | Test de GPU: con la fuente de las barras puesta, cambiar el tamaño del terminal no cambia su celda, el alto de la barra ni la línea de la barra lateral; cambiar la escala sí. Manual: `cmd +` y `cmd -` | Hecho |
 | Documentación | R12 | `interfaz.md`, `atajos.md`, tabla de specs | Hecho |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | En local en verde; CI pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Hecho |
 
 ## Decisiones
 1. **Crear ventanas en H9.1**: sin ellas la lista tendría siempre una entrada y no se podría probar el cambio. H9.4 se queda con renombrar, reordenar, cerrar y el menú.

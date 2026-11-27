@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
-            "shell = /bin/zsh\nkeybind = cmd+shift+b=toggle_sidebar\nsidebar-width = 220\nmacos-option-as-alt = left\n\
+            "shell = /bin/zsh\nkeybind = cmd+shift+p=peek_sidebar\nsidebar-width = 220\nmacos-option-as-alt = left\n\
              font-features = calt, liga\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
         let (config, warnings) = parse(
-            "keybind = cmd+shift+b=toggle_sidebar\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=close_workspace\n\
+            "keybind = cmd+shift+p=peek_sidebar\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=close_workspace\n\
              keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1421,6 +1421,21 @@ mod tests {
                 "line 3: `keybind`: `ctrl+a` is already bound to `paste` at line 2; `search` replaces it",
             ]
         );
+    }
+
+    // --- sidebar-animation (H9.2: R7) ---
+
+    #[test]
+    fn the_sidebar_animation_reads_a_duration_up_to_two_seconds() {
+        assert_eq!(Config::default().sidebar_animation.as_millis(), 150);
+        for (text, ms) in [("0", 0), ("300ms", 300), ("1s", 1000), ("2s", 2000)] {
+            let (config, warnings) = parse(&format!("sidebar-animation = {text}\n"));
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.sidebar_animation.as_millis(), ms, "{text}");
+        }
+        let (config, warnings) = parse("sidebar-animation = 3s\n");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(config.sidebar_animation.as_millis(), 150);
     }
 
     // --- keybind-sequence-timeout (H7.3: R13) ---

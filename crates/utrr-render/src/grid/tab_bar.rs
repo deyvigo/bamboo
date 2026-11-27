@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Font, ShapeHints};
 use utrr_ui::{
-    BAR_INSET_PT, Range, Sidebar, SidebarBar, SidebarHit, StripBar, StripOptions, TabStrip,
+    BAR_INSET_PT, Range, STRIP_MARGIN_PT, Sidebar, SidebarBar, SidebarHit, StripBar, StripOptions,
+    TabStrip,
 };
 
 use super::{
@@ -99,6 +100,9 @@ pub(super) struct TabBar {
     /// The sidebar: its width in points (0 is none), its entries, the active one and
     /// what is under the pointer.
     sidebar_pt: f32,
+    /// The room the buttons of the window take at the left of the top row, in points:
+    /// the tab bar starts after them when the sidebar is narrower.
+    title_buttons_pt: f32,
     sidebar_entries: Vec<SidebarEntry>,
     sidebar_active: usize,
     sidebar_hover: Option<SidebarHit>,
@@ -682,7 +686,63 @@ struct SidebarMetrics {
     size: (f32, f32),
     /// The width of the line down its right edge.
     edge: f32,
+    /// Where that line starts: 0, or the bottom of the tab bar when the buttons of the
+    /// window stand where it would be.
+    line_top: f32,
 }
+
+/// The button that folds the sidebar: a circle like the one of the `+`, with a window
+/// and its sidebar inside, a rounded outline and a line down its left third.
+fn sidebar_toggle_shapes(rect: [f32; 4], colors: BarColors, scale: f32) -> Vec<Shape> {
+    let [x, y, diameter, _] = rect;
+    let clip = Range::new(x, x + diameter);
+    let width = (diameter * 0.5).round();
+    let height = (diameter * 0.4).round();
+    let icon = [
+        (x + (diameter - width) / 2.0).round(),
+        (y + (diameter - height) / 2.0).round(),
+        width,
+        height,
+    ];
+    let stroke = (BORDER_PT * scale).round().max(1.0);
+    vec![
+        Shape::Rect(RectShape {
+            rect,
+            clip,
+            fill: 0,
+            border: colors.border,
+            radius: diameter / 2.0,
+        }),
+        Shape::Rect(RectShape {
+            rect: icon,
+            clip,
+            fill: 0,
+            border: colors.text,
+            radius: (2.0 * scale).round(),
+        }),
+        Shape::Rect(RectShape {
+            rect: [(icon[0] + width / 3.0).round(), icon[1], stroke, height],
+            clip,
+            fill: colors.text,
+            border: 0,
+            radius: 0.0,
+        }),
+    ]
+}
+
+/// A straight line of the color of the borders over `rect`.
+fn border_line(rect: [f32; 4], colors: BarColors) -> Shape {
+    Shape::Rect(RectShape {
+        rect,
+        clip: Range::new(rect[0], rect[0] + rect[2]),
+        fill: colors.border,
+        border: 0,
+        radius: 0.0,
+    })
+}
+
+/// What the button that opens a window says next to its `+`.
+pub const NEW_WINDOW_LABEL: &str = "New Space";
 
 /// What the sidebar draws: a rounded card per window that fits, with the folder of its
 /// active tab, the `+` that opens a window, and a line of the color of the borders down
@@ -703,17 +763,14 @@ fn sidebar_shapes(
         stroke,
         size,
         edge,
+        line_top,
     } = metrics;
     let mut shapes = Vec::new();
-    if size.0 > 0.0 && size.1 > 0.0 {
-        let x = size.0 - edge;
-        shapes.push(Shape::Rect(RectShape {
-            rect: [x, 0.0, edge, size.1],
-            clip: Range::new(x, size.0),
-            fill: colors.border,
-            border: 0,
-            radius: 0.0,
-        }));
+    if size.0 > 0.0 && size.1 > line_top {
+        shapes.push(border_line(
+            [size.0 - edge, line_top, edge, size.1 - line_top],
+            colors,
+        ));
     }
     let card = |rect: utrr_ui::Rect, fill, border| {
         Shape::Rect(RectShape {
@@ -791,18 +848,37 @@ fn sidebar_shapes(
             0
         };
         shapes.push(card(button, colors.bar, border));
+        // The `+` where the icons of the entries are and the label where their folders
+        // are: folded, only the `+` fits, in the middle.
+        let slot = sidebar.icon(button);
         let side = (text.1 * 0.7).round();
+        let clip = Range::new(button.x, button.x + button.width);
         shapes.push(Shape::Plus {
             rect: [
-                (button.x + (button.width - side) / 2.0).round(),
-                (button.y + (button.height - side) / 2.0).round(),
+                (slot.x + (slot.width - side) / 2.0).round(),
+                (slot.y + (slot.height - side) / 2.0).round(),
                 side,
                 side,
             ],
-            clip: Range::new(button.x, button.x + button.width),
+            clip,
             color: colors.text,
             stroke,
         });
+        let text_x = slot.x + slot.width + pad;
+        let room = ((button.x + button.width - pad - text_x) / text.0)
+            .floor()
+            .max(0.0) as usize;
+        if let Some((chars, wide)) = title_cells(NEW_WINDOW_LABEL, room) {
+            shapes.push(Shape::Text(TextRun {
+                x: text_x.round(),
+                chars,
+                wide,
+                fg: colors.dim,
+                clip,
+                big: false,
+                y: Some((button.y + (button.height - text.1) / 2.0).round()),
+            }));
+        }
     }
     shapes
 }
@@ -1468,6 +1544,50 @@ impl GridRenderer {
         }
     }
 
+    /// The room the buttons of the window take at the left of the top row, in points;
+    /// 0 when there are none (full screen).
+    pub fn set_title_buttons(&mut self, width_pt: f32) {
+        if self.tab_bar.title_buttons_pt != width_pt {
+            self.tab_bar.title_buttons_pt = width_pt;
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    fn top_row_left(&self) -> u32 {
+        let buttons = (f64::from(self.tab_bar.title_buttons_pt) * self.settings.scale_factor)
+            .round()
+            .max(0.0) as u32;
+        self.sidebar_width().max(buttons)
+    }
+
+    /// The button that folds and unfolds the sidebar, in physical pixels: a circle as
+    /// tall as the tabs in the top row of the sidebar, as far left of its line as the
+    /// `+` is from the right edge. `None` without a sidebar, or when the sidebar is too
+    /// narrow for it next to the buttons of the window (or to its margin, without them).
+    pub fn sidebar_toggle_rect(&self) -> Option<[f32; 4]> {
+        let width = self.sidebar_width() as f32;
+        if width <= 0.0 {
+            return None;
+        }
+        let scale = self.settings.scale_factor as f32;
+        let (y, height) = tab_row(
+            self.tab_bar_height() as f32,
+            self.bar_cell_metrics().height as f32,
+            scale,
+        );
+        let diameter = height.round();
+        let margin = (STRIP_MARGIN_PT * scale).round();
+        let x = width - margin - diameter;
+        let buttons = (self.tab_bar.title_buttons_pt * scale).round();
+        (x >= buttons.max(margin)).then_some([x, y, diameter, diameter])
+    }
+
+    /// Where the tab bar starts, in physical pixels: after the sidebar, and after the
+    /// buttons of the window when the sidebar is narrower than them.
+    pub fn tab_bar_left(&self) -> u32 {
+        self.top_row_left()
+    }
+
     /// The width of the sidebar in physical pixels: 0 without one.
     pub fn sidebar_width(&self) -> u32 {
         (f64::from(self.tab_bar.sidebar_pt) * self.settings.scale_factor)
@@ -1552,8 +1672,11 @@ impl GridRenderer {
             return;
         }
         let metrics = self.bar_cell_metrics();
-        // The tab bar starts after the sidebar.
-        let left = self.sidebar_width() as f32;
+        // The tab bar starts after the sidebar, and after the buttons of the window.
+        let sidebar_width = self.sidebar_width() as f32;
+        let left = self.tab_bar_left() as f32;
+        let row_left = self.top_row_left() as f32;
+        let toggle = self.sidebar_toggle_rect();
         if self.surface_size.0 as f32 <= left {
             return;
         }
@@ -1601,6 +1724,7 @@ impl GridRenderer {
         self.tab_bar.drawn = scene.drawn.clone();
         scene.shift(left);
         let sidebar = self.sidebar_layout();
+        let edge = size.scale.round().max(1.0);
         scene.shapes.extend(sidebar_shapes(
             &sidebar,
             &self.tab_bar.sidebar_entries,
@@ -1610,10 +1734,31 @@ impl GridRenderer {
             SidebarMetrics {
                 text: scene.text_cell,
                 stroke: (CLOSE_STROKE_PT * size.scale).max(1.0),
-                size: (left, self.surface_size.1 as f32),
-                edge: size.scale.round().max(1.0),
+                size: (sidebar_width, self.surface_size.1 as f32),
+                edge,
+                line_top: if row_left > sidebar_width {
+                    size.height - edge
+                } else {
+                    0.0
+                },
             },
         ));
+        if let Some(rect) = toggle {
+            scene
+                .shapes
+                .extend(sidebar_toggle_shapes(rect, colors, size.scale));
+        }
+        // The line along the bottom of the tab bar, from the one down the sidebar (where
+        // they meet is the corner of the terminal) to the right. It goes under the tabs:
+        // the line of activity of a tab covers it.
+        let from = (sidebar_width - edge).max(0.0);
+        let width = self.surface_size.0 as f32 - from;
+        if width > 0.0 {
+            scene.shapes.insert(
+                0,
+                border_line([from, size.height - edge, width, edge], colors),
+            );
+        }
 
         let whole = Range::new(left, left + size.width);
         let mut bytes = Vec::new();
@@ -1903,6 +2048,7 @@ mod tests {
         stroke: 1.3,
         size: (200.0, 600.0),
         edge: 1.0,
+        line_top: 0.0,
     };
 
     /// A bar 1000 pixels wide and 36 tall, cells of 10 × 16 at a scale of 1.
@@ -2336,7 +2482,7 @@ mod tests {
             ..BarScene::default()
         };
         let mut cards: Vec<RectShape> = all_rects(&scene);
-        // The icons: squares of 18, 4 in from each card, of their color, radius 4.
+        // The icons: squares of 18, 4 in from each card (4 from the sides), of their color, radius 4.
         let icons: Vec<RectShape> = cards
             .iter()
             .copied()
@@ -2344,7 +2490,7 @@ mod tests {
             .collect();
         cards.retain(|rect| rect.radius != 4.0);
         assert_eq!(icons.len(), 2);
-        assert_eq!(icons[0].rect, [10.0, 36.0, 18.0, 18.0]);
+        assert_eq!(icons[0].rect, [8.0, 66.0, 18.0, 18.0]);
         assert_eq!(icons[0].fill, pack_color(SIDEBAR_ICON_COLORS[5]));
         assert_eq!(icons[1].fill, pack_color(SIDEBAR_ICON_COLORS[2]));
         // First the line down the right edge, the whole height, of the color of borders.
@@ -2357,7 +2503,7 @@ mod tests {
         // The active card: the background of the terminal and the border; the other one,
         // under the pointer, the zone and the border; the `+`, the zone alone. Radius 6.
         assert_eq!(cards.len(), 3);
-        assert_eq!(cards[0].rect, [6.0, 32.0, 188.0, 26.0]);
+        assert_eq!(cards[0].rect, [4.0, 62.0, 192.0, 26.0]);
         assert_eq!(
             (cards[0].fill, cards[0].border),
             (COLORS.active, COLORS.border)
@@ -2368,8 +2514,9 @@ mod tests {
             (COLORS.bar, COLORS.border)
         );
         assert_eq!((cards[2].fill, cards[2].border), (COLORS.bar, 0));
-        assert_eq!(cards[2].rect, [6.0, 568.0, 188.0, 26.0]);
-        // The folder 6 after the icon (from 34): the active one brighter.
+        // The `+` first, at the top, the entries after it.
+        assert_eq!(cards[2].rect, [4.0, 32.0, 192.0, 26.0]);
+        // The folder 6 after the icon (from 32): the active one brighter.
         let runs = |text: &str| -> Vec<(f32, Option<f32>, u32)> {
             scene
                 .shapes
@@ -2382,23 +2529,72 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(runs("ondesanmarcos"), [(34.0, Some(68.0), COLORS.dim)]);
+        assert_eq!(runs("ondesanmarcos"), [(32.0, Some(98.0), COLORS.dim)]);
         // The first letter in the middle of the icon, upper case: white on the blue, dark
         // on the yellow. The `~` is both the letter and the folder.
         let white = pack_color(Rgb::from_hex(0xffffff));
         let dark = pack_color(Rgb::from_hex(0x1b1b1f));
         assert_eq!(
             runs("~"),
-            [(15.0, Some(38.0), white), (34.0, Some(38.0), COLORS.text)]
+            [(13.0, Some(68.0), white), (32.0, Some(68.0), COLORS.text)]
         );
-        assert_eq!(runs("O"), [(15.0, Some(68.0), dark)]);
+        assert_eq!(runs("O"), [(13.0, Some(98.0), dark)]);
         assert!(runs("Window 1").is_empty());
+        // The `+` where the icons are, the label where the folders are.
+        let plus = scene.shapes.iter().find_map(|shape| match shape {
+            Shape::Plus { rect, .. } => Some(*rect),
+            _ => None,
+        });
+        // The slot of the icon of the button is at (8, 36), 18 square: a `+` of
+        // 14 × 0.7 = 10 in its middle.
+        assert_eq!(plus, Some([12.0, 40.0, 10.0, 10.0]));
+        assert_eq!(runs("New Space"), [(32.0, Some(38.0), COLORS.dim)]);
         assert!(
             scene
                 .shapes
                 .iter()
                 .any(|shape| matches!(shape, Shape::Plus { .. }))
         );
+    }
+
+    #[test]
+    fn folded_the_button_shows_its_plus_alone_in_the_middle() {
+        let sidebar = Sidebar::layout(
+            0,
+            SidebarBar {
+                width: 36.0,
+                height: 600.0,
+                top: 36.0,
+                entry: 28.0,
+                scale: 1.0,
+            },
+        );
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &[],
+            0,
+            None,
+            COLORS,
+            SidebarMetrics {
+                size: (36.0, 600.0),
+                ..TEST_METRICS
+            },
+        );
+        assert!(
+            !shapes.iter().any(|shape| matches!(shape, Shape::Text(_))),
+            "no label"
+        );
+        let button = sidebar.new_window.unwrap();
+        let plus = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Plus { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .unwrap();
+        let middle = |start: f32, size: f32| start + size / 2.0;
+        assert_eq!(middle(plus[0], plus[2]), middle(button.x, button.width));
+        assert_eq!(middle(plus[1], plus[3]), middle(button.y, button.height));
     }
 
     #[test]
@@ -2418,7 +2614,7 @@ mod tests {
             icon: SIDEBAR_ICON_COLORS[0],
         }];
         let shapes = sidebar_shapes(&sidebar, &entries, 0, None, COLORS, TEST_METRICS);
-        // The letter first, then the name: from 34 to 194 − 6 = 188, 154 / 9 = 17 cells,
+        // The letter first, then the name: from 32 to 196 − 6 = 190, 158 / 9 = 17 cells,
         // the last one an ellipsis.
         let name = shapes
             .iter()

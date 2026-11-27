@@ -8,4 +8,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `utrr-app`: ventanas, crear, activar, cerrar, puntero (R1 a R4, R10, R11)
 - [x] Documentación (R12)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual
