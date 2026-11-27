@@ -27,6 +27,11 @@ pub enum Action {
     RenameTab,
     /// Opens a window of the sidebar with a tab of its own and makes it the active one.
     NewWorkspace,
+    /// Closes the active window of the sidebar and its tabs, asking first when a program
+    /// other than the shell runs in any of them.
+    CloseWorkspace,
+    /// Edits the name of the active window in the sidebar.
+    RenameWorkspace,
     /// Folds the sidebar to its column of icons, or unfolds it.
     ToggleSidebar,
     Copy,
@@ -173,6 +178,12 @@ impl BindMods {
         shift: true,
         ..Self::NONE
     };
+    const CTRL_ALT_SHIFT: Self = Self {
+        ctrl: true,
+        alt: true,
+        shift: true,
+        ..Self::NONE
+    };
 }
 
 impl From<Modifiers> for BindMods {
@@ -314,6 +325,12 @@ impl Keybinds {
                 Action::RenameTab,
             ),
             (Trigger::new(Char('n'), M::CMD), None, Action::NewWorkspace),
+            // `cmd+shift+w` would be `ctrl+shift+w` on Linux, which closes the tab there.
+            (
+                Trigger::new(Char('w'), M::CMD_SHIFT),
+                Some(Trigger::new(Char('w'), M::CTRL_ALT_SHIFT)),
+                Action::CloseWorkspace,
+            ),
             (
                 Trigger::new(Char('b'), M::CMD_SHIFT),
                 None,
@@ -1144,6 +1161,36 @@ mod tests {
             Some(Action::NewWorkspace)
         );
         assert!(!Action::NewWorkspace.main_screen_only());
+    }
+
+    #[test]
+    fn a_window_closes_with_cmd_shift_w_and_has_no_shortcut_to_rename() {
+        assert_eq!(
+            get(&mac(), Char('w'), BindMods::CMD_SHIFT),
+            Some(Action::CloseWorkspace)
+        );
+        let linux = Keybinds::defaults(Platform::Linux);
+        assert_eq!(
+            get(&linux, Char('w'), BindMods::CTRL_ALT_SHIFT),
+            Some(Action::CloseWorkspace)
+        );
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::CloseTab));
+        for platform in [Platform::MacOs, Platform::Linux] {
+            let binds = Keybinds::defaults(platform);
+            assert!(
+                leaves(&binds)
+                    .iter()
+                    .all(|(_, action)| *action != Action::RenameWorkspace),
+                "{platform:?}"
+            );
+        }
+        assert!(!Action::CloseWorkspace.main_screen_only());
+        assert!(!Action::RenameWorkspace.main_screen_only());
     }
 
     #[test]

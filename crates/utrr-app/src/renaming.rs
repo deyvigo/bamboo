@@ -1,5 +1,5 @@
-//! The name of a tab being edited in the bar: which tab, the field, and the keys of the
-//! window system in the terms of the field.
+//! The name of a tab or of a window being edited in its bar: which one, the field, and
+//! the keys of the window system in the terms of the field.
 
 use utrr_ui::{EditKey, EditMods, LineEdit};
 use winit::event::KeyEvent;
@@ -7,10 +7,37 @@ use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
 use crate::session::SessionId;
 
-/// The tab whose name is being edited, and its field.
+/// Whose name is being edited: one field at a time, in the tab bar or in the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameTarget {
+    /// A tab of the window shown.
+    Tab(SessionId),
+    /// A window of the sidebar, by its id.
+    Window(u64),
+}
+
+/// The tab or the window whose name is being edited, and its field.
 pub struct Renaming {
-    pub id: SessionId,
+    pub target: RenameTarget,
     pub edit: LineEdit,
+}
+
+impl Renaming {
+    /// The tab being renamed, if it is a tab.
+    pub fn tab(&self) -> Option<SessionId> {
+        match self.target {
+            RenameTarget::Tab(id) => Some(id),
+            RenameTarget::Window(_) => None,
+        }
+    }
+
+    /// The window being renamed, if it is a window.
+    pub fn window(&self) -> Option<u64> {
+        match self.target {
+            RenameTarget::Window(id) => Some(id),
+            RenameTarget::Tab(_) => None,
+        }
+    }
 }
 
 /// What a key does while a name is being edited.

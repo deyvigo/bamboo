@@ -4954,11 +4954,11 @@ mod gpu_tests {
         harness.grid.set_tab_bar(&["zsh", "vim"], 0);
         let entries = [
             SidebarEntry {
-                folder: "~".into(),
+                label: "~".into(),
                 icon: SIDEBAR_ICON_COLORS[5],
             },
             SidebarEntry {
-                folder: "dev".into(),
+                label: "dev".into(),
                 icon: SIDEBAR_ICON_COLORS[3],
             },
         ];
@@ -5064,8 +5064,10 @@ mod gpu_tests {
         harness.grid.set_sidebar(&harness.queue, 200.0);
         assert_eq!(harness.grid.tab_bar_left(), 400, "the sidebar is wider");
         assert!(harness.grid.sidebar_toggle_rect().is_some());
+        assert!(harness.grid.sidebar_label_cells() >= 3, "room for a name");
         harness.grid.set_sidebar(&harness.queue, 36.0);
         assert_eq!(harness.grid.sidebar_width(), 72);
+        assert_eq!(harness.grid.sidebar_label_cells(), 0, "no room for a name");
         assert_eq!(
             harness.grid.tab_bar_left(),
             156,
@@ -5077,7 +5079,7 @@ mod gpu_tests {
         assert_eq!(harness.grid.grid_origin().0, 72 + 16);
         harness.grid.set_tab_bar(&["zsh"], 0);
         let entries = [SidebarEntry {
-            folder: "dev".into(),
+            label: "dev".into(),
             icon: SIDEBAR_ICON_COLORS[3],
         }];
         harness.grid.set_sidebar_entries(&entries, 0);

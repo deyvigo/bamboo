@@ -36,10 +36,11 @@ use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
 use crate::closing;
 use crate::dialog;
+use crate::menu::{self, MenuChoice};
 use crate::notices::Notices;
 use crate::paste;
 use crate::pointer::{self, MULTI_CLICK, Pointer, Selector};
-use crate::renaming::{RenameInput, Renaming, rename_input};
+use crate::renaming::{RenameInput, RenameTarget, Renaming, rename_input};
 use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
@@ -53,6 +54,10 @@ const INITIAL_COLS: usize = 80;
 /// The window cannot be made smaller than this many rows and columns.
 const MIN_ROWS: usize = 10;
 const MIN_COLS: usize = 40;
+
+/// The fewest cells of text an entry of the sidebar shows its name in; a narrower
+/// sidebar unfolds to edit one.
+const MIN_LABEL_CELLS: usize = 3;
 
 /// The height of the tab bar, in points, until `tab-bar-height` exists (H8.8). It is the
 /// default of that setting.
@@ -114,6 +119,13 @@ struct Gui {
     sidebar: SidebarWidth,
     /// The edge of the sidebar is being dragged.
     sidebar_drag: bool,
+    /// The id the next window of the sidebar gets.
+    next_window: u64,
+    /// When and on which entry the left button last went down on the sidebar, for a
+    /// double click.
+    last_sidebar_click: Option<(Instant, usize)>,
+    /// The entry being dragged along the sidebar while the left button is held.
+    entry_drag: Option<usize>,
     /// The pointer is on the edge of the sidebar: it shows the cursor that resizes.
     on_edge: bool,
     /// The terminal of the active tab, the one drawn and typed into.
@@ -170,6 +182,8 @@ struct Gui {
     bar_hover: Option<TabHover>,
     /// The pointer is over the window.
     pointer_inside: bool,
+    /// Whether the system moves the window from the place of the title bar.
+    movable: bool,
     clipboard: SystemClipboard,
 }
 
@@ -287,10 +301,13 @@ impl Gui {
             main_config,
             renderer,
             tabs: Tabs::new(first),
-            windows: Tabs::new(WindowSlot::new(None)),
+            windows: Tabs::new(WindowSlot::new(0, None)),
             sidebar_hover: None,
             sidebar: SidebarWidth::new((bar as f64 / scale_factor) as f32, SIDEBAR_WIDTH_PT),
             sidebar_drag: false,
+            next_window: 1,
+            last_sidebar_click: None,
+            entry_drag: None,
             on_edge: false,
             terminal,
             next_session: 1,
@@ -328,10 +345,12 @@ impl Gui {
             bar_scroll: BarScroll::default(),
             bar_hover: None,
             pointer_inside: false,
+            movable: true,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
         gui.refresh_sidebar();
+        gui.set_movable(false);
         Ok(gui)
     }
 
@@ -1026,7 +1045,9 @@ impl Gui {
             .last()
             .and_then(|index| self.windows.get(index))
             .map(|slot| slot.icon);
-        self.windows.push(WindowSlot::new(last));
+        let id = self.next_window;
+        self.next_window += 1;
+        self.windows.push(WindowSlot::new(id, last));
         self.tabs = Tabs::new(session);
         self.enter_window();
     }
@@ -1137,7 +1158,7 @@ impl Gui {
     fn remove_tab(&mut self, index: usize) -> bool {
         let was_active = index == self.tabs.active_index();
         let id = self.tabs.get(index).map(|session| session.id);
-        if self.renaming.as_ref().map(|renaming| renaming.id) == id {
+        if id.is_some() && self.renaming.as_ref().and_then(Renaming::tab) == id {
             // Its name was being edited: the edit goes with it.
             self.renaming = None;
         }
@@ -1200,7 +1221,8 @@ impl Gui {
         self.refresh_title();
         self.refresh_sidebar();
         let editing = self.renaming.as_ref().and_then(|renaming| {
-            let index = self.tabs.position(|session| session.id == renaming.id)?;
+            let id = renaming.tab()?;
+            let index = self.tabs.position(|session| session.id == id)?;
             Some((index, &renaming.edit))
         });
         let labels: Vec<&str> = self
@@ -1226,30 +1248,57 @@ impl Gui {
         self.window.request_redraw();
     }
 
-    /// Gives the renderer the windows of the sidebar, with the title of their active tab.
+    /// Gives the renderer the windows of the sidebar, with their name or the folder of
+    /// their active tab, and the name being edited.
     fn refresh_sidebar(&mut self) {
         let active = self.windows.active_index();
-        let entries: Vec<SidebarEntry> = self
-            .windows
-            .iter()
-            .enumerate()
-            .map(|(index, slot)| {
-                let tabs = if index == active {
-                    &self.tabs
-                } else {
-                    &slot.tabs
+        let editing = self.renaming.as_ref().and_then(|renaming| {
+            let id = renaming.window()?;
+            let index = self.windows.position(|slot| slot.id == id)?;
+            Some((index, &renaming.edit))
+        });
+        let entries: Vec<SidebarEntry> = (0..self.windows.len())
+            .filter_map(|index| {
+                let slot = self.windows.get(index)?;
+                let label = match editing {
+                    Some((editing, edit)) if editing == index => edit.text().to_owned(),
+                    _ => self.window_label(index),
                 };
-                SidebarEntry {
+                Some(SidebarEntry {
                     icon: slot.icon,
-                    folder: tabs
-                        .active()
-                        .map(|session| session.folder.clone())
-                        .unwrap_or_default(),
-                }
+                    label,
+                })
             })
             .collect();
+        let ids: Vec<u64> = self.windows.iter().map(|slot| slot.id).collect();
+        self.renderer.set_sidebar_ids(&ids);
         self.renderer.set_sidebar_entries(&entries, active);
+        self.renderer
+            .set_sidebar_edit(editing.map(|(index, edit)| TabEdit {
+                index,
+                cursor: edit.cursor_chars(),
+                selected: edit.all_selected(),
+            }));
         self.window.request_redraw();
+    }
+
+    /// What the entry of the window at `index` shows: its name, or the folder of its
+    /// active tab.
+    fn window_label(&self, index: usize) -> String {
+        let Some(slot) = self.windows.get(index) else {
+            return String::new();
+        };
+        if let Some(name) = &slot.name {
+            return name.clone();
+        }
+        let tabs = if index == self.windows.active_index() {
+            &self.tabs
+        } else {
+            &slot.tabs
+        };
+        tabs.active()
+            .map(|session| session.folder.clone())
+            .unwrap_or_default()
     }
 
     /// Whether the pointer is over the sidebar.
@@ -1286,23 +1335,126 @@ impl Gui {
 
     /// The left button went down on the sidebar: a window is shown, or the `+` opens one.
     /// Anywhere else it moves the window, as the title bar did.
+    /// A press on an entry can drag it, and a second one soon after edits its name.
     fn sidebar_click(&mut self) {
+        let now = Instant::now();
+        let last = self.last_sidebar_click.take();
         if self.on_sidebar_toggle() {
             self.toggle_sidebar();
             return;
         }
         match self.sidebar_hit() {
-            Some(SidebarHit::Entry(index)) => self.activate_window(index),
+            Some(SidebarHit::Entry(index)) => {
+                self.activate_window(index);
+                let double = last.is_some_and(|(at, entry)| {
+                    entry == index && now.duration_since(at) <= MULTI_CLICK
+                });
+                if double {
+                    self.start_window_rename(index);
+                } else {
+                    self.last_sidebar_click = Some((now, index));
+                    self.entry_drag = Some(index);
+                }
+            }
             Some(SidebarHit::NewWindow) => self.new_window(),
             None => self.drag_window(),
         }
     }
 
+    /// The right button went down on the sidebar: the menu of the system offers what can
+    /// be done with the entry under the pointer, or a new window anywhere else.
+    fn sidebar_menu(&mut self) {
+        let entry = match self.sidebar_hit() {
+            Some(SidebarHit::Entry(index)) => Some(index),
+            _ => None,
+        };
+        let scale = self.window.scale_factor();
+        let point = (self.position.0 / scale, self.position.1 / scale);
+        let choice = menu::context_menu(&self.window, point, &menu::menu_items(entry.is_some()));
+        // The menu takes the release of the button: nothing is left pressed.
+        self.bar_press = false;
+        match (choice, entry) {
+            (Some(MenuChoice::Rename), Some(index)) => self.start_window_rename(index),
+            (Some(MenuChoice::Close), Some(index)) => self.close_window(index),
+            (Some(MenuChoice::NewSpace), _) => self.new_window(),
+            _ => {}
+        }
+    }
+
+    /// The pointer moved with an entry of the sidebar held: over another entry, the held
+    /// one takes its place.
+    fn drag_entry(&mut self) {
+        let Some(from) = self.entry_drag else {
+            return;
+        };
+        if let Some(SidebarHit::Entry(to)) = self.sidebar_hit()
+            && to != from
+            && self.windows.move_tab(from, to)
+        {
+            self.entry_drag = Some(to);
+            self.last_sidebar_click = None;
+            self.refresh_sidebar();
+        }
+    }
+
+    /// Closes the window of the sidebar at `index` with all its tabs, asking first when
+    /// a program other than the shell runs in the foreground of any of them. The window
+    /// shown gives its place to its neighbor; closing the last one ends the application.
+    fn close_window(&mut self, index: usize) {
+        let active = self.windows.active_index();
+        let Some(slot) = self.windows.get(index) else {
+            return;
+        };
+        let tabs = if index == active {
+            &self.tabs
+        } else {
+            &slot.tabs
+        };
+        let running: Vec<_> = tabs
+            .iter()
+            .filter_map(|session| session.pty.foreground_process())
+            .collect();
+        if !closing::should_close_all(&running, dialog::confirm_close_space) {
+            return;
+        }
+        let id = slot.id;
+        self.last_sidebar_click = None;
+        self.entry_drag = None;
+        if self.renaming.as_ref().and_then(Renaming::window) == Some(id) {
+            self.renaming = None;
+        }
+        if index == active {
+            // A tab of it may be being renamed: the edit goes with it. Dropping the
+            // sessions sends their shells `SIGHUP`.
+            if self.renaming.as_ref().and_then(Renaming::tab).is_some() {
+                self.renaming = None;
+            }
+            self.bar_drag = None;
+            drop(std::mem::take(&mut self.tabs));
+            self.remove_empty_window();
+        } else {
+            drop(self.windows.remove(index));
+            self.refresh_tab_bar();
+        }
+    }
+
     /// Moves the window with the pointer while the button is held: the content covers
     /// the title bar, so the empty places at the top do what it did.
-    fn drag_window(&self) {
+    fn drag_window(&mut self) {
+        self.set_movable(true);
         if let Err(error) = self.window.drag_window() {
             tracing::debug!(%error, "could not move the window");
+        }
+    }
+
+    /// Whether the system moves the window when the pointer drags the place of the title
+    /// bar. It is off but while `drag_window` moves it: the tab bar stands there, and the
+    /// system decides before the press reaches the application, so a tab dragged would
+    /// move the window instead.
+    fn set_movable(&mut self, movable: bool) {
+        if self.movable != movable {
+            self.movable = movable;
+            appearance::set_movable(&self.window, movable);
         }
     }
 
@@ -1365,7 +1517,8 @@ impl Gui {
         let editing = self
             .renaming
             .as_ref()
-            .and_then(|renaming| self.tabs.position(|session| session.id == renaming.id));
+            .and_then(Renaming::tab)
+            .and_then(|id| self.tabs.position(|session| session.id == id));
         Some(match hit {
             Hit::Close(index) if editing == Some(index) => Hit::Tab(index),
             hit => hit,
@@ -1555,7 +1708,7 @@ impl Gui {
             return;
         }
         let Some(renaming) = self.tabs.get(index).map(|session| Renaming {
-            id: session.id,
+            target: RenameTarget::Tab(session.id),
             edit: LineEdit::new(session.label()),
         }) else {
             return;
@@ -1565,17 +1718,60 @@ impl Gui {
         self.refresh_tab_bar();
     }
 
-    /// Keeps the name being edited: a text with more than blanks names the tab, and an
-    /// empty one gives it back its title.
+    /// Opens the name of the window of the sidebar at `index` for editing in its entry,
+    /// unless a name is being edited already. A sidebar too narrow for the text unfolds
+    /// first.
+    fn start_window_rename(&mut self, index: usize) {
+        if self.renaming.is_some() {
+            return;
+        }
+        let Some(id) = self.windows.get(index).map(|slot| slot.id) else {
+            return;
+        };
+        if self.renderer.sidebar_label_cells() < MIN_LABEL_CELLS {
+            let now = Instant::now();
+            if self.sidebar.folded() {
+                self.sidebar.toggle(now, self.settings.sidebar_animation);
+            } else {
+                let max = self.sidebar.max();
+                self.sidebar
+                    .animate_to(max, now, self.settings.sidebar_animation);
+            }
+            self.step_sidebar(now);
+        }
+        let edit = LineEdit::new(&self.window_label(index));
+        self.cancel_sequence();
+        self.renaming = Some(Renaming {
+            target: RenameTarget::Window(id),
+            edit,
+        });
+        self.refresh_tab_bar();
+    }
+
+    /// Keeps the name being edited: a text with more than blanks names the tab or the
+    /// window, and an empty one gives it back its title or its folder.
     fn commit_rename(&mut self, text: &str) {
         let Some(renaming) = self.renaming.take() else {
             return;
         };
-        let name = Some(text.trim()).filter(|name| !name.is_empty());
-        if let Some(index) = self.tabs.position(|session| session.id == renaming.id)
-            && let Some(session) = self.tabs.get_mut(index)
-        {
-            session.name = name.map(str::to_owned);
+        let name = Some(text.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        match renaming.target {
+            RenameTarget::Tab(id) => {
+                if let Some(index) = self.tabs.position(|session| session.id == id)
+                    && let Some(session) = self.tabs.get_mut(index)
+                {
+                    session.name = name;
+                }
+            }
+            RenameTarget::Window(id) => {
+                if let Some(index) = self.windows.position(|slot| slot.id == id)
+                    && let Some(slot) = self.windows.get_mut(index)
+                {
+                    slot.name = name;
+                }
+            }
         }
         self.refresh_tab_bar();
     }
@@ -1790,6 +1986,8 @@ impl Gui {
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::NewTab => self.new_tab(),
             Action::NewWorkspace => self.new_window(),
+            Action::CloseWorkspace => self.close_window(self.windows.active_index()),
+            Action::RenameWorkspace => self.start_window_rename(self.windows.active_index()),
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => self.close_tab(),
             Action::RenameTab => self.start_rename(self.tabs.active_index()),
@@ -1895,6 +2093,10 @@ impl Gui {
     fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.position = (position.x, position.y);
         self.pointer_inside = true;
+        if !self.bar_press {
+            // A move of the window by `drag_window` is over.
+            self.set_movable(false);
+        }
         if self.sidebar_drag {
             self.drag_sidebar();
             return;
@@ -1902,6 +2104,10 @@ impl Gui {
         self.update_bar_hover();
         if self.bar_drag.is_some() {
             self.drag_tab();
+            return;
+        }
+        if self.entry_drag.is_some() {
+            self.drag_entry();
             return;
         }
         if self.selector.dragging() {
@@ -1957,8 +2163,22 @@ impl Gui {
             let editing = self
                 .renaming
                 .as_ref()
-                .and_then(|renaming| self.tabs.position(|session| session.id == renaming.id));
+                .and_then(Renaming::tab)
+                .and_then(|id| self.tabs.position(|session| session.id == id));
             if on_bar && editing.is_some() && self.bar_hit() == editing.map(Hit::Tab) {
+                self.bar_press = true;
+                return;
+            }
+            let entry = self
+                .renaming
+                .as_ref()
+                .and_then(Renaming::window)
+                .and_then(|id| self.windows.position(|slot| slot.id == id));
+            if on_sidebar
+                && button == MouseButton::Left
+                && entry.is_some()
+                && self.sidebar_hit() == entry.map(SidebarHit::Entry)
+            {
                 self.bar_press = true;
                 return;
             }
@@ -1968,8 +2188,10 @@ impl Gui {
         match state {
             ElementState::Pressed if on_sidebar => {
                 self.bar_press = true;
-                if button == MouseButton::Left {
-                    self.sidebar_click();
+                match button {
+                    MouseButton::Left => self.sidebar_click(),
+                    MouseButton::Right => self.sidebar_menu(),
+                    MouseButton::Middle => {}
                 }
                 return;
             }
@@ -1983,6 +2205,7 @@ impl Gui {
             ElementState::Released if self.bar_press => {
                 self.bar_press = false;
                 self.bar_drag = None;
+                self.entry_drag = None;
                 return;
             }
             _ => {}
@@ -2162,19 +2385,25 @@ fn sidebar_width(scale_factor: f64) -> u32 {
 
 /// A window of the sidebar.
 struct WindowSlot {
+    /// What tells it apart while the windows move or close.
+    id: u64,
     /// Its tabs, while it is not the one shown.
     tabs: Tabs<Session>,
     /// The color of its icon, picked when it opens.
     icon: Rgb,
+    /// The name it was given, shown instead of the folder of its active tab.
+    name: Option<String>,
 }
 
 impl WindowSlot {
     /// A window with no tabs yet and an icon of a color at random, other than `avoid`
     /// (the one of the window before it).
-    fn new(avoid: Option<Rgb>) -> Self {
+    fn new(id: u64, avoid: Option<Rgb>) -> Self {
         Self {
+            id,
             tabs: Tabs::default(),
             icon: random_icon_color(avoid),
+            name: None,
         }
     }
 }

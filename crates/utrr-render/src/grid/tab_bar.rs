@@ -106,6 +106,14 @@ pub(super) struct TabBar {
     sidebar_entries: Vec<SidebarEntry>,
     sidebar_active: usize,
     sidebar_hover: Option<SidebarHit>,
+    /// The entry of the sidebar whose name is being edited, with its cursor.
+    sidebar_edit: Option<TabEdit>,
+    /// What identifies each window of the sidebar, in order; where each entry was last
+    /// drawn (its top); and a change of their order being animated, from where they
+    /// were and since when.
+    sidebar_ids: Vec<u64>,
+    sidebar_drawn: Vec<(u64, f32)>,
+    sidebar_transition: Option<(Vec<(u64, f32)>, Instant)>,
     dirty: bool,
 }
 
@@ -141,8 +149,9 @@ impl BarFont {
 /// What the entry of a window shows in the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidebarEntry {
-    /// The folder its active tab is in: `~`, `dev`.
-    pub folder: String,
+    /// What it shows: its name, or the folder its active tab is in (`~`, `dev`). The
+    /// letter of its icon is the first one of it.
+    pub label: String,
     /// The color of its square icon, one of [`SIDEBAR_ICON_COLORS`].
     pub icon: Rgb,
 }
@@ -171,9 +180,10 @@ fn icon_letter_color(color: Rgb) -> Rgb {
 }
 
 impl TabBar {
-    /// Whether a tab is still coming, going or moving to its place.
+    /// Whether a tab or an entry of the sidebar is still coming, going or moving to its
+    /// place.
     pub fn animating(&self) -> bool {
-        self.transition.is_some()
+        self.transition.is_some() || self.sidebar_transition.is_some()
     }
 
     pub fn mark_dirty(&mut self) {
@@ -675,6 +685,33 @@ impl BarScene {
     }
 }
 
+/// Moves `entries` (the tops of their places in the layout) along a change of their
+/// order: each one is `progress` (eased, 0 to 1) of the way from where `from` says the
+/// entry with its id was drawn, and an entry that was not drawn is in its place. Without
+/// ids for every entry, nothing moves. Returns where each one is drawn, by id.
+fn glide_entries(
+    entries: &mut [utrr_ui::Rect],
+    ids: &[u64],
+    from: Option<(&[(u64, f32)], f32)>,
+) -> Vec<(u64, f32)> {
+    if ids.len() < entries.len() {
+        return Vec::new();
+    }
+    entries
+        .iter_mut()
+        .zip(ids)
+        .map(|(entry, &id)| {
+            if let Some((from, progress)) = from
+                && progress < 1.0
+                && let Some(&(_, start)) = from.iter().find(|(drawn, _)| *drawn == id)
+            {
+                entry.y = start + (entry.y - start) * progress;
+            }
+            (id, entry.y)
+        })
+        .collect()
+}
+
 /// The sizes the sidebar is drawn with, in pixels.
 #[derive(Clone, Copy, Debug)]
 struct SidebarMetrics {
@@ -747,7 +784,8 @@ pub const NEW_WINDOW_LABEL: &str = "New Space";
 /// What the sidebar draws: a rounded card per window that fits, with the folder of its
 /// active tab, the `+` that opens a window, and a line of the color of the borders down
 /// its right edge, the whole height of the window, `edge` pixels wide. `size` is the
-/// width of the sidebar and the height of the window. The active window has the
+/// width of the sidebar and the height of the window. The entry `edit` names shows the
+/// field of its name being edited instead of its label. The active window has the
 /// background of the terminal and the border of the active tab; the others, the color
 /// of the zone of the tabs, and the border while the pointer is over them.
 fn sidebar_shapes(
@@ -755,6 +793,7 @@ fn sidebar_shapes(
     entries: &[SidebarEntry],
     active: usize,
     hover: Option<SidebarHit>,
+    edit: Option<TabEdit>,
     colors: BarColors,
     metrics: SidebarMetrics,
 ) -> Vec<Shape> {
@@ -805,7 +844,7 @@ fn sidebar_shapes(
             radius: sidebar.icon_radius,
         }));
         let letter: String = entry
-            .folder
+            .label
             .chars()
             .next()
             .map(|first| first.to_uppercase().collect())
@@ -829,7 +868,23 @@ fn sidebar_shapes(
             .max(0.0) as usize;
         let clip = Range::new(rect.x, rect.x + rect.width);
         let fg = if is_active { colors.text } else { colors.dim };
-        if let Some((chars, wide)) = title_cells(&entry.folder, room) {
+        let y = (rect.y + (rect.height - text.1) / 2.0).round();
+        if let Some(edit) = edit.filter(|edit| edit.index == index) {
+            field_shapes(
+                &mut shapes,
+                Field {
+                    x: text_x,
+                    y,
+                    run_y: Some(y),
+                    cell: text,
+                    colors,
+                    clip,
+                },
+                &entry.label,
+                edit,
+                room,
+            );
+        } else if let Some((chars, wide)) = title_cells(&entry.label, room) {
             shapes.push(Shape::Text(TextRun {
                 x: text_x.round(),
                 chars,
@@ -837,7 +892,7 @@ fn sidebar_shapes(
                 fg,
                 clip,
                 big: false,
-                y: Some((rect.y + (rect.height - text.1) / 2.0).round()),
+                y: Some(y),
             }));
         }
     }
@@ -1040,7 +1095,15 @@ impl TabFrame<'_> {
             })
         };
         if let Some(edit) = edit {
-            self.field(shapes, x + side, label, edit, title_room, clip);
+            let field = Field {
+                x: x + side,
+                y: self.text_y,
+                run_y: None,
+                cell: self.text,
+                colors: self.colors,
+                clip,
+            };
+            field_shapes(shapes, field, label, edit, title_room);
         } else if let Some(cells) = title_cells(label, title_room) {
             let start = x + (width - cells.0.len() as f32 * cell) / 2.0;
             let fg = if active {
@@ -1103,83 +1166,91 @@ impl TabFrame<'_> {
             });
         }
     }
+}
 
-    /// A name being edited from `x`, in `room` cells: its text, and its cursor or its
-    /// selection.
-    fn field(
-        &self,
-        shapes: &mut Vec<Shape>,
-        x: f32,
-        text: &str,
-        edit: TabEdit,
-        room: usize,
-        clip: Range,
-    ) {
-        let (cell, height) = self.text;
-        let x = x.round();
-        let (shown, cursor_cell) = edit_view(text, edit.cursor, room);
-        let mut chars = Vec::new();
-        let mut wide = Vec::new();
-        for &(ch, width) in &shown {
-            if width == 2 {
-                wide.push(chars.len());
-            }
-            chars.push(ch);
-            if width == 2 {
-                chars.push(' ');
-            }
+/// Where a field being edited goes and how it looks.
+#[derive(Clone, Copy)]
+struct Field {
+    /// Where its text starts and the top of its row.
+    x: f32,
+    y: f32,
+    /// The row its text runs give: `None` is the one of the tab bar.
+    run_y: Option<f32>,
+    /// The cell of the text.
+    cell: (f32, f32),
+    colors: BarColors,
+    clip: Range,
+}
+
+/// A name being edited at `field`, in `room` cells: its text, and its cursor or its
+/// selection. The tabs and the entries of the sidebar draw it alike.
+fn field_shapes(shapes: &mut Vec<Shape>, field: Field, text: &str, edit: TabEdit, room: usize) {
+    let Field {
+        x,
+        y,
+        run_y,
+        cell: (cell, height),
+        colors,
+        clip,
+    } = field;
+    let x = x.round();
+    let (shown, cursor_cell) = edit_view(text, edit.cursor, room);
+    let mut chars = Vec::new();
+    let mut wide = Vec::new();
+    for &(ch, width) in &shown {
+        if width == 2 {
+            wide.push(chars.len());
         }
-        let rect = |from: usize, cells: usize, fill| {
-            Shape::Rect(RectShape {
-                rect: [
-                    x + from as f32 * cell,
-                    self.text_y,
-                    cells as f32 * cell,
-                    height,
-                ],
-                clip,
-                fill,
-                border: 0,
-                radius: 0.0,
-            })
+        chars.push(ch);
+        if width == 2 {
+            chars.push(' ');
+        }
+    }
+    let rect = |from: usize, cells: usize, fill| {
+        Shape::Rect(RectShape {
+            rect: [x + from as f32 * cell, y, cells as f32 * cell, height],
+            clip,
+            fill,
+            border: 0,
+            radius: 0.0,
+        })
+    };
+    let run = |from: usize, chars: Vec<char>, wide: Vec<usize>, fg| {
+        Shape::Text(TextRun {
+            x: x + from as f32 * cell,
+            chars,
+            wide,
+            fg,
+            clip,
+            big: false,
+            y: run_y,
+        })
+    };
+    if edit.selected {
+        if !chars.is_empty() {
+            shapes.push(rect(0, chars.len(), colors.dim));
+            shapes.push(run(0, chars, wide, colors.inverse));
+        }
+        return;
+    }
+    let cursor_width = if wide.contains(&cursor_cell) { 2 } else { 1 };
+    let under = chars.get(cursor_cell).copied().filter(|ch| *ch != ' ');
+    if under.is_some() {
+        // The character under the cursor is drawn apart, inverted.
+        chars[cursor_cell] = ' ';
+        wide.retain(|cell| *cell != cursor_cell);
+    }
+    shapes.push(rect(cursor_cell, cursor_width, colors.text));
+    if chars.iter().any(|ch| *ch != ' ') {
+        shapes.push(run(0, chars, wide, colors.text));
+    }
+    if let Some(ch) = under {
+        let (chars, wide) = if cursor_width == 2 {
+            (vec![ch, ' '], vec![0])
+        } else {
+            (vec![ch], Vec::new())
         };
-        let run = |from: usize, chars: Vec<char>, wide: Vec<usize>, fg| {
-            Shape::Text(TextRun {
-                x: x + from as f32 * cell,
-                chars,
-                wide,
-                fg,
-                clip,
-                big: false,
-                y: None,
-            })
-        };
-        if edit.selected {
-            if !chars.is_empty() {
-                shapes.push(rect(0, chars.len(), self.colors.dim));
-                shapes.push(run(0, chars, wide, self.colors.inverse));
-            }
-            return;
-        }
-        let cursor_width = if wide.contains(&cursor_cell) { 2 } else { 1 };
-        let under = chars.get(cursor_cell).copied().filter(|ch| *ch != ' ');
-        if under.is_some() {
-            // The character under the cursor is drawn apart, inverted.
-            chars[cursor_cell] = ' ';
-            wide.retain(|cell| *cell != cursor_cell);
-        }
-        shapes.push(rect(cursor_cell, cursor_width, self.colors.text));
-        if chars.iter().any(|ch| *ch != ' ') {
-            shapes.push(run(0, chars, wide, self.colors.text));
-        }
-        if let Some(ch) = under {
-            let (chars, wide) = if cursor_width == 2 {
-                (vec![ch, ' '], vec![0])
-            } else {
-                (vec![ch], Vec::new())
-            };
-            shapes.push(run(cursor_cell, chars, wide, self.colors.inverse));
-        }
+        shapes.push(run(cursor_cell, chars, wide, colors.inverse));
     }
 }
 
@@ -1446,6 +1517,21 @@ impl GridRenderer {
         self.tab_bar.dirty = true;
     }
 
+    /// What identifies each window of the sidebar, in the order of the entries. When it
+    /// changes (a window moved or closed) the entries glide from where they were drawn
+    /// to their new places, as the tabs do.
+    pub fn set_sidebar_ids(&mut self, ids: &[u64]) {
+        if self.tab_bar.sidebar_ids == ids {
+            return;
+        }
+        if !self.tab_bar.sidebar_ids.is_empty() && !self.tab_bar.sidebar_drawn.is_empty() {
+            self.tab_bar.sidebar_transition =
+                Some((self.tab_bar.sidebar_drawn.clone(), Instant::now()));
+        }
+        self.tab_bar.sidebar_ids = ids.to_vec();
+        self.tab_bar.dirty = true;
+    }
+
     /// Forgets the tabs drawn so far: the next ones appear in their places without
     /// gliding, as when another window of the sidebar is shown.
     pub fn reset_tab_ids(&mut self) {
@@ -1616,6 +1702,22 @@ impl GridRenderer {
         )
     }
 
+    /// How many cells of text the label of an entry has room for at the width the
+    /// sidebar has now, as [`sidebar_shapes`] places it.
+    pub fn sidebar_label_cells(&self) -> usize {
+        let sidebar = self.sidebar_layout_of(0);
+        let Some(entry) = sidebar.new_window else {
+            return 0;
+        };
+        let metrics = self.bar_cell_metrics();
+        let text = text_cell((metrics.width as f32, metrics.height as f32));
+        let icon = sidebar.icon(entry);
+        let text_x = icon.x + icon.width + sidebar.padding;
+        ((entry.x + entry.width - sidebar.padding - text_x) / text.0)
+            .floor()
+            .max(0.0) as usize
+    }
+
     fn sidebar_layout(&self) -> Sidebar {
         self.sidebar_layout_of(self.tab_bar.sidebar_entries.len())
     }
@@ -1633,6 +1735,15 @@ impl GridRenderer {
     pub fn set_sidebar_hover(&mut self, hover: Option<SidebarHit>) {
         if self.tab_bar.sidebar_hover != hover {
             self.tab_bar.sidebar_hover = hover;
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// Shows the label of an entry of the sidebar as a field being edited, or no field
+    /// with `None`. Give it the entries first, with the text being edited in its label.
+    pub fn set_sidebar_edit(&mut self, edit: Option<TabEdit>) {
+        if self.tab_bar.sidebar_edit != edit {
+            self.tab_bar.sidebar_edit = edit;
             self.tab_bar.dirty = true;
         }
     }
@@ -1723,13 +1834,29 @@ impl GridRenderer {
         }
         self.tab_bar.drawn = scene.drawn.clone();
         scene.shift(left);
-        let sidebar = self.sidebar_layout();
+        let mut sidebar = self.sidebar_layout();
+        let progress = self.tab_bar.sidebar_transition.as_ref().map(|(_, start)| {
+            let t = start.elapsed().as_secs_f32() / TAB_TRANSITION.as_secs_f32();
+            1.0 - (1.0 - t.min(1.0)).powi(3)
+        });
+        let from = self
+            .tab_bar
+            .sidebar_transition
+            .as_ref()
+            .zip(progress)
+            .map(|((from, _), progress)| (from.as_slice(), progress));
+        self.tab_bar.sidebar_drawn =
+            glide_entries(&mut sidebar.entries, &self.tab_bar.sidebar_ids, from);
+        if progress.is_some_and(|progress| progress >= 1.0) {
+            self.tab_bar.sidebar_transition = None;
+        }
         let edge = size.scale.round().max(1.0);
         scene.shapes.extend(sidebar_shapes(
             &sidebar,
             &self.tab_bar.sidebar_entries,
             self.tab_bar.sidebar_active,
             self.tab_bar.sidebar_hover,
+            self.tab_bar.sidebar_edit,
             colors,
             SidebarMetrics {
                 text: scene.text_cell,
@@ -2461,11 +2588,11 @@ mod tests {
         );
         let entries = [
             SidebarEntry {
-                folder: "~".into(),
+                label: "~".into(),
                 icon: SIDEBAR_ICON_COLORS[5],
             },
             SidebarEntry {
-                folder: "ondesanmarcos".into(),
+                label: "ondesanmarcos".into(),
                 icon: SIDEBAR_ICON_COLORS[2],
             },
         ];
@@ -2474,6 +2601,7 @@ mod tests {
             &entries,
             0,
             Some(SidebarHit::Entry(1)),
+            None,
             COLORS,
             TEST_METRICS,
         );
@@ -2574,6 +2702,7 @@ mod tests {
             &[],
             0,
             None,
+            None,
             COLORS,
             SidebarMetrics {
                 size: (36.0, 600.0),
@@ -2610,10 +2739,10 @@ mod tests {
             },
         );
         let entries = [SidebarEntry {
-            folder: "a".repeat(60),
+            label: "a".repeat(60),
             icon: SIDEBAR_ICON_COLORS[0],
         }];
-        let shapes = sidebar_shapes(&sidebar, &entries, 0, None, COLORS, TEST_METRICS);
+        let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
         // The letter first, then the name: from 32 to 196 − 6 = 190, 158 / 9 = 17 cells,
         // the last one an ellipsis.
         let name = shapes
@@ -2626,6 +2755,149 @@ mod tests {
             .unwrap();
         assert_eq!(name.len(), 17);
         assert_eq!(name.last(), Some(&'…'));
+    }
+
+    #[test]
+    fn an_entry_being_renamed_shows_its_field_with_the_cursor_or_the_selection() {
+        let sidebar = Sidebar::layout(
+            2,
+            SidebarBar {
+                width: 200.0,
+                height: 600.0,
+                top: 32.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+        );
+        let entries = [
+            SidebarEntry {
+                label: "~".into(),
+                icon: SIDEBAR_ICON_COLORS[5],
+            },
+            SidebarEntry {
+                label: "web".into(),
+                icon: SIDEBAR_ICON_COLORS[2],
+            },
+        ];
+        let shapes_with = |edit| {
+            sidebar_shapes(
+                &sidebar,
+                &entries,
+                0,
+                None,
+                Some(edit),
+                COLORS,
+                TEST_METRICS,
+            )
+        };
+        // The second entry (from 92) is edited with the cursor after `we`: the text from
+        // 32, 6 after the icon, a cell of the color of the text under the cursor at
+        // 32 + 2 × 9 = 50, and the `b` under it inverted.
+        let shapes = shapes_with(TabEdit {
+            index: 1,
+            cursor: 2,
+            selected: false,
+        });
+        let y = 92.0 + (26.0_f32 - 14.0) / 2.0;
+        let cursor = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill == COLORS.text => Some(rect.rect),
+            _ => None,
+        });
+        assert_eq!(cursor, Some([50.0, y, 9.0, 14.0]));
+        let runs: Vec<(String, f32, Option<f32>, u32)> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(run) => Some((run.chars.iter().collect(), run.x, run.y, run.fg)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            runs.contains(&("we ".into(), 32.0, Some(y), COLORS.text)),
+            "{runs:?}"
+        );
+        assert!(
+            runs.contains(&("b".into(), 50.0, Some(y), COLORS.inverse)),
+            "{runs:?}"
+        );
+        assert!(
+            !runs.iter().any(|(text, ..)| text == "web"),
+            "the label is not drawn as well"
+        );
+        // All selected: the text on the dim color, inverted, and no cursor.
+        let shapes = shapes_with(TabEdit {
+            index: 1,
+            cursor: 3,
+            selected: true,
+        });
+        let selection = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill == COLORS.dim => Some(rect.rect),
+            _ => None,
+        });
+        assert_eq!(selection, Some([32.0, y, 27.0, 14.0]));
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            Shape::Text(run) if run.chars == ['w', 'e', 'b'] && run.fg == COLORS.inverse
+        )));
+    }
+
+    #[test]
+    fn the_letter_of_the_icon_is_the_first_one_of_the_label() {
+        let sidebar = Sidebar::layout(
+            1,
+            SidebarBar {
+                width: 200.0,
+                height: 600.0,
+                top: 32.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+        );
+        let entries = [SidebarEntry {
+            label: "servidor".into(),
+            icon: SIDEBAR_ICON_COLORS[5],
+        }];
+        let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
+        let texts: Vec<String> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(run) => Some(run.chars.iter().collect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["S", "servidor", "New Space"]);
+    }
+
+    #[test]
+    fn the_entries_glide_from_where_they_were_drawn_to_their_new_places() {
+        let place = |y| utrr_ui::Rect {
+            x: 4.0,
+            y,
+            width: 192.0,
+            height: 26.0,
+        };
+        // Window 7 moved from the second place to the first, past window 3.
+        let mut entries = [place(70.0), place(100.0), place(130.0)];
+        let from = [(3, 70.0), (7, 100.0), (9, 130.0)];
+        let drawn = glide_entries(&mut entries, &[7, 3, 9], Some((&from, 0.5)));
+        assert_eq!(drawn, [(7, 85.0), (3, 85.0), (9, 130.0)]);
+        assert_eq!(entries[0].y, 85.0);
+        // At the end, and with no change going on, each one is in its place.
+        let mut entries = [place(70.0), place(100.0)];
+        assert_eq!(
+            glide_entries(&mut entries, &[7, 3], Some((&from, 1.0))),
+            [(7, 70.0), (3, 100.0)]
+        );
+        let mut entries = [place(70.0), place(100.0)];
+        assert_eq!(
+            glide_entries(&mut entries, &[7, 3], None),
+            [(7, 70.0), (3, 100.0)]
+        );
+        // A new window, which was not drawn, starts in its place.
+        let mut entries = [place(70.0), place(100.0)];
+        assert_eq!(
+            glide_entries(&mut entries, &[3, 5], Some((&from[..1], 0.5))),
+            [(3, 70.0), (5, 100.0)]
+        );
     }
 
     #[test]
