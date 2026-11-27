@@ -79,6 +79,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H9.5 Navegación con teclado | [H9.5-workspace-navigation](H9.5-workspace-navigation/spec.md) | Verificada |
 | H9.6 Recordar el tamaño | [H9.6-remember-size](H9.6-remember-size/spec.md) | Verificada |
 | H9.7 Asomar la barra lateral | [H9.7-peek-sidebar](H9.7-peek-sidebar/spec.md) | Verificada |
+| H10.1 Plugins y temas | [H10.1-zsh-plugins](H10.1-zsh-plugins/spec.md) | Verificada |
 
 ### Estados
 
