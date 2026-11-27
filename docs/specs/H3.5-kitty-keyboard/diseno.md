@@ -54,8 +54,10 @@ winit ──► bamboo-app ──► bamboo-input ──► bytes ──► PTY
 
 ## `bamboo-app`
 - `pointer::key_modes` copia `disambiguate: modes.keyboard_flags & 1 != 0`.
-- `translate_key` recibe también si el modo está activo. Con el modo activo y `ctrl` o Meta pulsados, una tecla de carácter se traduce a `Key::Text` con el texto de `event.key_without_modifiers()` (la misma fuente que ya usa `trigger_of`). Así `ctrl+shift+a` da `a` y `alt+2` da `2` aunque el teclado produzca `"` o `@` (R7, R10).
-  - Esta regla se aísla en una función pura (`base_text(logical, without_mods, mods, disambiguate) -> Option<&str>`) para probarla sin winit.
+- `handle_key` copia los modos del terminal antes de traducir la tecla (antes lo hacía después), porque la traducción depende de ellos.
+- `translate_key` recibe también la tecla sin modificadores (`base_key`, de `event.key_without_modifiers()`, la misma fuente que ya usa `trigger_of`) y los `KeyModes`. Con el modo activo y `ctrl` o Meta pulsados, una tecla de carácter se traduce a `Key::Text` con esa tecla. Así `ctrl+shift+a` da `a` y `ctrl+shift+2` da `2` aunque el teclado produzca `A` o `@` (R7, R10).
+  - Esta regla se aísla en una función pura, `pointer::key_text(text, base, mods, modes) -> &str`, para probarla sin winit.
+  - `trigger_of` llama a `translate_key` solo para teclas que no son caracteres, con los modos clásicos: el protocolo no cambia los atajos.
 - Los atajos (`Keybinds`, `Sequencer`) no cambian: se resuelven antes de codificar (R8). El `bytes_of` que usa el `Sequencer` para repetir teclas ya llama a `encode` con los mismos `modes`, así que una secuencia cancelada se repite con la codificación correcta.
 - La selección con `shift+flecha` (`extend_key`) va antes de la codificación y no cambia.
 

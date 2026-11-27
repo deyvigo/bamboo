@@ -2,7 +2,7 @@
 
 Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pantalla-completa.md#h35-protocolo-de-teclado-ampliado)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Con la codificación clásica, `Enter` y `shift+Enter` envían el mismo `\r`, y lo mismo pasa con `Tab`/`ctrl+Tab`, `Backspace`/`shift+Backspace` o `Escape` y el comienzo de una secuencia. Las aplicaciones modernas (Claude Code, `neovim`, `helix`, `fish`) resuelven esto con el [protocolo de teclado de kitty](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): la aplicación consulta si el terminal lo soporta y, si es así, pide recibir las teclas en forma `CSI … u`. Esta historia implementa ese protocolo con el nivel **1, «desambiguar»**, que basta para que `shift+Enter` haga un salto de línea en Claude Code sin configurar nada. Las aplicaciones que no lo piden siguen recibiendo exactamente los mismos bytes que hoy.
@@ -56,11 +56,11 @@ Con la codificación clásica, `Enter` y `shift+Enter` envían el mismo `\r`, y 
 | Pantallas y reinicio | R4 | Tests de `bamboo-term`: banderas separadas en la pantalla alternativa, restauradas al salir; `ESC c` las borra | Pasa (tests de `terminal.rs`) |
 | Codificación desambiguada | R7, R8 | Tests de `bamboo-input`: cada caso de R7 con y sin modificadores, LNM, Meta y `option` componiendo, teclado numérico, `cmd` sin salida | Pasa (tests `kitty_*` de `bamboo-input`) |
 | Sin protocolo, nada cambia | R9 | Los tests existentes de `bamboo-input` pasan sin tocarlos, más uno que recorre todas las teclas y modificadores con banderas 0 | Pasa (tests anteriores sin cambios; `without_the_protocol_shift_enter_is_still_a_return` y `kitty_leaves_the_other_keys_as_they_were`) |
-| Tecla sin modificadores | R10 | Test de `bamboo-app` con la traducción separada de winit: `ctrl+shift+a` da el código de `a` | Pendiente |
-| Claude Code | todos | A mano en Bamboo: en Claude Code, `shift+Enter` inserta un salto de línea y `Enter` envía; al salir, `shift+Enter` en zsh se comporta como antes (no aparece `;2;13~` ni similar) | Pendiente |
-| Otras aplicaciones | R4, R9 | A mano: `vim` y `less` funcionan igual; `nvim` (si está instalado) distingue `ctrl+i` de `Tab` | Pendiente |
-| Memoria | R11 | `footprint` en reposo y con Claude Code abierto, registrado en [memoria.md](../../memoria.md) | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Tecla sin modificadores | R10 | Test de `bamboo-app` con la traducción separada de winit: `ctrl+shift+a` da el código de `a` | Pasa (tests de `pointer.rs`: `the_kitty_protocol_sends_the_key_without_modifiers` y `the_keyboard_flags_turn_on_disambiguate`) |
+| Claude Code | todos | A mano en Bamboo: en Claude Code, `shift+Enter` inserta un salto de línea y `Enter` envía; al salir, `shift+Enter` en zsh se comporta como antes (no aparece `;2;13~` ni similar) | Pasa (a mano en Bamboo) |
+| Otras aplicaciones | R4, R9 | A mano: `vim` y `less` funcionan igual; `nvim` (si está instalado) distingue `ctrl+i` de `Tab` | Pasa en `vim` y `less` (a mano: `shift+Enter` hace lo mismo que `Enter`, porque no piden el protocolo); `nvim` no se probó |
+| Memoria | R11 | `footprint` en reposo y con Claude Code abierto, registrado en [memoria.md](../../memoria.md) | Pasa (89 MB con foco y 47 MB sin foco con Claude Code abierto; la diferencia con H9.4 es `IOSurface`, por el tamaño de la ventana; no se midió en reposo en el mismo proceso) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |
 
 ## Referencias comprobadas
 - [Protocolo de teclado de kitty](https://sw.kovidgoyal.net/kitty/keyboard-protocol/): pila, `CSI = flags ; modo u`, pilas separadas por pantalla, desalojo de la entrada más antigua con la pila llena, límite de tamaño a criterio del terminal, códigos funcionales y código sin `shift` para el texto.

@@ -13,12 +13,12 @@
 - [x] Tests: `cmd` sigue sin producir bytes con el modo activo; con `disambiguate = false` los tests anteriores pasan sin cambios (solo ganan el campo nuevo en sus constantes) y `shift+Enter` sigue siendo `\r` con cualquier modificador (R8, R9)
 
 **C. Aplicación (`bamboo-app`)**
-- [ ] `pointer::key_modes` con `disambiguate` (R10)
-- [ ] `base_text` y su uso en `translate_key`, con tests sin winit (`ctrl+shift+a` → `a`) (R10)
+- [x] `pointer::key_modes` con `disambiguate` (R10)
+- [x] `pointer::key_text` y su uso en `translate_key`, con tests sin winit (`ctrl+shift+a` → `a`) (R10)
 
 **Cierre**
-- [ ] Comprobación manual en Bamboo: Claude Code (`shift+Enter` hace salto de línea, `Enter` envía; al salir, zsh recibe `\r` con `shift+Enter`), `vim` y `less` igual que antes, `nvim` si está instalado (todos)
-- [ ] Memoria: `footprint` en reposo y con Claude Code abierto, en `memoria.md` (R11)
-- [ ] Documentación: en `atajos.md`, precisar la línea de «Protocolo de teclado extendido» (hoy lo anuncia sin estar hecho): protocolo de kitty, nivel «desambiguar»; y una nota sobre `shift+enter=send_text:\x1b\r` para programas que no piden el protocolo
-- [ ] Marcar H3.5 como verificada en la spec, `specs/README.md` y este archivo
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] Comprobación manual en Bamboo: Claude Code (`shift+Enter` hace salto de línea, `Enter` envía; al salir, zsh recibe `\r` con `shift+Enter`), `vim` y `less` igual que antes, `nvim` si está instalado (todos)
+- [x] Memoria: `footprint` en reposo y con Claude Code abierto, en `memoria.md` (R11)
+- [x] Documentación: en `atajos.md`, precisar la línea de «Protocolo de teclado extendido» (hoy lo anuncia sin estar hecho): protocolo de kitty, nivel «desambiguar»; y una nota sobre `shift+enter=send_text:\x1b\r` para programas que no piden el protocolo
+- [x] Marcar H3.5 como verificada en la spec, `specs/README.md` y este archivo
+- [x] fmt, clippy, test y CI en verde de cada fase

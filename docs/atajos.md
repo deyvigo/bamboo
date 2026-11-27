@@ -218,5 +218,6 @@ cmd+backspace    send_text:\x15
 Las teclas que no coinciden con ningún atajo se codifican como bytes para el programa en ejecución:
 
 - Modo legado para teclas de edición, cursores y funciones.
-- Protocolo de teclado extendido (secuencias `CSI u`) cuando la aplicación lo solicita.
+- Protocolo de teclado de kitty, nivel «desambiguar» (`CSI > 1 u`), cuando la aplicación lo solicita: `Escape`, `Enter`, `Tab` y `Backspace` con modificadores, y las teclas con `ctrl` o Meta, se envían como `CSI … u`. Así Claude Code, `fish` o `neovim` distinguen `shift+Enter` de `Enter`. Los programas que no lo piden reciben los bytes de siempre.
+- Para que `shift+Enter` haga algo distinto en un programa que no pide el protocolo, se puede redefinir: `keybind = shift+enter=send_text:\x1b\r` (envía `ESC` + `Enter`, que muchos programas toman como salto de línea).
 - `macos-option-as-alt` controla si `option` envía Meta (`ESC` + tecla) para atajos de zsh como `alt+b` o `alt+f`. Por defecto está en `false` y `option` compone los caracteres especiales del teclado.
