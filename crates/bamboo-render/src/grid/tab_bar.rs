@@ -42,7 +42,7 @@ const CLOSE_RING: f32 = 2.0;
 /// The side of the cross that closes a tab, in cells, and its stroke, in points.
 const CLOSE_CELLS: f32 = 0.9;
 const CLOSE_STROKE_PT: f32 = 1.3;
-/// The side of the `+` against its circle.
+/// The side of the `+` against its button.
 const PLUS_SIZE: f32 = 0.5;
 /// The radius of the corners of the tabs and of their zone, in points: the one of the
 /// entries of the sidebar.
@@ -434,6 +434,8 @@ pub(crate) struct TextRun {
     pub big: bool,
     /// The top of its row, when it is not one of the rows of the tab bar (the sidebar).
     pub y: Option<f32>,
+    /// Drawn with the bold face of the font (the letter of an icon of the sidebar).
+    pub bold: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -728,8 +730,9 @@ struct SidebarMetrics {
     line_top: f32,
 }
 
-/// The button that folds the sidebar: a circle like the one of the `+`, with a window
-/// and its sidebar inside, a rounded outline and a line down its left third.
+/// The button that folds the sidebar: the icon of a window with its sidebar, a rounded
+/// outline and a line down its left third, in the middle of a square as tall as the
+/// tabs that takes the clicks. Nothing is drawn around it.
 fn sidebar_toggle_shapes(rect: [f32; 4], colors: BarColors, scale: f32) -> Vec<Shape> {
     let [x, y, diameter, _] = rect;
     let clip = Range::new(x, x + diameter);
@@ -743,13 +746,6 @@ fn sidebar_toggle_shapes(rect: [f32; 4], colors: BarColors, scale: f32) -> Vec<S
     ];
     let stroke = (BORDER_PT * scale).round().max(1.0);
     vec![
-        Shape::Rect(RectShape {
-            rect,
-            clip,
-            fill: 0,
-            border: colors.border,
-            radius: diameter / 2.0,
-        }),
         Shape::Rect(RectShape {
             rect: icon,
             clip,
@@ -859,6 +855,7 @@ fn sidebar_shapes(
                 clip: icon_clip,
                 big: false,
                 y: Some((icon.y + (icon.height - text.1) / 2.0).round()),
+                bold: true,
             }));
         }
         // The folder, after the icon.
@@ -893,6 +890,7 @@ fn sidebar_shapes(
                 clip,
                 big: false,
                 y: Some(y),
+                bold: false,
             }));
         }
     }
@@ -932,6 +930,7 @@ fn sidebar_shapes(
                 clip,
                 big: false,
                 y: Some((button.y + (button.height - text.1) / 2.0).round()),
+                bold: false,
             }));
         }
     }
@@ -1092,6 +1091,7 @@ impl TabFrame<'_> {
                 clip,
                 big,
                 y: None,
+                bold: false,
             })
         };
         if let Some(edit) = edit {
@@ -1224,6 +1224,7 @@ fn field_shapes(shapes: &mut Vec<Shape>, field: Field, text: &str, edit: TabEdit
             clip,
             big: false,
             y: run_y,
+            bold: false,
         })
     };
     if edit.selected {
@@ -1425,7 +1426,8 @@ pub(crate) fn bar_scene(
         }
     }
     if let Some(button) = strip.new_tab {
-        // A circle as tall as the tabs, after the gap at the start of the button.
+        // A rounded square as tall as the tabs, after the gap at the start of the
+        // button: a card like the button that opens a window in the sidebar.
         let diameter = tab_height.min(button.width()).round();
         let left = button.end - diameter;
         let center = (left + diameter / 2.0, tab_y + tab_height / 2.0);
@@ -1433,9 +1435,9 @@ pub(crate) fn bar_scene(
             shapes.push(Shape::Rect(RectShape {
                 rect: [left, tab_y, diameter, diameter],
                 clip: whole,
-                fill: 0,
-                border: colors.border,
-                radius: diameter / 2.0,
+                fill: colors.bar,
+                border: 0,
+                radius: (TAB_RADIUS_PT * scale).min(diameter / 2.0),
             }));
             let side = (diameter * PLUS_SIZE).round();
             shapes.push(Shape::Plus {
@@ -1598,10 +1600,15 @@ impl GridRenderer {
     }
 
     /// The atlas slot of a glyph of the bars, or a blank one when the atlas is full.
-    fn bar_glyph_slot(&mut self, queue: &wgpu::Queue, glyphs: &CellGlyphs) -> u32 {
+    fn bar_glyph_slot(
+        &mut self,
+        queue: &wgpu::Queue,
+        glyphs: &CellGlyphs,
+        style: FaceStyle,
+    ) -> u32 {
         let Some(bar) = &mut self.bar_font else {
             return self
-                .glyph_slot(queue, glyphs, FaceStyle::REGULAR, true)
+                .glyph_slot(queue, glyphs, style, true)
                 .unwrap_or(BLANK_SLOT);
         };
         if bar.font.is_color(glyphs) {
@@ -1614,7 +1621,7 @@ impl GridRenderer {
                 .map_or(BLANK_SLOT, |slot| slot | COLOR_BIT)
         } else {
             bar.atlas
-                .slot_for(queue, &mut bar.font, glyphs, FaceStyle::REGULAR)
+                .slot_for(queue, &mut bar.font, glyphs, style)
                 .unwrap_or(BLANK_SLOT)
         }
     }
@@ -1963,7 +1970,11 @@ impl GridRenderer {
                         Some(bar) => &mut bar.font,
                         None => &mut self.font,
                     };
-                    font.shape(&run.chars, FaceStyle::REGULAR, hints, &mut glyphs);
+                    let style = FaceStyle {
+                        bold: run.bold,
+                        ..FaceStyle::REGULAR
+                    };
+                    font.shape(&run.chars, style, hints, &mut glyphs);
                     glyphs.resize(run.chars.len(), CellGlyphs::default());
                     for (offset, (&ch, cell)) in run.chars.iter().zip(&glyphs).enumerate() {
                         let (width, height, y) = if run.big {
@@ -1977,7 +1988,7 @@ impl GridRenderer {
                             continue;
                         }
                         // A full atlas leaves the glyph blank: the bar never empties it.
-                        let glyph = self.bar_glyph_slot(queue, cell);
+                        let glyph = self.bar_glyph_slot(queue, cell, style);
                         if glyph == BLANK_SLOT {
                             continue;
                         }
@@ -2256,7 +2267,7 @@ mod tests {
             .collect()
     }
 
-    /// The rectangles in the zone of the tabs: not the circle of the `+`.
+    /// The rectangles in the zone of the tabs: not the button of the `+`.
     fn rects(scene: &BarScene) -> Vec<RectShape> {
         let end = scene.zone.0[0] + scene.zone.0[2];
         all_rects(scene)
@@ -2841,7 +2852,7 @@ mod tests {
     }
 
     #[test]
-    fn the_letter_of_the_icon_is_the_first_one_of_the_label() {
+    fn the_letter_of_the_icon_is_the_first_one_of_the_label_in_bold() {
         let sidebar = Sidebar::layout(
             1,
             SidebarBar {
@@ -2857,14 +2868,22 @@ mod tests {
             icon: SIDEBAR_ICON_COLORS[5],
         }];
         let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
-        let texts: Vec<String> = shapes
+        let texts: Vec<(String, bool)> = shapes
             .iter()
             .filter_map(|shape| match shape {
-                Shape::Text(run) => Some(run.chars.iter().collect()),
+                Shape::Text(run) => Some((run.chars.iter().collect(), run.bold)),
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["S", "servidor", "New Space"]);
+        // Only the letter of the icon is bold.
+        assert_eq!(
+            texts,
+            [
+                ("S".to_string(), true),
+                ("servidor".to_string(), false),
+                ("New Space".to_string(), false),
+            ]
+        );
     }
 
     #[test]
@@ -3007,16 +3026,17 @@ mod tests {
     }
 
     #[test]
-    fn the_new_tab_button_is_a_plus_in_a_circle_apart() {
+    fn the_new_tab_button_is_a_plus_in_a_rounded_square_apart() {
         let scene = Bar::new(&["a"], 0).scene();
-        // The button, from 964 to 994: 2 of gap and a circle as tall as the zone.
-        let circle = all_rects(&scene)
+        // The button, from 964 to 994: 2 of gap and a square as tall as the zone, with
+        // the corners and the color of the button that opens a window.
+        let square = all_rects(&scene)
             .into_iter()
             .find(|rect| rect.rect[0] >= 963.0)
-            .expect("the circle");
-        assert_eq!(circle.rect, [966.0, 4.0, 28.0, 28.0]);
-        assert_eq!(circle.radius, 14.0);
-        assert_eq!((circle.fill, circle.border), (0, COLORS.border));
+            .expect("the square");
+        assert_eq!(square.rect, [966.0, 4.0, 28.0, 28.0]);
+        assert_eq!(square.radius, 6.0);
+        assert_eq!((square.fill, square.border), (COLORS.bar, 0));
         let plus = scene.shapes.iter().find_map(|shape| match shape {
             Shape::Plus { rect, color, .. } => Some((*rect, *color)),
             _ => None,
