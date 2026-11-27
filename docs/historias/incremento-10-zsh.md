@@ -1,6 +1,6 @@
 # Incremento 10 — Integración con zsh
 
-**Demo**: con oh-my-zsh, powerlevel10k, autosuggestions y syntax-highlighting todo funciona; la barra lateral muestra directorio y código de salida; `cmd+shift+up` salta al prompt anterior.
+**Demo**: con oh-my-zsh, powerlevel10k, autosuggestions y syntax-highlighting todo funciona; la barra lateral marca las ventanas con actividad; `cmd+shift+up` salta al prompt anterior.
 
 **Depende de**: incrementos 8 y 9.
 
@@ -21,10 +21,11 @@ Como usuario, quiero que la integración sea automática sin tocar mi `.zshrc`.
 Como usuario, quiero que las nuevas pestañas y ventanas abran en el directorio actual.
 - **CA**: se usa OSC 7 con `working-directory = inherit`.
 
-### H10.4 Estado en la barra lateral
-Como usuario, quiero ver en la barra lateral el directorio, el comando en ejecución y si el último falló.
-- **CA**: datos tomados de OSC 7 y OSC 133.
-- **CA**: icono de error cuando el código de salida es distinto de 0.
+### H10.4 Actividad en la barra lateral
+Como usuario, quiero ver en la barra lateral qué ventanas tuvieron actividad mientras no las miraba.
+- **CA**: una ventana que no se muestra se marca, como las pestañas (H8.6), con una línea a la derecha de su entrada, sobre la línea de división, cuando alguna de sus pestañas escribe algo o termina un comando.
+- **CA**: la marca se quita al abrir la ventana.
+- La entrada sigue mostrando solo su icono y su título. El directorio, el comando en ejecución y el icono de error que pedía antes esta historia se descartaron por decisión del usuario.
 
 ### H10.5 Navegación por prompts
 Como usuario, quiero saltar entre prompts y seleccionar la salida del último comando.

@@ -34,7 +34,8 @@ Cada entrada es una **ventana** (espacio de trabajo) que agrupa sus propias pest
 
 - **Posición**: izquierda por defecto. Se cambia con `sidebar-position = left|right` o en caliente con la acción `move_sidebar`.
 - **Desplegable con atajo**: `toggle_sidebar` (por defecto `cmd+shift+b`, redefinible). También con botón o arrastrando el borde.
-- **Contenido de cada entrada**: nombre, directorio actual y estado (actividad, comando en ejecución, código de salida del último comando).
+- **Contenido de cada entrada**: icono y nombre (el dado a mano, o la carpeta de su pestaña activa).
+- **Actividad** ([H10.4](specs/H10.4-window-activity/spec.md)): una ventana que no se muestra y cuya pestaña escribe algo (también el prompt al terminar un comando) se marca con una línea vertical de 2 pt del color de `tab-activity-color`, a la derecha de su entrada, sobre la línea que separa la barra del terminal y del alto de la entrada. La pestaña que escribió queda marcada como en H8.6. Al abrir la ventana se quita la marca de su pestaña activa y la de la ventana; las demás pestañas conservan la suya. Lo que escribe en los 300 ms tras dejarla no cuenta.
 - **Ancho**: `sidebar-width`; redimensionable arrastrando el borde y recordado entre sesiones.
 - **Animación**: `sidebar-animation` (`0` la desactiva). El terminal se redimensiona **una sola vez** al terminar la animación; no hay reflow por frame.
 - **Foco**: al mostrar u ocultar la barra, el foco de teclado permanece en el terminal.
