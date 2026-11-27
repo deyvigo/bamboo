@@ -33,6 +33,11 @@ Como usuario, quiero que `vim` y `htop` reciban las flechas en modo aplicación,
 - **CA**: reporte de foco (`?1004`), pendiente de H2.2.
 - **CA**: la demo del incremento (`vim`, `htop`, `less`, `man`) se ejecuta de principio a fin.
 
+### H3.5 Protocolo de teclado ampliado
+Como usuario, quiero que las aplicaciones puedan distinguir `shift+Enter` de `Enter` y otras teclas ambiguas, para hacer un salto de línea en Claude Code.
+- **CA**: protocolo de teclado de kitty, nivel «desambiguar» (`CSI > u`, `CSI < u`, `CSI = u`, `CSI ? u`).
+- **CA**: las aplicaciones que no lo piden reciben los mismos bytes que antes.
+
 ## Control de memoria
 - La pantalla alternativa se asigna al entrar y se libera al salir de `vim`; verificado con `dhat`.
 - Medir el RSS con `vim` abierto y tras cerrarlo, y registrarlo en [memoria.md](../memoria.md).
