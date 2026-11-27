@@ -23,35 +23,8 @@ pub const STRIP_MARGIN_PT: f32 = 6.0;
 /// points: the radius of its round ends, so nothing touches the curve of its border.
 pub const TAB_PADDING_PT: f32 = 12.0;
 
-/// A run of pixels of the bar, from `start` up to `end`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Range {
-    pub start: f32,
-    pub end: f32,
-}
-
-impl Range {
-    pub fn new(start: f32, end: f32) -> Self {
-        Self { start, end }
-    }
-
-    pub fn width(self) -> f32 {
-        (self.end - self.start).max(0.0)
-    }
-
-    pub fn contains(self, x: f32) -> bool {
-        self.start <= x && x < self.end
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.end <= self.start
-    }
-
-    /// Whether `other` is all inside this one.
-    pub fn covers(self, other: Range) -> bool {
-        self.start <= other.start && other.end <= self.end
-    }
-}
+pub use crate::stack::Range;
+use crate::stack::{Axis, End};
 
 /// The edge of the bar where a tab is stacked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,63 +147,37 @@ impl TabStrip {
         // The tabs share the whole bar, down to the minimum.
         let width = (room / count as f32).max(min_width);
         strip.width = width;
-        strip.max_scroll = (count as f32 * width - room).max(0.0);
-        strip.scroll = options.scroll.clamp(0.0, strip.max_scroll);
-        let place = |index: usize, (low, high): (f32, f32)| {
-            let natural = index as f32 * width - strip.scroll;
-            let x = natural.max(low).min(high);
-            // A tab held by a stack is off its natural place by more than rounding.
-            let stack = if x - natural > 0.01 {
-                Some(Stack::Left)
-            } else if natural - x > 0.01 {
-                Some(Stack::Right)
-            } else {
-                None
-            };
-            TabPlace {
-                index,
-                x: strip.zone.start + x,
-                natural: strip.zone.start + natural,
-                visible: Range::default(),
-                stack,
-            }
-        };
-        let mut tabs: Vec<TabPlace> = (0..count)
-            .map(|index| place(index, strip.stacked_bounds(index)))
+        let placement = strip.axis(options.scroll).place();
+        strip.max_scroll = placement.max_scroll;
+        strip.scroll = placement.scroll;
+        strip.tabs = placement
+            .items
+            .into_iter()
+            .map(|item| TabPlace {
+                index: item.index,
+                x: item.pos,
+                natural: item.natural,
+                visible: item.visible,
+                stack: item.stack.map(|end| match end {
+                    End::Start => Stack::Left,
+                    End::End => Stack::Right,
+                }),
+            })
             .collect();
-        // The active tab is held against the edge it reaches, over the tabs before it,
-        // and the ones that come after it stack beside it.
-        if active < count {
-            tabs[active] = place(active, strip.active_bounds());
-        }
-        strip.tabs = tabs;
-        strip.cover();
         strip
     }
 
-    /// The leftmost and rightmost place of a tab in the zone of the tabs: against the
-    /// edges. Past them it is in a stack, under the tabs that come after it, with nothing
-    /// sticking out (a tab with no background would only leave an empty strip).
-    fn edge_bounds(&self) -> (f32, f32) {
-        (0.0, self.zone.width() - self.width)
-    }
-
-    /// The bounds of the active tab: the whole zone, so it stays against an edge.
-    fn active_bounds(&self) -> (f32, f32) {
-        self.edge_bounds()
-    }
-
-    /// The bounds of a tab that is not the active one: the edges, or, when the active tab
-    /// is held at an edge, its other end, where the tabs that come to it stop.
-    fn stacked_bounds(&self, index: usize) -> (f32, f32) {
-        let (mut low, mut high) = self.edge_bounds();
-        if index > self.active {
-            low = self.width;
+    /// The row of tabs along the bar, for the stacks of [`crate::stack`].
+    fn axis(&self, scroll: f32) -> Axis {
+        Axis {
+            origin: self.zone.start,
+            room: self.zone.width(),
+            size: self.width,
+            extent: self.width,
+            count: self.count,
+            active: self.active,
+            scroll,
         }
-        if index < self.active {
-            high = self.zone.width() - 2.0 * self.width;
-        }
-        (low, high.max(low))
     }
 
     /// How many tabs there are, placed or not.
@@ -242,59 +189,21 @@ impl TabStrip {
     /// left with the last one in front, the stack on the right with the first one in
     /// front, the tabs in their place, and the active tab over everything.
     pub fn back_to_front(&self) -> Vec<usize> {
-        let in_stack = |stack| {
-            self.tabs
-                .iter()
-                .filter(move |place| place.index != self.active && place.stack == stack)
-                .map(|place| place.index)
-        };
-        let mut order: Vec<usize> = in_stack(Some(Stack::Left)).collect();
-        order.extend(in_stack(Some(Stack::Right)).rev());
-        order.extend(in_stack(None));
-        if self.active < self.tabs.len() {
-            order.push(self.active);
-        }
-        order
-    }
-
-    /// Works out the part of each tab that the tabs in front leave visible.
-    fn cover(&mut self) {
-        let order = self.back_to_front();
-        let mut rank = vec![0; self.tabs.len()];
-        for (place, &index) in order.iter().enumerate() {
-            rank[index] = place;
-        }
-        let width = self.width;
-        let visible: Vec<Range> =
-            self.tabs
-                .iter()
-                .map(|tab| {
-                    let mut shown = Range::new(tab.x, tab.x + width);
-                    // The active tab can be out of the order of the others, so every tab
-                    // closer than a width is looked at.
-                    let near = self.tabs.iter().filter(|other| {
-                        other.index != tab.index && (other.x - tab.x).abs() < width
-                    });
-                    for other in near {
-                        if rank[other.index] < rank[tab.index] {
-                            continue;
-                        }
-                        if other.x <= tab.x {
-                            shown.start = shown.start.max(other.x + width);
-                        } else {
-                            shown.end = shown.end.min(other.x);
-                        }
-                    }
-                    if shown.is_empty() {
-                        Range::new(shown.start, shown.start)
-                    } else {
-                        shown
-                    }
-                })
-                .collect();
-        for (tab, shown) in self.tabs.iter_mut().zip(visible) {
-            tab.visible = shown;
-        }
+        let items: Vec<crate::stack::Placed> = self
+            .tabs
+            .iter()
+            .map(|tab| crate::stack::Placed {
+                index: tab.index,
+                pos: tab.x,
+                natural: tab.natural,
+                visible: tab.visible,
+                stack: tab.stack.map(|stack| match stack {
+                    Stack::Left => End::Start,
+                    Stack::Right => End::End,
+                }),
+            })
+            .collect();
+        crate::stack::back_to_front(&items, self.active)
     }
 
     /// The cell of the `×` of a tab.
@@ -324,15 +233,7 @@ impl TabStrip {
         if index >= self.tabs.len() {
             return self.scroll;
         }
-        let (low, high) = if index == self.active {
-            self.active_bounds()
-        } else {
-            self.stacked_bounds(index)
-        };
-        let at = index as f32 * self.width;
-        // `natural = at − scroll` must be between `low` and `high`.
-        let wanted = self.scroll.max(at - high).min(at - low);
-        wanted.clamp(0.0, self.max_scroll)
+        self.axis(self.scroll).scroll_showing(index)
     }
 
     /// What is at the point `x` of the bar, if anything.

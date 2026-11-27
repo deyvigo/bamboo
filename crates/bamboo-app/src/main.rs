@@ -10,6 +10,7 @@ mod dialog;
 mod menu;
 mod notices;
 mod paste;
+mod peek;
 mod pointer;
 mod renaming;
 mod session;

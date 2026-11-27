@@ -43,6 +43,8 @@ Como usuario, quiero redimensionar la barra arrastrando su borde.
 ### H9.7 Asomar
 Como usuario, quiero asomar la barra oculta sin redimensionar el terminal.
 - **CA**: `peek_sidebar` mantenido la muestra superpuesta; desaparece al soltar o al elegir una ventana.
+- **CA**: con más ventanas de las que caben, la lista se desplaza con suavidad y las entradas se apilan en los bordes, como las pestañas ([H8.8](../specs/H8.8-tab-bar-style/spec.md)).
+- **CA**: el nombre de cada ventana se dibuja en negrita.
 
 ## Control de memoria
 - Las ventanas no visibles conservan solo el grid de sus pestañas.

@@ -41,6 +41,8 @@ pub enum Action {
     RenameWorkspace,
     /// Folds the sidebar to its column of icons, or unfolds it.
     ToggleSidebar,
+    /// Shows the folded sidebar over the terminal while the shortcut is held.
+    PeekSidebar,
     Copy,
     Paste,
     /// One page towards older output.
@@ -360,6 +362,11 @@ impl Keybinds {
                 Trigger::new(Char('b'), M::CMD_SHIFT),
                 None,
                 Action::ToggleSidebar,
+            ),
+            (
+                Trigger::new(Char('p'), M::CMD_SHIFT),
+                None,
+                Action::PeekSidebar,
             ),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
@@ -1225,6 +1232,30 @@ mod tests {
         }
         assert!(!Action::CloseWorkspace.main_screen_only());
         assert!(!Action::RenameWorkspace.main_screen_only());
+    }
+
+    #[test]
+    fn peeking_at_the_sidebar_is_cmd_shift_p_on_macos_and_ctrl_shift_p_on_linux() {
+        assert_eq!(
+            get(&mac(), Char('p'), BindMods::CMD_SHIFT),
+            Some(Action::PeekSidebar)
+        );
+        let linux = Keybinds::defaults(Platform::Linux);
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        assert_eq!(
+            get(&linux, Char('p'), ctrl_shift),
+            Some(Action::PeekSidebar)
+        );
+        assert!(!Action::PeekSidebar.main_screen_only());
+        assert_eq!(
+            mac().get(&Trigger::new(Char('p'), BindMods::CMD_SHIFT), true),
+            Some(&Action::PeekSidebar),
+            "it works on the alternate screen too"
+        );
     }
 
     #[test]

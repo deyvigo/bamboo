@@ -1,5 +1,6 @@
 // Draws the tab bar in pixels: rounded rectangles with a border, and glyphs of the atlas
-// anywhere, each cut to a horizontal range (the part of its tab that shows).
+// anywhere, each cut to a horizontal range (the part of its tab that shows) and to a
+// vertical one (the part of an entry of the sidebar that shows).
 //
 // `fs_background` paints the whole bar without blending: the color of the terminal
 // around a pill of the color of the bar (the zone of the tabs), and the rounded rectangle
@@ -40,6 +41,7 @@ struct Instance {
     @location(3) border: u32,     // the border of a rectangle
     @location(4) radius: f32,
     @location(5) glyph: u32,      // 0: a rectangle; otherwise an atlas slot
+    @location(6) rows: vec2<f32>, // the range of y drawn
 };
 
 struct VertexOutput {
@@ -50,6 +52,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) border: u32,
     @location(4) @interpolate(flat) radius: f32,
     @location(5) @interpolate(flat) glyph: u32,
+    @location(6) @interpolate(flat) rows: vec2<f32>,
 };
 
 @vertex
@@ -72,6 +75,7 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: Instance) -> VertexOutpu
     out.border = instance.border;
     out.radius = instance.radius;
     out.glyph = instance.glyph;
+    out.rows = instance.rows;
     return out;
 }
 
@@ -138,7 +142,9 @@ fn fs_background(frag: VertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
     let p = frag.position.xy;
-    let shown = clamp(min(p.x - frag.clip.x, frag.clip.y - p.x) + 0.5, 0.0, 1.0);
+    let across = min(p.x - frag.clip.x, frag.clip.y - p.x);
+    let down = min(p.y - frag.rows.x, frag.rows.y - p.y);
+    let shown = clamp(min(across, down) + 0.5, 0.0, 1.0);
     if shown <= 0.0 {
         discard;
     }

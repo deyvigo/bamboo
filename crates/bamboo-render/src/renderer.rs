@@ -201,6 +201,23 @@ impl Renderer {
         self.grid.tab_bar_left()
     }
 
+    /// The width the sidebar is drawn with, in physical pixels: wider than
+    /// [`Self::sidebar_width`] while it peeks over the terminal.
+    pub fn sidebar_drawn_width(&self) -> u32 {
+        self.grid.sidebar_drawn_width()
+    }
+
+    /// Draws the sidebar `width_pt` wide over the terminal, which does not move: the
+    /// sidebar peeks. `None` draws it as wide as it moves the terminal aside again.
+    pub fn set_sidebar_overlay(&mut self, width_pt: Option<f32>) {
+        self.grid.set_sidebar_overlay(width_pt);
+    }
+
+    /// How far the column of entries of the sidebar is scrolled, in pixels.
+    pub fn set_sidebar_scroll(&mut self, scroll: f32) {
+        self.grid.set_sidebar_scroll(scroll);
+    }
+
     /// The button that folds and unfolds the sidebar, in physical pixels.
     pub fn sidebar_toggle_rect(&self) -> Option<[f32; 4]> {
         self.grid.sidebar_toggle_rect()

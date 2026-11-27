@@ -182,6 +182,11 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Folds the sidebar to its column of icons, or unfolds it",
     ),
     (
+        "peek_sidebar",
+        Action::PeekSidebar,
+        "Shows the folded sidebar over the terminal while the shortcut is held",
+    ),
+    (
         "copy",
         Action::Copy,
         "Copies the selection to the clipboard",
@@ -307,7 +312,6 @@ pub(crate) fn action_rank(action: &Action) -> usize {
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "peek_sidebar",
     "move_sidebar",
     "resize_sidebar",
     "select_all",
@@ -786,7 +790,6 @@ mod tests {
     #[test]
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
-            "cmd+shift+p=peek_sidebar",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
             "ctrl+a>c=jump_to_prompt",
@@ -1134,6 +1137,19 @@ mod tests {
     }
 
     // --- descriptions (H7.5: R1, R2) ---
+
+    #[test]
+    fn peek_sidebar_is_an_action_after_toggle_sidebar() {
+        assert_eq!(bind("cmd+shift+p=peek_sidebar").1, Action::PeekSidebar);
+        assert_eq!(Action::PeekSidebar.to_string(), "peek_sidebar");
+        assert_eq!(
+            parse_keybind("cmd+j=peek_sidebar:1"),
+            Err(KeybindError::UnexpectedArgument("peek_sidebar"))
+        );
+        let listed: Vec<&str> = actions().map(|(name, _)| name).collect();
+        let at = |name: &str| listed.iter().position(|listed| *listed == name).unwrap();
+        assert_eq!(at("peek_sidebar"), at("toggle_sidebar") + 1);
+    }
 
     #[test]
     fn every_action_has_a_description_and_reads_back_from_its_name() {

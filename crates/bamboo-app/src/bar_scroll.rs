@@ -1,4 +1,4 @@
-//! The scroll of the tab bar, which glides to where it is sent.
+//! The scroll of the tab bar and of the sidebar, which glides to where it is sent.
 
 use std::time::{Duration, Instant};
 

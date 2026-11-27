@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn documented_keys_that_are_not_applied_yet_do_not_warn() {
         let (config, warnings) = parse(
-            "shell = /bin/zsh\nkeybind = cmd+shift+p=peek_sidebar\nsidebar-width = 220\nmacos-option-as-alt = left\n\
+            "shell = /bin/zsh\nkeybind = cmd+shift+l=move_sidebar:toggle\nsidebar-width = 220\nmacos-option-as-alt = left\n\
              font-features = calt, liga\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
         let (config, warnings) = parse(
-            "keybind = cmd+shift+p=peek_sidebar\nkeybind = ctrl+a>c=jump_to_prompt\n\
+            "keybind = cmd+shift+l=move_sidebar:left\nkeybind = ctrl+a>c=jump_to_prompt\n\
              keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1692,6 +1692,22 @@ mod tests {
             [
                 "line 1: `keybind`: `goto_tab` needs a tab number from 1, as in `goto_tab:3` in `cmd+j=goto_tab:0`",
                 "line 2: `keybind`: `next_tab` takes no argument in `cmd+k=next_tab:1`",
+            ]
+        );
+    }
+
+    // --- peeking at the sidebar (H9.7: R1, R2) ---
+
+    #[test]
+    fn peek_sidebar_is_an_action_like_any_other() {
+        let (config, warnings) =
+            parse("keybind = ctrl+a>p=peek_sidebar\nkeybind = cmd+shift+p=unbind\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [
+                bind_of("ctrl+a>p=peek_sidebar"),
+                bind_of("cmd+shift+p=unbind"),
             ]
         );
     }
