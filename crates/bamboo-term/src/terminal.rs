@@ -6,6 +6,7 @@ mod selection;
 pub use selection::{SelectionKind, SelectionMove};
 
 use crate::history::History;
+use crate::keyboard::KeyboardStack;
 use crate::{Attrs, Cell, Color, CursorStyle, Grid, Style, StyleTable, Underline};
 
 /// Columns between tab stops.
@@ -35,6 +36,8 @@ struct Cursor {
 struct Inactive {
     grid: Grid,
     saved: SavedCursor,
+    /// The keyboard protocol flags of the normal screen, while the alternate one is active.
+    keyboard: KeyboardStack,
 }
 
 /// How much of the mouse a program wants to hear about (`?1000`, `?1002`, `?1003`).
@@ -81,6 +84,9 @@ pub struct InputModes {
     pub alternate_scroll: bool,
     pub mouse_level: MouseLevel,
     pub mouse_format: MouseFormat,
+    /// The kitty keyboard protocol flags of the active screen (`CSI > flags u`). Only the
+    /// "disambiguate escape codes" bit (`1`) is ever set.
+    pub keyboard_flags: u8,
 }
 
 impl Default for InputModes {
@@ -94,6 +100,7 @@ impl Default for InputModes {
             alternate_scroll: true,
             mouse_level: MouseLevel::None,
             mouse_format: MouseFormat::Normal,
+            keyboard_flags: 0,
         }
     }
 }
@@ -202,6 +209,8 @@ pub struct Terminal {
     tab_stops: Vec<bool>,
     /// How the program wants keys, the mouse and the focus.
     input_modes: InputModes,
+    /// The kitty keyboard protocol flags of the active screen and their stack.
+    keyboard: KeyboardStack,
     /// Replies to the queries of the program, waiting to be written to the shell.
     replies: Vec<u8>,
     /// The title of the window the program asked for with `OSC 0` or `OSC 2`.
@@ -255,6 +264,7 @@ impl Terminal {
             charsets: Charsets::default(),
             tab_stops: default_tab_stops(cols),
             input_modes: InputModes::default(),
+            keyboard: KeyboardStack::default(),
             replies: Vec::new(),
             title: None,
             icon_name: None,
@@ -290,7 +300,10 @@ impl Terminal {
 
     /// How the program wants keys, the mouse and the focus.
     pub fn input_modes(&self) -> InputModes {
-        self.input_modes
+        InputModes {
+            keyboard_flags: self.keyboard.flags(),
+            ..self.input_modes
+        }
     }
 
     pub fn rows(&self) -> usize {
@@ -919,6 +932,7 @@ impl Terminal {
         self.reverse_screen = false;
         self.charsets = Charsets::default();
         self.input_modes = InputModes::default();
+        self.keyboard = KeyboardStack::default();
         self.title = None;
         self.icon_name = None;
         self.pending_wrap = false;
@@ -1023,6 +1037,23 @@ impl Terminal {
     }
 
     /// Queues a reply for the shell, or drops it whole if it does not fit.
+    /// The kitty keyboard protocol (H3.5): `CSI > flags u` pushes, `CSI < n u` pops,
+    /// `CSI = flags ; mode u` sets and `CSI ? u` asks for the flags. Returns whether the
+    /// sequence was one of them; `CSI u` alone is not, it restores the cursor.
+    fn keyboard_protocol(&mut self, params: &Params, intermediates: &[u8]) -> bool {
+        match intermediates {
+            b">" => self.keyboard.push(raw(params, 0)),
+            b"<" => self.keyboard.pop(param(params, 0, 1)),
+            b"=" => self.keyboard.set(raw(params, 0), param(params, 1, 1)),
+            b"?" => {
+                let reply = format!("\x1b[?{}u", self.keyboard.flags());
+                self.reply(reply.as_bytes());
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn reply(&mut self, bytes: &[u8]) {
         if self.replies.len() + bytes.len() <= REPLY_LIMIT {
             self.replies.extend_from_slice(bytes);
@@ -1100,6 +1131,8 @@ impl Terminal {
             grid: std::mem::replace(&mut self.grid, alternate),
             // The alternate screen starts with its own, default, saved cursor.
             saved: std::mem::take(&mut self.saved),
+            // Each screen has its own keyboard flags; the alternate one starts without.
+            keyboard: std::mem::take(&mut self.keyboard),
         });
         self.reset_screen_modes();
         // The alternate screen has no history to look at: the view goes back to the live
@@ -1119,6 +1152,7 @@ impl Terminal {
         // Assigning drops the alternate grid, which frees its memory.
         self.grid = inactive.grid;
         self.saved = inactive.saved;
+        self.keyboard = inactive.keyboard;
         self.selection = None;
         self.reset_screen_modes();
         if restore_cursor {
@@ -1377,6 +1411,17 @@ fn param(params: &Params, index: usize, default: usize) -> usize {
 }
 
 /// Like [`param`] but a zero is kept, for the erase modes where `0` is meaningful.
+/// The parameter at `index` as it came, `0` when it is missing. Unlike [`param`], `0` is
+/// not replaced by a default.
+fn raw(params: &Params, index: usize) -> u16 {
+    params
+        .iter()
+        .nth(index)
+        .and_then(|values| values.first())
+        .copied()
+        .unwrap_or(0)
+}
+
 fn mode(params: &Params) -> usize {
     params
         .iter()
@@ -1479,6 +1524,9 @@ impl Perform for Terminal {
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if ignore {
+            return;
+        }
+        if action == 'u' && self.keyboard_protocol(params, intermediates) {
             return;
         }
         if intermediates == b"?" {
@@ -4702,5 +4750,110 @@ mod tests {
         assert_eq!(terminal.damaged_rows().count(), 0);
         feed(&mut terminal, "\x1b[?2004h\x1bc");
         assert!(!terminal.input_modes().bracketed_paste);
+    }
+
+    // --- kitty keyboard protocol (H3.5) ---
+
+    fn keyboard_flags(terminal: &Terminal) -> u8 {
+        terminal.input_modes().keyboard_flags
+    }
+
+    #[test]
+    fn the_keyboard_query_reports_the_flags() {
+        assert_eq!(replies("\x1b[?u"), "\x1b[?0u");
+        assert_eq!(replies("\x1b[>1u\x1b[?u"), "\x1b[?1u");
+        // Only the bits the terminal implements are reported.
+        assert_eq!(replies("\x1b[>31u\x1b[?u"), "\x1b[?1u");
+        assert_eq!(replies("\x1b[>5u\x1b[?u"), "\x1b[?1u");
+        assert_eq!(replies("\x1b[>4u\x1b[?u"), "\x1b[?0u");
+    }
+
+    #[test]
+    fn keyboard_flags_are_pushed_popped_and_set() {
+        let mut terminal = term("\x1b[>1u");
+        assert_eq!(keyboard_flags(&terminal), 1);
+        feed(&mut terminal, "\x1b[>u");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        feed(&mut terminal, "\x1b[<u");
+        assert_eq!(keyboard_flags(&terminal), 1);
+        feed(&mut terminal, "\x1b[<u");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        // Popping more than there are leaves no flags.
+        feed(&mut terminal, "\x1b[>1u\x1b[>1u\x1b[<9u");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        // `=`: replace (default), add and remove.
+        feed(&mut terminal, "\x1b[=1u");
+        assert_eq!(keyboard_flags(&terminal), 1);
+        feed(&mut terminal, "\x1b[=1;3u");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        feed(&mut terminal, "\x1b[=1;2u");
+        assert_eq!(keyboard_flags(&terminal), 1);
+        feed(&mut terminal, "\x1b[=0;1u");
+        assert_eq!(keyboard_flags(&terminal), 0);
+    }
+
+    #[test]
+    fn what_claude_code_sends_turns_the_protocol_on_and_off() {
+        // On start: pop whatever was there, push 5 (1 | 4) and modifyOtherKeys, which is
+        // ignored. On exit: pop and turn modifyOtherKeys off.
+        let mut terminal = term("\x1b[<u\x1b[>5u\x1b[>4;2m");
+        assert_eq!(keyboard_flags(&terminal), 1);
+        feed(&mut terminal, "\x1b[<u\x1b[>4m");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        assert_eq!(text(&terminal, 0), "");
+    }
+
+    #[test]
+    fn the_protocol_does_not_touch_the_screen() {
+        let mut terminal = term("ab");
+        terminal.clear_damage();
+        feed(&mut terminal, "\x1b[>1u\x1b[=1;2u\x1b[?u\x1b[<u");
+        assert_eq!(terminal.cursor(), (0, 2));
+        assert_eq!(text(&terminal, 0), "ab");
+        assert_eq!(terminal.damaged_rows().count(), 0);
+    }
+
+    #[test]
+    fn csi_u_alone_still_restores_the_cursor() {
+        let terminal = term("\x1b[3;5H\x1b[s\x1b[10;10H\x1b[u");
+        assert_eq!(terminal.cursor(), (2, 4));
+        assert_eq!(keyboard_flags(&terminal), 0);
+    }
+
+    #[test]
+    fn each_screen_has_its_own_keyboard_flags() {
+        let mut terminal = term("\x1b[>1u\x1b[?1049h");
+        assert_eq!(
+            keyboard_flags(&terminal),
+            0,
+            "the alternate screen starts without"
+        );
+        feed(&mut terminal, "\x1b[>1u");
+        assert_eq!(keyboard_flags(&terminal), 1);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!(
+            keyboard_flags(&terminal),
+            1,
+            "the normal screen keeps its flags"
+        );
+        feed(&mut terminal, "\x1b[<u\x1b[?1049h\x1b[?1049l");
+        assert_eq!(keyboard_flags(&terminal), 0);
+
+        // A program that leaves the alternate screen without popping does not leave its
+        // flags on the shell.
+        let mut terminal = term("\x1b[?1049h\x1b[>1u\x1b[?1049l");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        // And entering again starts without them.
+        feed(&mut terminal, "\x1b[?1049h");
+        assert_eq!(keyboard_flags(&terminal), 0);
+    }
+
+    #[test]
+    fn a_reset_clears_the_keyboard_flags_of_both_screens() {
+        let mut terminal = term("\x1b[>1u\x1b[?1049h\x1b[>1u\x1bc");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        feed(&mut terminal, "\x1b[<u");
+        assert_eq!(keyboard_flags(&terminal), 0);
+        assert_eq!(replies("\x1b[>1u\x1bc\x1b[?u"), "\x1b[?0u");
     }
 }

@@ -25,6 +25,22 @@ pub fn key_modes(modes: InputModes) -> KeyModes {
         cursor_keys: modes.cursor_keys,
         keypad: modes.keypad,
         newline: modes.newline,
+        disambiguate: modes.keyboard_flags & 1 != 0,
+    }
+}
+
+/// The text a character key is sent as. With the kitty protocol and `ctrl` or Meta held,
+/// it is the key without `shift` or `option` (`base`), because the protocol sends its
+/// code: `ctrl+shift+2` is the code of `2`, not of `@`. Otherwise it is `text`, as before.
+pub fn key_text<'a>(
+    text: &'a str,
+    base: Option<&'a str>,
+    mods: Modifiers,
+    modes: KeyModes,
+) -> &'a str {
+    match base {
+        Some(base) if modes.disambiguate && (mods.ctrl || mods.meta) && !base.is_empty() => base,
+        _ => text,
     }
 }
 
@@ -347,6 +363,51 @@ mod tests {
         shift: true,
         ..NONE
     };
+
+    #[test]
+    fn the_keyboard_flags_turn_on_disambiguate() {
+        assert!(!key_modes(InputModes::default()).disambiguate);
+        let kitty = InputModes {
+            keyboard_flags: 1,
+            ..InputModes::default()
+        };
+        assert!(key_modes(kitty).disambiguate);
+    }
+
+    #[test]
+    fn the_kitty_protocol_sends_the_key_without_modifiers() {
+        let kitty = KeyModes {
+            disambiguate: true,
+            ..KeyModes::default()
+        };
+        let ctrl = Modifiers { ctrl: true, ..NONE };
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            ..SHIFT
+        };
+        let meta = Modifiers {
+            alt: true,
+            meta: true,
+            ..NONE
+        };
+        // `ctrl+shift+a` and `ctrl+shift+2` give the code of `a` and `2`.
+        assert_eq!(key_text("A", Some("a"), ctrl_shift, kitty), "a");
+        assert_eq!(key_text("@", Some("2"), ctrl_shift, kitty), "2");
+        assert_eq!(key_text("c", Some("c"), ctrl, kitty), "c");
+        assert_eq!(key_text("x", Some("x"), meta, kitty), "x");
+        // Without `ctrl` or Meta the text is what the key typed.
+        assert_eq!(key_text("@", Some("2"), SHIFT, kitty), "@");
+        let alt = Modifiers { alt: true, ..NONE };
+        assert_eq!(key_text("|", Some("1"), alt, kitty), "|");
+        // Without the protocol nothing changes.
+        assert_eq!(
+            key_text("A", Some("a"), ctrl_shift, KeyModes::default()),
+            "A"
+        );
+        // Without a key to fall back on, the text stays.
+        assert_eq!(key_text("a", None, ctrl, kitty), "a");
+        assert_eq!(key_text("a", Some(""), ctrl, kitty), "a");
+    }
 
     fn modes(level: bamboo_term::MouseLevel, sgr: bool) -> InputModes {
         InputModes {

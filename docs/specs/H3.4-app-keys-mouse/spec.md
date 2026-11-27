@@ -15,7 +15,7 @@ Historia: [incremento-03-pantalla-completa.md](../../historias/incremento-03-pan
 | Historial: la rueda en la pantalla principal no hace nada hasta que exista | Incremento 6 |
 | Formatos de ratón `?1005` (UTF-8) y `?1015` (urxvt), y el modo X10 `?9` | Más adelante |
 | Reporte de ratón en píxeles (`?1016`) | Más adelante |
-| Protocolo de teclado ampliado (kitty, `CSI u`, `modifyOtherKeys`) | Más adelante |
+| Protocolo de teclado ampliado (kitty, `CSI u`, `modifyOtherKeys`) | [H3.5](../H3.5-kitty-keyboard/spec.md) (kitty); `modifyOtherKeys`, más adelante |
 | Cambiar la forma del puntero del ratón | Más adelante |
 | `vttest`, menús 1, 2 y 6 (heredado de H3.3) | Cuando exista el tamaño de fuente |
 

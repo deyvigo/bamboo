@@ -19,7 +19,9 @@ pub use mouse::{MouseAction, MouseButton, MouseEvent, MouseFormat, MouseLevel, e
 /// A key press, independent of the windowing library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key<'a> {
-    /// Text produced by the key, already affected by layout, shift and dead keys.
+    /// Text produced by the key, already affected by layout, shift and dead keys. With
+    /// [`KeyModes::disambiguate`] and `ctrl` or Meta held, it is instead the key without
+    /// `shift` or `option`, whose code is what the kitty protocol sends.
     Text(&'a str),
     Enter,
     Backspace,
@@ -98,6 +100,9 @@ pub struct KeyModes {
     pub keypad: bool,
     /// LNM: Enter sends `CR LF` instead of `CR`.
     pub newline: bool,
+    /// The kitty keyboard protocol with "disambiguate escape codes" (`CSI > 1 u`): the
+    /// keys that are ambiguous in the classic encoding are sent as `CSI … u`.
+    pub disambiguate: bool,
 }
 
 /// Modifier keys held during a key press.
@@ -238,6 +243,11 @@ pub fn encode<'a>(key: Key<'a>, mods: Modifiers, modes: KeyModes) -> Option<Cow<
     if mods.logo {
         return None;
     }
+    if modes.disambiguate
+        && let Some(bytes) = encode_disambiguated(key, mods)
+    {
+        return Some(bytes);
+    }
     match key {
         Key::Text(text) => encode_text(text, mods),
         Key::Enter => Some(Cow::Borrowed(enter(modes))),
@@ -258,6 +268,66 @@ pub fn encode<'a>(key: Key<'a>, mods: Modifiers, modes: KeyModes) -> Option<Cow<
         Key::Function(number) => function_key(number, mods),
         Key::Keypad(keypad) => encode_keypad(keypad, mods, modes),
     }
+}
+
+/// The kitty code of the keypad Enter, which produces no text.
+const KITTY_KEYPAD_ENTER: u32 = 57414;
+
+/// The keys that the kitty protocol, with "disambiguate escape codes", sends differently
+/// from the classic encoding. `None` means the classic bytes are already unambiguous.
+///
+/// With `ctrl` or Meta, a text key is sent by its code: the application passes the key
+/// without `shift` or `option` (see `Key::Text`), and here it is made lowercase.
+fn encode_disambiguated<'a>(key: Key<'a>, mods: Modifiers) -> Option<Cow<'a, [u8]>> {
+    match key {
+        Key::Escape => Some(kitty_key(27, mods.xterm_param())),
+        Key::Enter | Key::Tab | Key::Backspace if mods.any_xterm() => {
+            let code = match key {
+                Key::Enter => 13,
+                Key::Tab => 9,
+                _ => 127,
+            };
+            Some(kitty_key(code, mods.xterm_param()))
+        }
+        Key::Text(text) => disambiguated_text(text, mods),
+        Key::Keypad(KeypadKey::Enter) => Some(kitty_key(KITTY_KEYPAD_ENTER, mods.xterm_param())),
+        // The keypad keys with text type that text, as any text key; the application
+        // keypad (DECKPAM) does not apply.
+        Key::Keypad(keypad) => {
+            let text = keypad.text()?;
+            Some(disambiguated_text(text, mods).unwrap_or(Cow::Borrowed(text.as_bytes())))
+        }
+        _ => None,
+    }
+}
+
+/// A text key with `ctrl` or Meta as `CSI code ; m u`. Without them, or when the text is
+/// not one character, `None`: the text is sent as it is.
+fn disambiguated_text(text: &str, mods: Modifiers) -> Option<Cow<'static, [u8]>> {
+    if !(mods.ctrl || mods.meta) {
+        return None;
+    }
+    let mut chars = text.chars();
+    let (Some(ch), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let mut lower = ch.to_lowercase();
+    let code = match (lower.next(), lower.next()) {
+        (Some(lower), None) => lower,
+        _ => ch,
+    };
+    // `alt` counts only as Meta: an `option` that composes already gave the text.
+    let param = 1 + u8::from(mods.shift) + 2 * u8::from(mods.meta) + 4 * u8::from(mods.ctrl);
+    Some(kitty_key(u32::from(code), param))
+}
+
+/// `CSI code u`, or `CSI code ; param u` when there are modifiers.
+fn kitty_key(code: u32, param: u8) -> Cow<'static, [u8]> {
+    Cow::Owned(if param > 1 {
+        format!("\x1b[{code};{param}u").into_bytes()
+    } else {
+        format!("\x1b[{code}u").into_bytes()
+    })
 }
 
 /// What Enter sends: `CR`, or `CR LF` when the program asked for LNM.
@@ -484,16 +554,19 @@ mod tests {
         cursor_keys: true,
         keypad: false,
         newline: false,
+        disambiguate: false,
     };
     const APP_KEYPAD: KeyModes = KeyModes {
         cursor_keys: false,
         keypad: true,
         newline: false,
+        disambiguate: false,
     };
     const NEWLINE: KeyModes = KeyModes {
         cursor_keys: false,
         keypad: false,
         newline: true,
+        disambiguate: false,
     };
 
     #[test]
@@ -919,5 +992,218 @@ mod tests {
     fn enter_with_meta_keeps_the_line_ending_of_lnm() {
         // Meta only prefixes text; Enter stays what it is.
         assert_eq!(bytes_in(Key::Enter, META, NEWLINE), Some(b"\r\n".to_vec()));
+    }
+
+    // --- kitty keyboard protocol, "disambiguate escape codes" (H3.5) ---
+
+    const KITTY: KeyModes = KeyModes {
+        cursor_keys: false,
+        keypad: false,
+        newline: false,
+        disambiguate: true,
+    };
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..NONE
+    };
+    const ALT: Modifiers = Modifiers { alt: true, ..NONE };
+
+    fn kitty(key: Key<'_>, mods: Modifiers) -> Option<Vec<u8>> {
+        bytes_in(key, mods, KITTY)
+    }
+
+    fn some(bytes: &[u8]) -> Option<Vec<u8>> {
+        Some(bytes.to_vec())
+    }
+
+    #[test]
+    fn kitty_enter_tab_and_backspace_alone_keep_their_bytes() {
+        assert_eq!(kitty(Key::Enter, NONE), some(b"\r"));
+        assert_eq!(kitty(Key::Tab, NONE), some(b"\t"));
+        assert_eq!(kitty(Key::Backspace, NONE), some(b"\x7f"));
+        let lnm = KeyModes {
+            newline: true,
+            ..KITTY
+        };
+        assert_eq!(bytes_in(Key::Enter, NONE, lnm), some(b"\r\n"));
+    }
+
+    #[test]
+    fn kitty_enter_tab_and_backspace_with_modifiers_are_csi_u() {
+        assert_eq!(kitty(Key::Enter, SHIFT), some(b"\x1b[13;2u"));
+        assert_eq!(kitty(Key::Enter, CTRL), some(b"\x1b[13;5u"));
+        assert_eq!(kitty(Key::Enter, ALT), some(b"\x1b[13;3u"));
+        assert_eq!(kitty(Key::Tab, SHIFT), some(b"\x1b[9;2u"));
+        assert_eq!(kitty(Key::Tab, CTRL), some(b"\x1b[9;5u"));
+        assert_eq!(kitty(Key::Backspace, CTRL), some(b"\x1b[127;5u"));
+        assert_eq!(kitty(Key::Backspace, ALT), some(b"\x1b[127;3u"));
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            ..SHIFT
+        };
+        assert_eq!(kitty(Key::Enter, ctrl_shift), some(b"\x1b[13;6u"));
+        // LNM does not change the modified Enter.
+        let lnm = KeyModes {
+            newline: true,
+            ..KITTY
+        };
+        assert_eq!(bytes_in(Key::Enter, SHIFT, lnm), some(b"\x1b[13;2u"));
+    }
+
+    #[test]
+    fn kitty_escape_is_csi_u() {
+        assert_eq!(kitty(Key::Escape, NONE), some(b"\x1b[27u"));
+        assert_eq!(kitty(Key::Escape, SHIFT), some(b"\x1b[27;2u"));
+        assert_eq!(kitty(Key::Escape, CTRL), some(b"\x1b[27;5u"));
+    }
+
+    #[test]
+    fn kitty_text_alone_or_with_shift_is_sent_as_it_is() {
+        assert_eq!(kitty(Key::Text("a"), NONE), some(b"a"));
+        assert_eq!(kitty(Key::Text("A"), SHIFT), some(b"A"));
+        assert_eq!(kitty(Key::Text("@"), SHIFT), some(b"@"));
+        assert_eq!(kitty(Key::Text("ñ"), NONE), some("ñ".as_bytes()));
+        assert_eq!(kitty(Key::Text(" "), NONE), some(b" "));
+        assert_eq!(kitty(Key::Text(""), NONE), None);
+        // `option` that composes: the composed character is text.
+        assert_eq!(kitty(Key::Text("|"), ALT), some(b"|"));
+    }
+
+    #[test]
+    fn kitty_ctrl_and_meta_send_the_code_of_the_key() {
+        assert_eq!(kitty(Key::Text("c"), CTRL), some(b"\x1b[99;5u"));
+        assert_eq!(kitty(Key::Text("a"), CTRL), some(b"\x1b[97;5u"));
+        assert_eq!(kitty(Key::Text(" "), CTRL), some(b"\x1b[32;5u"));
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            ..SHIFT
+        };
+        // Lowercase, even when the application passed the shifted letter.
+        assert_eq!(kitty(Key::Text("a"), ctrl_shift), some(b"\x1b[97;6u"));
+        assert_eq!(kitty(Key::Text("A"), ctrl_shift), some(b"\x1b[97;6u"));
+        assert_eq!(kitty(Key::Text("x"), META), some(b"\x1b[120;3u"));
+        let ctrl_meta = Modifiers { ctrl: true, ..META };
+        assert_eq!(kitty(Key::Text("x"), ctrl_meta), some(b"\x1b[120;7u"));
+        assert_eq!(kitty(Key::Text("ñ"), CTRL), some(b"\x1b[241;5u"));
+        // `alt` that composes does not count, `ctrl` does.
+        let ctrl_alt = Modifiers { ctrl: true, ..ALT };
+        assert_eq!(kitty(Key::Text("a"), ctrl_alt), some(b"\x1b[97;5u"));
+        // More than one character has no single code: the text goes as it is.
+        assert_eq!(kitty(Key::Text("ab"), CTRL), some(b"ab"));
+    }
+
+    #[test]
+    fn kitty_keypad_types_its_text_and_enter_has_its_own_code() {
+        let keypad = |key| Key::Keypad(key);
+        assert_eq!(kitty(keypad(KeypadKey::Digit(1)), NONE), some(b"1"));
+        assert_eq!(kitty(keypad(KeypadKey::Add), NONE), some(b"+"));
+        assert_eq!(
+            kitty(keypad(KeypadKey::Digit(1)), CTRL),
+            some(b"\x1b[49;5u")
+        );
+        assert_eq!(kitty(keypad(KeypadKey::Enter), NONE), some(b"\x1b[57414u"));
+        assert_eq!(
+            kitty(keypad(KeypadKey::Enter), SHIFT),
+            some(b"\x1b[57414;2u")
+        );
+        // DECKPAM does not apply.
+        let app_keypad = KeyModes {
+            keypad: true,
+            ..KITTY
+        };
+        assert_eq!(
+            bytes_in(keypad(KeypadKey::Digit(1)), NONE, app_keypad),
+            some(b"1")
+        );
+        assert_eq!(
+            bytes_in(keypad(KeypadKey::Enter), NONE, app_keypad),
+            some(b"\x1b[57414u")
+        );
+    }
+
+    #[test]
+    fn kitty_leaves_the_other_keys_as_they_were() {
+        let keys = [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Home,
+            Key::End,
+            Key::Insert,
+            Key::Delete,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Function(1),
+            Key::Function(3),
+            Key::Function(5),
+            Key::Function(12),
+        ];
+        for key in keys {
+            for mods in every_modifier() {
+                for cursor_keys in [false, true] {
+                    let classic = KeyModes {
+                        cursor_keys,
+                        ..KeyModes::default()
+                    };
+                    let with_kitty = KeyModes {
+                        disambiguate: true,
+                        ..classic
+                    };
+                    assert_eq!(
+                        bytes_in(key, mods, with_kitty),
+                        bytes_in(key, mods, classic),
+                        "{key:?} {mods:?} DECCKM {cursor_keys}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kitty_keeps_cmd_for_the_shortcuts() {
+        let cmd = Modifiers { logo: true, ..NONE };
+        for key in [
+            Key::Enter,
+            Key::Escape,
+            Key::Tab,
+            Key::Text("a"),
+            Key::Keypad(KeypadKey::Enter),
+        ] {
+            assert_eq!(kitty(key, cmd), None, "{key:?}");
+            assert_eq!(
+                kitty(key, Modifiers { shift: true, ..cmd }),
+                None,
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_protocol_shift_enter_is_still_a_return() {
+        for mods in every_modifier() {
+            assert_eq!(bytes(Key::Enter, mods), some(b"\r"), "{mods:?}");
+        }
+        assert_eq!(bytes(Key::Escape, NONE), some(b"\x1b"));
+        assert_eq!(bytes(Key::Tab, SHIFT), some(b"\x1b[Z"));
+        assert_eq!(bytes(Key::Text("c"), CTRL), some(b"\x03"));
+    }
+
+    /// Every combination of `shift`, `alt`, `ctrl` and Meta (which needs `alt`).
+    fn every_modifier() -> Vec<Modifiers> {
+        let mut all = Vec::new();
+        for bits in 0..8u8 {
+            let mods = Modifiers {
+                shift: bits & 1 != 0,
+                alt: bits & 2 != 0,
+                ctrl: bits & 4 != 0,
+                ..NONE
+            };
+            all.push(mods);
+            if mods.alt {
+                all.push(Modifiers { meta: true, ..mods });
+            }
+        }
+        all
     }
 }

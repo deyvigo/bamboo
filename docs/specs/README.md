@@ -40,6 +40,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H3.2 Pantalla alternativa | [H3.2-alt-screen](H3.2-alt-screen/spec.md) | Verificada |
 | H3.3 Consultas del terminal | [H3.3-terminal-queries](H3.3-terminal-queries/spec.md) | Verificada |
 | H3.4 Teclas de aplicación y ratón | [H3.4-app-keys-mouse](H3.4-app-keys-mouse/spec.md) | Verificada |
+| H3.5 Protocolo de teclado ampliado | [H3.5-kitty-keyboard](H3.5-kitty-keyboard/spec.md) | Verificada |
 | H4.1 Archivo de configuración | [H4.1-config-file](H4.1-config-file/spec.md) | Verificada |
 | H4.2 Recarga en caliente | [H4.2-config-reload](H4.2-config-reload/spec.md) | Verificada |
 | H4.3 Errores claros | [H4.3-config-errors](H4.3-config-errors/spec.md) | Verificada |
