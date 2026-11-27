@@ -1789,6 +1789,63 @@ mod tests {
         assert!(!crate::keys::PENDING.contains(&"notice-duration"));
     }
 
+    // --- working-directory (H10.3: R5) ---
+
+    #[test]
+    fn the_working_directory_takes_inherit_home_or_a_path() {
+        use crate::WorkingDirectory;
+        for (text, expected) in [
+            ("", WorkingDirectory::Inherit),
+            ("working-directory = inherit", WorkingDirectory::Inherit),
+            ("working-directory = home", WorkingDirectory::Home),
+            (
+                "working-directory = /tmp",
+                WorkingDirectory::Path("/tmp".into()),
+            ),
+            ("working-directory = ~", WorkingDirectory::Path("~".into())),
+            (
+                "working-directory = ~/dev/my project",
+                WorkingDirectory::Path("~/dev/my project".into()),
+            ),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.working_directory, expected, "{text}");
+        }
+        for wrong in ["dev", "~user/dev", "Home", "./here"] {
+            assert_eq!(
+                only_warning(&format!(
+                    "working-directory = home\nworking-directory = {wrong}"
+                )),
+                format!(
+                    "`working-directory` expects inherit, home or a path that starts with / or ~, found `{wrong}`"
+                )
+            );
+            let (config, _) = parse(&format!(
+                "working-directory = home\nworking-directory = {wrong}"
+            ));
+            assert_eq!(config.working_directory, WorkingDirectory::Home, "{wrong}");
+        }
+        let (config, _) = parse("working-directory = home\nworking-directory =\n");
+        assert_eq!(config.working_directory, WorkingDirectory::Inherit);
+    }
+
+    #[test]
+    fn the_working_directory_reads_back_and_is_in_the_template() {
+        for value in ["home", "/tmp/a b", "~/dev"] {
+            let (config, _) = parse(&format!("working-directory = {value}\n"));
+            let text = effective(&config);
+            assert!(
+                text.contains(&format!("working-directory = {value}\n")),
+                "{text}"
+            );
+            assert_eq!(parse(&text).0, config);
+        }
+        assert!(effective(&Config::default()).contains("working-directory = inherit\n"));
+        assert!(default_template().contains("\nworking-directory = inherit\n"));
+        assert!(!crate::keys::PENDING.contains(&"working-directory"));
+    }
+
     // --- tab-title-format (H8.4: R4) ---
 
     #[test]

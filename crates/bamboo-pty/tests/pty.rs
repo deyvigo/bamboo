@@ -31,6 +31,7 @@ fn options(program: &str, args: &[&str]) -> SpawnOptions {
         args: args.iter().map(OsString::from).collect(),
         env: vec![("TERM".into(), "xterm-256color".into())],
         env_remove: Vec::new(),
+        cwd: None,
         size: Size::default(),
     }
 }
@@ -163,6 +164,28 @@ fn removed_variables_do_not_reach_the_program() {
         session.wait_for("[unset:xterm-256color]", 1),
         "output: {}",
         session.text()
+    );
+}
+
+#[test]
+fn the_program_starts_in_the_directory_given_and_tells_it() {
+    let dir = std::env::temp_dir().canonicalize().unwrap();
+    let mut spawn = options("/bin/sh", &[]);
+    spawn.env.push(("PS1".into(), "READY> ".into()));
+    spawn.cwd = Some(dir.clone());
+    let mut session = Session::start(&spawn);
+    assert!(session.wait_for("READY> ", 1), "output: {}", session.text());
+    assert_eq!(session.pty.cwd().as_deref(), Some(dir.as_path()));
+    // The shell's own directory, even while another program runs in the foreground.
+    session.send(b"cd / && sleep 5\n");
+    let deadline = Instant::now() + TIMEOUT;
+    while session.pty.cwd().as_deref() != Some(Path::new("/")) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(session.pty.cwd().as_deref(), Some(Path::new("/")));
+    assert!(
+        session.pty.foreground_process().is_some(),
+        "sleep is in the foreground"
     );
 }
 
@@ -627,4 +650,14 @@ fn an_exited_shell_has_no_foreground() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(session.pty.foreground(), None);
+}
+
+#[test]
+fn the_hostname_is_the_one_zsh_sees() {
+    let output = std::process::Command::new("/bin/zsh")
+        .args(["-f", "-c", "print -r -- $HOST"])
+        .output()
+        .unwrap();
+    let host = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(bamboo_pty::hostname(), host.trim_end());
 }

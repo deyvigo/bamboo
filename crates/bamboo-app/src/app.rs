@@ -38,6 +38,7 @@ use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
 use crate::closing;
 use crate::dialog;
+use crate::directory::{self, Inherited, Places, is_dir};
 use crate::menu::{self, MenuChoice};
 use crate::notices::Notices;
 use crate::paste;
@@ -140,6 +141,9 @@ struct Gui {
     terminal: SharedTerminal,
     /// The id the next session gets.
     next_session: SessionId,
+    /// The home directory, Bamboo's own and the name of the machine, for where a new
+    /// shell starts.
+    places: Places,
     proxy: EventLoopProxy<UserEvent>,
     /// What the configuration gave, to see what a reload changes. Its `font_size_pt` is
     /// the size in use, which the font keybindings can change.
@@ -318,9 +322,13 @@ impl Gui {
         renderer.set_break_at_cursor(settings.break_ligatures_at_cursor);
 
         let cell = renderer.cell_metrics();
+        let places = Places::current();
+        // The first tab has no tab to inherit from.
+        let cwd = directory::choose(&settings.working_directory, None, &places.env(), &is_dir);
         let first = Session::spawn(
             0,
             settings,
+            cwd,
             (cell.width, cell.height),
             (rows, cols),
             proxy.clone(),
@@ -352,6 +360,7 @@ impl Gui {
             on_edge: false,
             terminal,
             next_session: 1,
+            places,
             proxy,
             settings: settings.clone(),
             config_font_size: settings.font_size_pt,
@@ -1187,14 +1196,17 @@ impl Gui {
         next
     }
 
-    /// Starts a shell for a new tab, at the size of the grid. `None` if it cannot start.
-    fn spawn_session(&mut self) -> Option<Session> {
+    /// Starts a shell for a new tab, at the size of the grid: in the directory of the
+    /// active tab when `inherit`, as `working-directory` says. `None` if it cannot start.
+    fn spawn_session(&mut self, inherit: bool) -> Option<Session> {
         let id = self.next_session;
         self.next_session += 1;
+        let cwd = self.start_directory(inherit);
         let cell = self.renderer.cell_metrics();
         match Session::spawn(
             id,
             &self.settings,
+            cwd,
             (cell.width, cell.height),
             self.grid,
             self.proxy.clone(),
@@ -1207,10 +1219,29 @@ impl Gui {
         }
     }
 
+    /// Where a new shell starts: from the active tab when `inherit` (a new tab), or as
+    /// when Bamboo opens (a new window of the sidebar).
+    fn start_directory(&self, inherit: bool) -> Option<PathBuf> {
+        let active = self.tabs.active().filter(|_| inherit);
+        // The terminal is locked only to copy the directory.
+        let osc = active.and_then(|session| session.terminal.lock().current_directory().cloned());
+        let system = active.and_then(|session| session.pty.cwd());
+        let tab = active.map(|_| Inherited {
+            osc: osc.as_ref(),
+            system: system.as_deref(),
+        });
+        directory::choose(
+            &self.settings.working_directory,
+            tab,
+            &self.places.env(),
+            &is_dir,
+        )
+    }
+
     /// Opens a tab with a new shell at the end and shows it. If the shell cannot start,
     /// the tabs stay as they were.
     fn new_tab(&mut self) {
-        let Some(session) = self.spawn_session() else {
+        let Some(session) = self.spawn_session(true) else {
             return;
         };
         let previous = self.tabs.active_index();
@@ -1232,7 +1263,7 @@ impl Gui {
     /// the shell cannot start, nothing changes.
     fn new_window(&mut self) {
         self.end_peek();
-        let Some(session) = self.spawn_session() else {
+        let Some(session) = self.spawn_session(false) else {
             return;
         };
         self.leave_window();

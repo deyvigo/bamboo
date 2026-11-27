@@ -130,6 +130,9 @@ impl Pty {
         for name in &options.env_remove {
             command.env_remove(name);
         }
+        if let Some(cwd) = &options.cwd {
+            command.current_dir(cwd);
+        }
         command
             .args(&options.args)
             .envs(options.env.iter().map(|(k, v)| (k, v)))
@@ -202,6 +205,16 @@ impl Pty {
     /// The process id of the child.
     pub fn pid(&self) -> u32 {
         self.pid.as_raw_nonzero().get().unsigned_abs()
+    }
+
+    /// The working directory of the shell itself, not of the program in the foreground,
+    /// as the system tells it. `None` once it has exited, or when the system does not
+    /// answer.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        if self.state.has_exited() {
+            return None;
+        }
+        process_cwd(self.pid())
     }
 
     /// Tells the terminal its new size in cells. The kernel then sends `SIGWINCH` to
@@ -316,6 +329,14 @@ const VNODE_PATH_INFO_SIZE: usize = 2 * (VNODE_INFO_SIZE + 1024);
 /// Size of `struct vnode_info`, where the path of the current directory starts.
 #[cfg(target_os = "macos")]
 const VNODE_INFO_SIZE: usize = 152;
+
+/// The name of this machine, as `uname` gives it (`$HOST` in zsh).
+pub fn hostname() -> String {
+    rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned()
+}
 
 /// The working directory of the process `pid`, or `None` when the system does not tell
 /// it.

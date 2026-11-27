@@ -18,7 +18,7 @@ memmap2 = "0.9"
 notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 pollster = "1"
 png = "0.18"
-rustix = { version = "1", default-features = false, features = ["std", "pty", "process", "termios", "stdio"] }
+rustix = { version = "1", default-features = false, features = ["std", "pty", "process", "termios", "stdio", "system"] }
 signal-hook = "0.4"
 objc2 = "0.6"
 swash = "0.2"

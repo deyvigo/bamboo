@@ -90,7 +90,7 @@ La lista pasó entera en los tres entornos (`omz`, `zinit` y la configuración d
 
 | Secuencia | Veces | Qué es | Decisión |
 |---|---|---|---|
-| `OSC 7` | 40 | Directorio actual (oh-my-zsh, p10k) | Aplazada a H10.3 y H10.4, que la usan |
+| `OSC 7` | 40 | Directorio actual (oh-my-zsh, p10k) | Aplazada a H10.3 y H10.4, que la usan. **Añadida en [H10.3](../H10.3-inherit-directory/spec.md)** |
 | `CSI ? 12 h`/`l` | 29 | Parpadeo del cursor (att610), del modo vi y de vim | Se ignora: DECSCUSR ya dice si parpadea, y la configuración (`cursor-style-blink`) manda sobre el parpadeo. Si se añade, que no pise la configuración |
 | `CSI ? 7 s` / `CSI ? 7 r` | 2 y 2 | XTSAVE y XTRESTORE del ajuste de línea (fzf) | **Añadida (R7b)**: sin ella, un programa que apaga el ajuste y confía en restaurarlo lo deja apagado |
 | `CSI > 4 ; n m` | 3 | modifyOtherKeys de xterm (fzf, vim) | Se ignora: Bamboo ofrece el protocolo de teclado de kitty (H3.5); sin respuesta, los programas siguen con las teclas normales |

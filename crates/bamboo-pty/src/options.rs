@@ -24,6 +24,8 @@ pub struct SpawnOptions {
     pub env: Vec<(OsString, OsString)>,
     /// Inherited variables the program must not get. `env` is applied after them.
     pub env_remove: Vec<OsString>,
+    /// The directory it starts in; `None` is Bamboo's own.
+    pub cwd: Option<PathBuf>,
     pub size: Size,
 }
 
@@ -38,6 +40,7 @@ impl SpawnOptions {
             args: vec![OsString::from("-l")],
             env: terminal_env(env::var_os("LANG").is_some()),
             env_remove: Vec::new(),
+            cwd: None,
             size: Size::default(),
         }
     }

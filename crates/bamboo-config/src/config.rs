@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::Color;
@@ -30,6 +31,18 @@ pub enum LigaturesCursor {
     Keep,
     /// Its characters are drawn apart, to edit them.
     Break,
+}
+
+/// Where the shell of a new tab starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WorkingDirectory {
+    /// The directory of the active tab.
+    #[default]
+    Inherit,
+    /// The home directory.
+    Home,
+    /// A folder: absolute, or `~` and `~/…` for the home directory, kept as written.
+    Path(PathBuf),
 }
 
 /// An OpenType feature turned on or off, such as `liga` or `-calt`.
@@ -138,6 +151,7 @@ pub struct Config {
     /// The title of each tab, with its variables: a valid
     /// [`TitleFormat`](bamboo_ui::TitleFormat).
     pub tab_title_format: String,
+    pub working_directory: WorkingDirectory,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -211,6 +225,7 @@ impl Default for Config {
             tab_bar_border: None,
             tab_bar_opacity: None,
             tab_title_format: bamboo_ui::DEFAULT_TITLE_FORMAT.to_string(),
+            working_directory: WorkingDirectory::Inherit,
         }
     }
 }
