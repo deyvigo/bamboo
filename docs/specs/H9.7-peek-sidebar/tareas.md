@@ -10,7 +10,7 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `Sidebar::layout` con desplazamiento y pilas, `hit` con `ScrollUp`/`ScrollDown`, `scroll_showing`, con tests (R7 a R10)
 
 **B. Acción (`bamboo-input`, `bamboo-config`)**
-- [ ] `PeekSidebar`, su lugar en los listados y `cmd+shift+p`, con tests; las líneas ya no se ignoran (R1, R2)
+- [x] `PeekSidebar`, su lugar en los listados y `cmd+shift+p`, con tests; las líneas ya no se ignoran (R1, R2)
 
 **C. Dibujo (`bamboo-render`)**
 - [ ] `set_sidebar_scroll`, orden de dibujo y entradas apiladas que se desvanecen, con recorte vertical, con tests (R11)

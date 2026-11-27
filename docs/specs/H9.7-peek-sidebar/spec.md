@@ -2,7 +2,7 @@
 
 Historia: [incremento-09-barra-lateral.md](../../historias/incremento-09-barra-lateral.md#h97-asomar)
 
-**Estado: Spec**
+**Estado: En curso**
 
 ## Alcance
 Tres cambios en la barra lateral:
@@ -59,7 +59,7 @@ Tres cambios en la barra lateral:
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Acción y atajo | R1, R2 | Tests de `bamboo-input`: nombre, descripción, orden en los listados, atajo por defecto en las dos plataformas, no es de `main_screen_only`. Test de `bamboo-config`: la línea ya no se ignora | Pendiente |
+| Acción y atajo | R1, R2 | Tests de `bamboo-input`: nombre, descripción, orden en los listados, atajo por defecto en las dos plataformas, no es de `main_screen_only`. Test de `bamboo-config`: la línea ya no se ignora | Pasa (tests de `bamboo-input` y `bamboo-config`) |
 | Asomar y soltar | R3 a R6 | Tests de la lógica de asomar separada de winit (pulsar, repetir, soltar la tecla o un modificador, elegir ventana, perder el foco, `toggle_sidebar` a mitad, con la barra desplegada no hace nada). Manual: el terminal no cambia de columnas (`tput cols` antes y después) y el PTY no recibe `SIGWINCH`; elegir una ventana con el clic y con `cmd+ctrl+2` | Pendiente |
 | Desplazamiento con pilas | R7 a R10 | Tests de `Sidebar` (sin desborde como hoy; pilas arriba y abajo sin asomar; orden delante/detrás; activa fija en los dos bordes; `hit` de entrada, de pila y del botón; `scroll_showing`) | Pendiente |
 | Dibujo | R11, R12 | Tests de la barra: entradas apiladas sin texto cuando se ven poco; el nombre con `bold`. Manual: 30 ventanas, rueda, trackpad, `cmd+ctrl+1`/`9`, `cmd+n`, reducir la ventana; replegada y asomada | Pendiente |

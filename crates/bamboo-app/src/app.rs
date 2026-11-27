@@ -2039,6 +2039,8 @@ impl Gui {
                 self.activate_window(self.windows.index_at(usize::from(*position)));
             }
             Action::ToggleSidebar => self.toggle_sidebar(),
+            // Peeking comes with the application phase of H9.7.
+            Action::PeekSidebar => tracing::debug!(?action, "action not implemented yet"),
             Action::CloseTab => self.close_tab(),
             Action::RenameTab => self.start_rename(self.tabs.active_index()),
             Action::NextTab => self.activate_tab(self.tabs.next_index()),
