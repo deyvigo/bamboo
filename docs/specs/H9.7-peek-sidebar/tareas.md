@@ -19,9 +19,9 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `set_sidebar_overlay`: ancho dibujado separado del que aparta el terminal, fondo opaco, encima de todo, con tests (R3, R5)
 
 **D. Aplicación (`bamboo-app`)**
-- [ ] `peek.rs` con tests: pulsar, repetir, soltar la tecla o un modificador, terminar por ventana, foco o `toggle_sidebar` (R3 a R6)
-- [ ] Eventos: `Released`, `ModifiersChanged`, repeticiones, foco; animación del ancho asomado; `toggle_sidebar` a mitad; sin arrastre del borde (R3 a R6)
-- [ ] `sidebar_scroll`: mostrar la activa, rueda y trackpad, clic en las pilas, límite al cambiar tamaño o número (R13)
+- [x] `peek.rs` con tests: pulsar, repetir, soltar la tecla o un modificador, terminar por ventana, foco o `toggle_sidebar` (R3 a R6)
+- [x] Eventos: `Released`, `ModifiersChanged`, repeticiones, foco; animación del ancho asomado; `toggle_sidebar` a mitad; sin arrastre del borde (R3 a R6)
+- [x] `sidebar_scroll`: mostrar la activa, rueda y trackpad, clic en las pilas, límite al cambiar tamaño o número (R13)
 
 **Cierre**
 - [ ] Documentación: `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs (R14)

@@ -78,6 +78,10 @@ impl Peek {
 - Al terminar (`Peek` devuelve `true`), la superposición vuelve al ancho replegado con la animación de `SidebarWidth` (una segunda instancia, `peek_width`, solo para el ancho dibujado) y, al acabar, `set_sidebar_overlay(None)`.
 - `activate_window`, `new_window`, la pérdida del foco y `toggle_sidebar` llaman a `end`. `toggle_sidebar` con asomado: termina la superposición sin animarla y despliega de verdad desde el ancho asomado, de modo que el terminal se redimensiona una vez (H9.2 R8).
 - El arrastre del borde (H9.2 R9) se desactiva mientras se asoma.
+- Empezar a renombrar una ventana mientras se asoma despliega la barra de verdad (como `toggle_sidebar`): si no, al soltar el atajo el campo quedaría en la barra replegada.
+- Sobre la barra asomada el programa no recibe el movimiento del ratón, aunque debajo esté la rejilla.
+- `Peek` es genérico en la tecla (`Peek<PhysicalKey>` en la aplicación, `u32` en los tests). La tecla y los modificadores salen del `Trigger` del evento que disparó la acción (`pressed_key`), así que al final de una secuencia vale la última tecla.
+- Mostrar la activa se dispara en `refresh_sidebar` cuando cambian la ventana activa o el número de ventanas; al arrancar, sin animación.
 
 ### Desplazamiento de la lista
 - `sidebar_scroll: BarScroll` (el mismo tipo que la barra de pestañas, con su duración de 150 ms). En cada frame se pasa su valor a `set_sidebar_scroll`.

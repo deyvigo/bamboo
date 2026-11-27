@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use bamboo_font::Font;
 use bamboo_input::{
-    Action, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome, Sequencer,
-    Trigger,
+    Action, BindMods, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome,
+    Sequencer, Trigger,
 };
 use bamboo_render::{BAR_TEXT_SCALE, Rgb, SIDEBAR_ICON_COLORS, SidebarEntry, TabEdit, TabHover};
 use bamboo_render::{
@@ -24,7 +24,9 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
-    keyboard::{Key as WinitKey, KeyLocation, ModifiersKeyState, ModifiersState, NamedKey},
+    keyboard::{
+        Key as WinitKey, KeyLocation, ModifiersKeyState, ModifiersState, NamedKey, PhysicalKey,
+    },
     platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
     window::{CursorIcon, Fullscreen, Window, WindowId},
 };
@@ -39,6 +41,7 @@ use crate::dialog;
 use crate::menu::{self, MenuChoice};
 use crate::notices::Notices;
 use crate::paste;
+use crate::peek::Peek;
 use crate::pointer::{self, MULTI_CLICK, Pointer, Selector};
 use crate::renaming::{RenameInput, RenameTarget, Renaming, rename_input};
 use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
@@ -182,6 +185,19 @@ struct Gui {
     renaming: Option<Renaming>,
     /// How far the row of tabs is scrolled when they do not all fit in the bar.
     bar_scroll: BarScroll,
+    /// How far the column of entries of the sidebar is scrolled when they do not all fit.
+    sidebar_scroll: BarScroll,
+    /// The active window and how many there were when the sidebar last showed the active
+    /// one in its place: when they change, it scrolls to it again.
+    sidebar_revealed: Option<(usize, usize)>,
+    /// Whether the folded sidebar peeks over the terminal, held by the shortcut.
+    peek: Peek<PhysicalKey>,
+    /// The width the sidebar peeks with, gliding open and closed; `None` when it does not
+    /// peek nor is closing.
+    peek_width: Option<SidebarWidth>,
+    /// The physical key of the key going down and the modifiers of its shortcut, for
+    /// `peek_sidebar` to know what holds it.
+    pressed_key: Option<(PhysicalKey, BindMods)>,
     /// The tab under the pointer, which shows its `×`.
     bar_hover: Option<TabHover>,
     /// The pointer is over the window.
@@ -363,6 +379,11 @@ impl Gui {
             bar_drag: None,
             renaming: None,
             bar_scroll: BarScroll::default(),
+            sidebar_scroll: BarScroll::default(),
+            sidebar_revealed: None,
+            peek: Peek::default(),
+            peek_width: None,
+            pressed_key: None,
             bar_hover: None,
             pointer_inside: false,
             movable: true,
@@ -665,8 +686,115 @@ impl Gui {
     /// Folds the sidebar to its column of icons, or unfolds it, gliding.
     fn toggle_sidebar(&mut self) {
         let now = Instant::now();
+        if let Some(peek) = self.peek_width.take() {
+            // Peeking, it unfolds for real from where it peeks: the terminal takes its
+            // new size once, when it gets there (H9.2 R8).
+            let peeked = peek.value(now);
+            self.peek.end();
+            self.renderer.set_sidebar_overlay(None);
+            if peeked > self.sidebar.min() {
+                self.sidebar.set(peeked);
+                let expanded = self.sidebar.expanded();
+                self.sidebar
+                    .animate_to(expanded, now, self.settings.sidebar_animation);
+                self.step_sidebar(now);
+                return;
+            }
+        }
         self.sidebar.toggle(now, self.settings.sidebar_animation);
         self.step_sidebar(now);
+    }
+
+    /// The shortcut of `peek_sidebar` went down: the folded sidebar opens over the
+    /// terminal, which keeps its size, until the shortcut goes up. Unfolded, or with its
+    /// edge held, it does nothing.
+    fn start_peek(&mut self) {
+        let Some((key, mods)) = self.pressed_key else {
+            return;
+        };
+        if !self.sidebar.folded() || self.sidebar_drag || !self.peek.start(key, mods) {
+            return;
+        }
+        let now = Instant::now();
+        // From where a peek that is closing is, or from folded.
+        let mut width = self.peek_width.unwrap_or_else(|| {
+            SidebarWidth::restored(
+                self.sidebar.min(),
+                self.sidebar.max(),
+                self.sidebar.expanded(),
+                true,
+            )
+        });
+        width.animate_to(
+            self.sidebar.expanded(),
+            now,
+            self.settings.sidebar_animation,
+        );
+        self.peek_width = Some(width);
+        self.step_peek(now);
+    }
+
+    /// The peek is over (a window was chosen or opened, the focus went away): the sidebar
+    /// closes over the terminal, gliding.
+    fn end_peek(&mut self) {
+        if self.peek.end() {
+            self.close_peek();
+        }
+    }
+
+    /// The sidebar no longer peeks: it glides back to folded.
+    fn close_peek(&mut self) {
+        let now = Instant::now();
+        if let Some(width) = &mut self.peek_width {
+            let min = width.min();
+            width.animate_to(min, now, self.settings.sidebar_animation);
+        }
+        self.step_peek(now);
+    }
+
+    /// A key went up: the one that holds the sidebar ends the peek.
+    fn key_released(&mut self, key: PhysicalKey) {
+        if self.peek.key_released(key) {
+            self.close_peek();
+        }
+    }
+
+    /// The modifiers changed: one of the shortcut that went up ends the peek.
+    fn peek_modifiers(&mut self) {
+        if self.peek.modifiers_changed(self.key_modifiers().into()) {
+            self.close_peek();
+        }
+    }
+
+    /// Gives the renderer the width the sidebar peeks with at `now`. Once closed, it is
+    /// drawn as wide as it is again.
+    fn step_peek(&mut self, now: Instant) {
+        let Some(width) = self.peek_width else {
+            return;
+        };
+        if !width.animating(now) && !self.peek.is_active() {
+            self.peek_width = None;
+            self.renderer.set_sidebar_overlay(None);
+        } else {
+            self.renderer.set_sidebar_overlay(Some(width.value(now)));
+        }
+        self.update_bar_hover();
+        self.window.request_redraw();
+    }
+
+    /// Moves the peeking sidebar one frame along its glide. Returns when the next frame
+    /// is due, or `None` when it does not move.
+    fn advance_peek(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let width = self.peek_width.as_mut()?;
+        if !width.animating(now) {
+            if width.settle(now) {
+                self.step_peek(now);
+            }
+            return None;
+        }
+        self.step_peek(now);
+        Some(now + BAR_SCROLL_FRAME)
     }
 
     /// Gives the renderer the width of the sidebar at `now`. When it stops moving, the
@@ -714,7 +842,9 @@ impl Gui {
     /// Whether the pointer is on the edge of the sidebar, below the tab bar, where it
     /// can be dragged.
     fn pointer_on_edge(&self) -> bool {
+        // Peeking, the width does not change: the edge does not move.
         self.pointer_inside
+            && self.peek_width.is_none()
             && self.position.1 >= f64::from(self.renderer.tab_bar_height())
             && on_sidebar_edge(
                 self.position.0 as f32,
@@ -780,8 +910,9 @@ impl Gui {
             self.renderer.set_sidebar(self.sidebar.value(now));
         }
         self.update_grid(size);
-        // The row of tabs may have less to scroll now.
+        // The row of tabs and the column of windows may have less to scroll now.
         self.refresh_tab_bar();
+        self.limit_sidebar_scroll();
         self.window.request_redraw();
     }
 
@@ -864,6 +995,7 @@ impl Gui {
         self.focused = focused;
         if !focused {
             self.cancel_sequence();
+            self.end_peek();
         }
         let modes = lock(&self.terminal).input_modes();
         if let Some(report) = pointer::focus_bytes(focused, modes) {
@@ -1076,6 +1208,7 @@ impl Gui {
     /// Opens a window in the sidebar with a tab of its own, at the end, and shows it. If
     /// the shell cannot start, nothing changes.
     fn new_window(&mut self) {
+        self.end_peek();
         let Some(session) = self.spawn_session() else {
             return;
         };
@@ -1094,6 +1227,8 @@ impl Gui {
     /// Shows the window of the sidebar at `index`, with its tabs, if it is not the one
     /// shown.
     fn activate_window(&mut self, index: usize) {
+        // Choosing a window, even the one shown, ends a peek.
+        self.end_peek();
         if index == self.windows.active_index() || index >= self.windows.len() {
             return;
         }
@@ -1318,6 +1453,14 @@ impl Gui {
                 cursor: edit.cursor_chars(),
                 selected: edit.all_selected(),
             }));
+        let shown = (active, self.windows.len());
+        if self.sidebar_revealed != Some(shown) {
+            // A window was chosen, opened or closed, or Bamboo just started (at once).
+            let first = self.sidebar_revealed.is_none();
+            self.sidebar_revealed = Some(shown);
+            self.limit_sidebar_scroll();
+            self.reveal_active_window(first);
+        }
         self.window.request_redraw();
     }
 
@@ -1342,7 +1485,7 @@ impl Gui {
 
     /// Whether the pointer is over the sidebar.
     fn on_sidebar(&self) -> bool {
-        self.position.0 >= 0.0 && self.position.0 < f64::from(self.renderer.sidebar_width())
+        self.position.0 >= 0.0 && self.position.0 < f64::from(self.renderer.sidebar_drawn_width())
     }
 
     /// Whether the pointer is over the tab bar, right of the sidebar.
@@ -1396,9 +1539,8 @@ impl Gui {
                 }
             }
             Some(SidebarHit::NewWindow) => self.new_window(),
-            // The scroll of the sidebar comes with the application phase of H9.7; until
-            // then the renderer does not draw the stacks, so a click there does nothing.
-            Some(SidebarHit::ScrollUp | SidebarHit::ScrollDown) => {}
+            Some(SidebarHit::ScrollUp) => self.scroll_windows(-1.0),
+            Some(SidebarHit::ScrollDown) => self.scroll_windows(1.0),
             None => self.drag_window(),
         }
     }
@@ -1673,6 +1815,98 @@ impl Gui {
         (moving || tabs_moving).then(|| now + BAR_SCROLL_FRAME)
     }
 
+    /// How the entries of the sidebar are placed now: the layout the renderer draws.
+    fn sidebar_layout(&self) -> bamboo_ui::Sidebar {
+        self.renderer.sidebar_layout(self.windows.len())
+    }
+
+    /// Gives the renderer the scroll of the sidebar at `now`.
+    fn push_sidebar_scroll(&mut self, now: Instant) {
+        self.renderer
+            .set_sidebar_scroll(self.sidebar_scroll.value(now));
+        self.update_sidebar_hover();
+        self.window.request_redraw();
+    }
+
+    /// Keeps the scroll of the sidebar, and where it is going, within what the column
+    /// has to scroll after the windows or the window changed.
+    fn limit_sidebar_scroll(&mut self) {
+        let now = Instant::now();
+        let max = self.sidebar_layout().max_scroll;
+        if self.sidebar_scroll.moving(now) {
+            if self.sidebar_scroll.target() > max {
+                self.sidebar_scroll.animate_to(max, now);
+            }
+        } else if self.sidebar_scroll.value(now) > max {
+            self.sidebar_scroll.jump(max);
+            self.push_sidebar_scroll(now);
+        }
+    }
+
+    /// Scrolls the sidebar so that the active window is in its place, as little as it
+    /// takes: gliding, or at once when Bamboo starts.
+    fn reveal_active_window(&mut self, at_once: bool) {
+        let wanted = self
+            .sidebar_layout()
+            .scroll_showing_from(self.sidebar_scroll.target(), self.windows.active_index());
+        if at_once {
+            self.sidebar_scroll.jump(wanted);
+            self.push_sidebar_scroll(Instant::now());
+        } else {
+            self.glide_sidebar_to(wanted);
+        }
+    }
+
+    /// Glides the sidebar to `scroll`, kept within what it can scroll.
+    fn glide_sidebar_to(&mut self, scroll: f32) {
+        let scroll = scroll.clamp(0.0, self.sidebar_layout().max_scroll);
+        if scroll != self.sidebar_scroll.target() {
+            self.sidebar_scroll.animate_to(scroll, Instant::now());
+            self.window.request_redraw();
+        }
+    }
+
+    /// Scrolls the sidebar `steps` entries, down when positive, gliding. It does not
+    /// change the active window.
+    fn scroll_windows(&mut self, steps: f32) {
+        let step = self.sidebar_layout().step();
+        self.glide_sidebar_to(self.sidebar_scroll.target() + steps * step);
+    }
+
+    /// Moves the scroll of the sidebar one frame along its glide. Returns when the next
+    /// frame is due, or `None` when it does not move.
+    fn advance_sidebar_scroll(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let before = self.sidebar_scroll;
+        let moving = self.sidebar_scroll.moving(now);
+        if moving || before != self.sidebar_scroll {
+            self.push_sidebar_scroll(now);
+        }
+        moving.then(|| now + BAR_SCROLL_FRAME)
+    }
+
+    /// The wheel or the trackpad over the sidebar: a notch of the wheel glides one entry,
+    /// and the trackpad moves the column as far as the vertical gesture.
+    fn sidebar_wheel(&mut self, delta: MouseScrollDelta) {
+        let layout = self.sidebar_layout();
+        if layout.max_scroll <= 0.0 {
+            return;
+        }
+        match delta {
+            MouseScrollDelta::LineDelta(_, lines) => {
+                if lines != 0.0 {
+                    let steps = lines.abs().round().max(1.0);
+                    self.scroll_windows(if lines > 0.0 { -steps } else { steps });
+                }
+            }
+            MouseScrollDelta::PixelDelta(position) => {
+                let scroll = (layout.scroll - position.y as f32).clamp(0.0, layout.max_scroll);
+                self.sidebar_scroll.jump(scroll);
+                self.push_sidebar_scroll(Instant::now());
+            }
+        }
+    }
+
     /// The wheel or the trackpad over the bar: a notch of the wheel glides one tab, and
     /// the trackpad moves the row as far as the gesture. What scrolls the history up moves
     /// the bar to the left.
@@ -1770,6 +2004,11 @@ impl Gui {
         let Some(id) = self.windows.get(index).map(|slot| slot.id) else {
             return;
         };
+        if self.peek_width.is_some() {
+            // A name edited while the sidebar peeks would be left in the folded one when
+            // the shortcut goes up: it unfolds for real instead.
+            self.toggle_sidebar();
+        }
         if self.renderer.sidebar_label_cells() < MIN_LABEL_CELLS {
             let now = Instant::now();
             if self.sidebar.folded() {
@@ -1878,6 +2117,7 @@ impl Gui {
         // The combination comes from the event, not from `translate_key`: with the
         // platform key held the event has no text, and the shortcuts must still work.
         let trigger = trigger_of(event, mods);
+        self.pressed_key = trigger.map(|trigger| (event.physical_key, trigger.mods));
         let (input_modes, alternate, rows) = {
             let terminal = lock(&self.terminal);
             (
@@ -2039,8 +2279,7 @@ impl Gui {
                 self.activate_window(self.windows.index_at(usize::from(*position)));
             }
             Action::ToggleSidebar => self.toggle_sidebar(),
-            // Peeking comes with the application phase of H9.7.
-            Action::PeekSidebar => tracing::debug!(?action, "action not implemented yet"),
+            Action::PeekSidebar => self.start_peek(),
             Action::CloseTab => self.close_tab(),
             Action::RenameTab => self.start_rename(self.tabs.active_index()),
             Action::NextTab => self.activate_tab(self.tabs.next_index()),
@@ -2174,7 +2413,9 @@ impl Gui {
                 self.window.request_redraw();
             }
         }
-        if let Some(cell) = self.cell_under_pointer()
+        // Over the sidebar, also while it peeks over the grid, the program hears nothing.
+        if !self.on_sidebar()
+            && let Some(cell) = self.cell_under_pointer()
             && let Some(event) = self.pointer.moved(cell)
         {
             self.send_mouse(event);
@@ -2296,6 +2537,7 @@ impl Gui {
 
     fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
         if self.on_sidebar() {
+            self.sidebar_wheel(delta);
             return;
         }
         if self.on_tab_bar() {
@@ -2770,11 +3012,19 @@ impl ApplicationHandler<UserEvent> for App {
                 gui.modifiers = modifiers.state();
                 gui.left_option = modifiers.lalt_state() == ModifiersKeyState::Pressed;
                 gui.right_option = modifiers.ralt_state() == ModifiersKeyState::Pressed;
+                gui.peek_modifiers();
             }
             WindowEvent::Focused(focused) => gui.set_focused(focused),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            // The repeats of the key that holds the sidebar open do nothing.
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !(event.repeat && gui.peek.holds(event.physical_key)) =>
+            {
                 gui.restart_blink();
                 gui.handle_key(&event);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                gui.key_released(event.physical_key);
             }
             WindowEvent::CursorMoved { position, .. } => gui.cursor_moved(position),
             WindowEvent::CursorLeft { .. } => gui.cursor_left(),
@@ -2816,6 +3066,8 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_titles(),
             gui.advance_bar_scroll(),
             gui.advance_sidebar(),
+            gui.advance_sidebar_scroll(),
+            gui.advance_peek(),
         ]
         .into_iter()
         .flatten()

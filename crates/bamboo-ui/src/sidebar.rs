@@ -185,13 +185,15 @@ impl Sidebar {
     /// The scroll closest to the one shown with which the entry `index` is in its place,
     /// out of the stacks.
     pub fn scroll_showing(&self, index: usize) -> f32 {
+        self.scroll_showing_from(self.scroll, index)
+    }
+
+    /// The scroll closest to `scroll` with which the entry `index` is in its place: from
+    /// where a glide is going, not from where it is.
+    pub fn scroll_showing_from(&self, scroll: f32, index: usize) -> f32 {
         match self.axis {
-            Some(axis) => Axis {
-                scroll: self.scroll,
-                ..axis
-            }
-            .scroll_showing(index),
-            None => self.scroll,
+            Some(axis) => Axis { scroll, ..axis }.scroll_showing(index),
+            None => scroll.clamp(0.0, self.max_scroll),
         }
     }
 
@@ -343,6 +345,8 @@ mod tests {
         assert_eq!(sidebar.scroll_showing(3), 0.0, "already in its place");
         assert_eq!(sidebar.scroll_showing(29), 370.0);
         assert_eq!(sidebar.step(), 30.0);
+        assert_eq!(sidebar.scroll_showing_from(370.0, 29), 370.0);
+        assert_eq!(sidebar.scroll_showing_from(370.0, 0), 0.0);
         let few = Sidebar::layout(3, 0, bar(600.0), 0.0);
         assert_eq!(few.scroll_showing(2), 0.0);
         assert_eq!(few.max_scroll, 0.0);
