@@ -344,6 +344,9 @@ pub(crate) struct GridRenderer {
     force_all: bool,
     /// DECSCNM is on: the default text and background colors are drawn swapped.
     reversed: bool,
+    /// The cells and the cursor keep what they show: the program is in the middle of a
+    /// synchronized update (`?2026`).
+    held: bool,
     cursor_state: CursorState,
     /// The cell under the cursor, drawn over the grid: the full-size instance and, with
     /// the expand style, one per animation step.
@@ -558,6 +561,7 @@ impl GridRenderer {
             padding,
             force_all: true,
             reversed: false,
+            held: false,
             cursor_state: CursorState {
                 focused: true,
                 level: 1.0,
@@ -981,6 +985,27 @@ impl GridRenderer {
             self.notice_dirty |= self.force_all;
             self.tab_bar.mark_dirty();
         }
+        // Held, the cells and the cursor stay as they were, unless they must all be built
+        // again (a new size, font or colors): then the old ones would be wrong anyway.
+        if !self.held || self.force_all {
+            self.prepare_cells(queue, terminal);
+        }
+        if self.notice_dirty {
+            self.write_notice(queue);
+        }
+        if self.tab_bar.is_dirty() {
+            self.write_tab_bar(queue);
+        }
+    }
+
+    /// Keeps the cells and the cursor as they are while `held`: the program is in the
+    /// middle of a synchronized update. The rest of the frame is still drawn.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// Builds the rows that changed and the cursor.
+    fn prepare_cells(&mut self, queue: &wgpu::Queue, terminal: &mut Terminal) {
         self.collect_dirty_rows(terminal);
         self.collect_selection_rows(terminal);
         self.collect_break_rows(terminal);
@@ -1033,12 +1058,6 @@ impl GridRenderer {
         };
         if cursor_row_rebuilt || self.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
-        }
-        if self.notice_dirty {
-            self.write_notice(queue);
-        }
-        if self.tab_bar.is_dirty() {
-            self.write_tab_bar(queue);
         }
     }
 
@@ -1960,6 +1979,22 @@ mod gpu_tests {
 
     fn drawn(frame: &Frame, row: usize, cols: std::ops::Range<usize>) -> Vec<Vec<Pixel>> {
         cols.map(|col| frame.cell(row, col)).collect()
+    }
+
+    #[test]
+    fn held_cells_keep_what_they_showed_until_released() {
+        let Some(mut harness) = Harness::new(3, 10) else {
+            return;
+        };
+        let before = harness.frame_after("a");
+        harness.grid.set_held(true);
+        let held = harness.frame_after("\rb");
+        assert_eq!(held.cell(0, 0), before.cell(0, 0));
+        // The damage is kept, so releasing draws the change.
+        harness.grid.set_held(false);
+        let released = harness.frame();
+        assert_ne!(released.cell(0, 0), before.cell(0, 0));
+        assert!(count(&released.cell(0, 0), FOREGROUND) > 0);
     }
 
     #[test]
