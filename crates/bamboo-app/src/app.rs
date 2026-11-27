@@ -46,6 +46,7 @@ use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
     window_title_with_fonts,
 };
+use crate::state::{self, SavedState};
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -117,6 +118,9 @@ struct Gui {
     sidebar_hover: Option<SidebarHit>,
     /// How wide the sidebar is, in points, and where it is gliding to.
     sidebar: SidebarWidth,
+    /// What was saved when Bamboo last closed: kept for what this session cannot tell,
+    /// like the size of a window that closes in full screen.
+    saved: SavedState,
     /// The edge of the sidebar is being dragged.
     sidebar_drag: bool,
     /// The id the next window of the sidebar gets.
@@ -217,9 +221,23 @@ impl Gui {
             .as_ref()
             .map_or_else(|| font.cell_metrics(), |(font, _)| font.cell_metrics());
         let bar = tab_bar_height(TAB_BAR_PT, scale_factor, bar_cell);
-        // The sidebar starts folded: as wide as the tab bar is tall.
-        let sidebar = bar;
-        let size = initial_window_size(&font, scale_factor, settings.padding_pt, (sidebar, bar));
+        // The sidebar starts as it was when Bamboo closed; with nothing saved, folded:
+        // as wide as the tab bar is tall.
+        let saved = state::load();
+        let sidebar_width = SidebarWidth::restored(
+            (bar as f64 / scale_factor) as f32,
+            SIDEBAR_WIDTH_PT,
+            saved.sidebar_width.unwrap_or(SIDEBAR_WIDTH_PT),
+            saved.sidebar_folded.unwrap_or(true),
+        );
+        let sidebar_pt = sidebar_width.target();
+        let sidebar = (f64::from(sidebar_pt) * scale_factor).round() as u32;
+        let size = match saved.window {
+            Some((width, height)) => {
+                LogicalSize::new(f64::from(width), f64::from(height)).to_physical(scale_factor)
+            }
+            None => initial_window_size(&font, scale_factor, settings.padding_pt, (sidebar, bar)),
+        };
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
             (
@@ -267,7 +285,7 @@ impl Gui {
         renderer.set_blink_style(settings.blink_style);
         renderer.set_tab_activity_color(settings.tab_activity);
         renderer.set_tab_bar_style(settings.tab_bar_style);
-        renderer.set_sidebar((bar as f64 / scale_factor) as f32);
+        renderer.set_sidebar(sidebar_pt);
         renderer.set_title_buttons(title_buttons_pt(&window));
         if let Some((font, size_pt)) = bar_font {
             renderer.set_bar_font(font, size_pt);
@@ -304,7 +322,8 @@ impl Gui {
             tabs: Tabs::new(first),
             windows: Tabs::new(WindowSlot::new(0, None)),
             sidebar_hover: None,
-            sidebar: SidebarWidth::new_folded((bar as f64 / scale_factor) as f32, SIDEBAR_WIDTH_PT),
+            sidebar: sidebar_width,
+            saved,
             sidebar_drag: false,
             next_window: 1,
             last_sidebar_click: None,
@@ -728,6 +747,25 @@ impl Gui {
     }
 
     /// Reconfigures the surface and the grid from the window's current physical size.
+    /// Saves the size of the window, unless it is in full screen, and the width of the
+    /// sidebar, for the next time Bamboo opens.
+    fn save_state(&self) {
+        let window = if self.window.fullscreen().is_none() {
+            let size = self
+                .window
+                .inner_size()
+                .to_logical::<f32>(self.window.scale_factor());
+            Some((size.width, size.height))
+        } else {
+            self.saved.window
+        };
+        state::save(&SavedState {
+            window,
+            sidebar_width: Some(self.sidebar.expanded()),
+            sidebar_folded: Some(self.sidebar.folded()),
+        });
+    }
+
     fn sync_size(&mut self) {
         let size = self.window.inner_size();
         self.renderer.resize(size.width, size.height);
@@ -2718,6 +2756,12 @@ impl ApplicationHandler<UserEvent> for App {
         // `close_tab` on the last tab leaves the window empty: it closes with it.
         if gui.tabs.is_empty() {
             event_loop.exit();
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(gui) = self.gui.as_ref() {
+            gui.save_state();
         }
     }
 

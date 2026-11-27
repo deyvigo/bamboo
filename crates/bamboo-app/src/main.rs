@@ -15,6 +15,7 @@ mod renaming;
 mod session;
 mod settings;
 mod shared;
+mod state;
 mod watcher;
 
 use winit::event_loop::{ControlFlow, EventLoop};
