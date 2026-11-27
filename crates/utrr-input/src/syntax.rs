@@ -152,6 +152,11 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Opens a new window in the sidebar, with a tab of its own",
     ),
     (
+        "toggle_sidebar",
+        Action::ToggleSidebar,
+        "Folds the sidebar to its column of icons, or unfolds it",
+    ),
+    (
         "copy",
         Action::Copy,
         "Copies the selection to the clipboard",
@@ -269,7 +274,6 @@ const LATER_ACTIONS: &[&str] = &[
     "next_workspace",
     "previous_workspace",
     "goto_workspace",
-    "toggle_sidebar",
     "peek_sidebar",
     "move_sidebar",
     "resize_sidebar",
@@ -738,7 +742,7 @@ mod tests {
     #[test]
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
-            "cmd+shift+b=toggle_sidebar",
+            "cmd+shift+p=peek_sidebar",
             "cmd+ctrl+1=goto_workspace:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",

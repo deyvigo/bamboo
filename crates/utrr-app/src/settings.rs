@@ -66,6 +66,8 @@ pub struct Settings {
     pub tab_bar_style: TabBarStyle,
     /// The narrowest a tab gets, in cells (`tab-min-width`).
     pub tab_min_width: usize,
+    /// How long the sidebar takes to fold or unfold (`sidebar-animation`).
+    pub sidebar_animation: Duration,
 }
 
 fn rgb(color: utrr_config::Color) -> Rgb {
@@ -201,6 +203,8 @@ pub struct Changes {
     pub tab_title: bool,
     /// How narrow the tabs get.
     pub tab_min_width: bool,
+    /// How long the sidebar glides.
+    pub sidebar_animation: bool,
 }
 
 impl Changes {
@@ -248,6 +252,7 @@ impl Settings {
             blur: self.blur != new.blur,
             tab_title: self.tab_title != new.tab_title,
             tab_min_width: self.tab_min_width != new.tab_min_width,
+            sidebar_animation: self.sidebar_animation != new.sidebar_animation,
         }
     }
 
@@ -310,6 +315,7 @@ impl Settings {
                 opacity: config.tab_bar_opacity,
             },
             tab_min_width: config.tab_min_width as usize,
+            sidebar_animation: config.sidebar_animation,
         }
     }
 }
@@ -813,6 +819,7 @@ mod tests {
                 notice_duration: false,
                 tab_title: false,
                 tab_min_width: false,
+                sidebar_animation: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,
@@ -1099,6 +1106,20 @@ mod tests {
             settings("").diff(&wide),
             Changes {
                 tab_min_width: true,
+                ..Changes::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_sidebar_animation_comes_from_the_file_and_is_a_change() {
+        assert_eq!(settings("").sidebar_animation, Duration::from_millis(150));
+        let slow = settings("sidebar-animation = 400ms\n");
+        assert_eq!(slow.sidebar_animation, Duration::from_millis(400));
+        assert_eq!(
+            settings("").diff(&slow),
+            Changes {
+                sidebar_animation: true,
                 ..Changes::default()
             }
         );

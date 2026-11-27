@@ -27,6 +27,8 @@ pub enum Action {
     RenameTab,
     /// Opens a window of the sidebar with a tab of its own and makes it the active one.
     NewWorkspace,
+    /// Folds the sidebar to its column of icons, or unfolds it.
+    ToggleSidebar,
     Copy,
     Paste,
     /// One page towards older output.
@@ -312,6 +314,11 @@ impl Keybinds {
                 Action::RenameTab,
             ),
             (Trigger::new(Char('n'), M::CMD), None, Action::NewWorkspace),
+            (
+                Trigger::new(Char('b'), M::CMD_SHIFT),
+                None,
+                Action::ToggleSidebar,
+            ),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
             (
@@ -1137,6 +1144,25 @@ mod tests {
             Some(Action::NewWorkspace)
         );
         assert!(!Action::NewWorkspace.main_screen_only());
+    }
+
+    #[test]
+    fn the_sidebar_folds_with_cmd_shift_b_on_macos_and_ctrl_shift_b_on_linux() {
+        assert_eq!(
+            get(&mac(), Char('b'), BindMods::CMD_SHIFT),
+            Some(Action::ToggleSidebar)
+        );
+        let linux = Keybinds::defaults(Platform::Linux);
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        assert_eq!(
+            get(&linux, Char('b'), ctrl_shift),
+            Some(Action::ToggleSidebar)
+        );
+        assert!(!Action::ToggleSidebar.main_screen_only());
         assert_eq!(
             get(&mac(), Char('w'), BindMods::CMD),
             Some(Action::CloseTab)

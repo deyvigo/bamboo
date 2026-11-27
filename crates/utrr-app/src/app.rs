@@ -16,8 +16,8 @@ use utrr_render::{
 };
 use utrr_term::{SelectionMove, Terminal};
 use utrr_ui::{
-    EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, StripBar, StripOptions,
-    TabStrip, Tabs,
+    EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, SidebarWidth, StripBar,
+    StripOptions, TabStrip, Tabs, on_sidebar_edge,
 };
 use winit::{
     application::ApplicationHandler,
@@ -26,7 +26,7 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     keyboard::{Key as WinitKey, KeyLocation, ModifiersKeyState, ModifiersState, NamedKey},
     platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
-    window::{Fullscreen, Window, WindowId},
+    window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 use crate::activity;
@@ -60,6 +60,9 @@ const TAB_BAR_PT: f32 = 36.0;
 /// How much bigger the text of the tab bar and the sidebar is than [`BAR_TEXT_SCALE`] of
 /// `font-size`, in points.
 const BAR_TEXT_EXTRA_PT: f32 = 1.0;
+/// The room the buttons of a macOS window take at the left of its top row, in points:
+/// a sidebar narrower than this leaves them out of the tab bar.
+const TITLE_BUTTONS_PT: f32 = 78.0;
 
 /// Window size in logical pixels before the font is known; it is fitted to the initial
 /// grid right away.
@@ -107,6 +110,12 @@ struct Gui {
     windows: Tabs<WindowSlot>,
     /// What of the sidebar is under the pointer.
     sidebar_hover: Option<SidebarHit>,
+    /// How wide the sidebar is, in points, and where it is gliding to.
+    sidebar: SidebarWidth,
+    /// The edge of the sidebar is being dragged.
+    sidebar_drag: bool,
+    /// The pointer is on the edge of the sidebar: it shows the cursor that resizes.
+    on_edge: bool,
     /// The terminal of the active tab, the one drawn and typed into.
     terminal: SharedTerminal,
     /// The id the next session gets.
@@ -244,6 +253,7 @@ impl Gui {
         renderer.set_tab_activity_color(settings.tab_activity);
         renderer.set_tab_bar_style(settings.tab_bar_style);
         renderer.set_sidebar(SIDEBAR_WIDTH_PT);
+        renderer.set_title_buttons(title_buttons_pt(&window));
         if let Some((font, size_pt)) = bar_font {
             renderer.set_bar_font(font, size_pt);
         }
@@ -279,6 +289,9 @@ impl Gui {
             tabs: Tabs::new(first),
             windows: Tabs::new(WindowSlot::new(None)),
             sidebar_hover: None,
+            sidebar: SidebarWidth::new((bar as f64 / scale_factor) as f32, SIDEBAR_WIDTH_PT),
+            sidebar_drag: false,
+            on_edge: false,
             terminal,
             next_session: 1,
             proxy,
@@ -610,6 +623,80 @@ impl Gui {
         }
     }
 
+    /// Folds the sidebar to its column of icons, or unfolds it, gliding.
+    fn toggle_sidebar(&mut self) {
+        let now = Instant::now();
+        self.sidebar.toggle(now, self.settings.sidebar_animation);
+        self.step_sidebar(now);
+    }
+
+    /// Gives the renderer the width of the sidebar at `now`. When it stops moving, the
+    /// terminal takes its new size, once.
+    fn step_sidebar(&mut self, now: Instant) {
+        self.renderer.set_sidebar(self.sidebar.value(now));
+        self.update_bar_hover();
+        self.window.request_redraw();
+        if !self.sidebar.animating(now) {
+            self.sidebar.settle(now);
+            self.sidebar_settled();
+        }
+    }
+
+    /// The sidebar has its width: the terminal, the PTY and the smallest window follow.
+    fn sidebar_settled(&mut self) {
+        self.update_min_window_size();
+        self.sync_size();
+    }
+
+    /// Moves the sidebar one frame along its glide. Returns when the next frame is due,
+    /// or `None` when it does not move.
+    fn advance_sidebar(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        if !self.sidebar.animating(now) {
+            if self.sidebar.settle(now) {
+                self.step_sidebar(now);
+            }
+            return None;
+        }
+        self.step_sidebar(now);
+        Some(now + BAR_SCROLL_FRAME)
+    }
+
+    /// The pointer moved with the edge of the sidebar held: the sidebar follows it,
+    /// within its limits. The terminal keeps its size until the button goes up.
+    fn drag_sidebar(&mut self) {
+        let width = self.position.0 as f32 / self.window.scale_factor() as f32;
+        self.sidebar.set(width);
+        self.renderer.set_sidebar(self.sidebar.target());
+        self.update_bar_hover();
+        self.window.request_redraw();
+    }
+
+    /// Whether the pointer is on the edge of the sidebar, below the tab bar, where it
+    /// can be dragged.
+    fn pointer_on_edge(&self) -> bool {
+        self.pointer_inside
+            && self.position.1 >= f64::from(self.renderer.tab_bar_height())
+            && on_sidebar_edge(
+                self.position.0 as f32,
+                self.renderer.sidebar_width() as f32,
+                self.window.scale_factor() as f32,
+            )
+    }
+
+    /// Shows the cursor that resizes while the pointer is on the edge of the sidebar.
+    fn update_edge_cursor(&mut self) {
+        let on_edge = self.sidebar_drag || self.pointer_on_edge();
+        if on_edge != self.on_edge {
+            self.on_edge = on_edge;
+            self.window.set_cursor(if on_edge {
+                CursorIcon::ColResize
+            } else {
+                CursorIcon::Default
+            });
+        }
+    }
+
     /// The display's scale factor changed: rebuild the font and recompute the grid.
     ///
     /// The window keeps its size; the grid gets more or fewer cells instead.
@@ -624,6 +711,16 @@ impl Gui {
     fn sync_size(&mut self) {
         let size = self.window.inner_size();
         self.renderer.resize(size.width, size.height);
+        // Full screen has no buttons to leave room for, and the tab bar may have
+        // changed height, which is the narrowest the sidebar gets.
+        self.renderer
+            .set_title_buttons(title_buttons_pt(&self.window));
+        let min = self.renderer.tab_bar_height() as f32 / self.window.scale_factor() as f32;
+        self.sidebar.set_limits(min, SIDEBAR_WIDTH_PT);
+        let now = Instant::now();
+        if !self.sidebar.animating(now) && !self.sidebar_drag {
+            self.renderer.set_sidebar(self.sidebar.value(now));
+        }
         self.update_grid(size);
         // The row of tabs may have less to scroll now.
         self.refresh_tab_bar();
@@ -1190,6 +1287,10 @@ impl Gui {
     /// The left button went down on the sidebar: a window is shown, or the `+` opens one.
     /// Anywhere else it moves the window, as the title bar did.
     fn sidebar_click(&mut self) {
+        if self.on_sidebar_toggle() {
+            self.toggle_sidebar();
+            return;
+        }
         match self.sidebar_hit() {
             Some(SidebarHit::Entry(index)) => self.activate_window(index),
             Some(SidebarHit::NewWindow) => self.new_window(),
@@ -1246,10 +1347,20 @@ impl Gui {
         }
     }
 
+    /// Whether the pointer is on the button that folds the sidebar.
+    fn on_sidebar_toggle(&self) -> bool {
+        let (x, y) = (self.position.0 as f32, self.position.1 as f32);
+        self.renderer
+            .sidebar_toggle_rect()
+            .is_some_and(|[left, top, width, height]| {
+                left <= x && x < left + width && top <= y && y < top + height
+            })
+    }
+
     /// What of the bar is under the pointer. The `×` of the tab whose name is being
     /// edited does not show, so there it is the tab.
     fn bar_hit(&self) -> Option<Hit> {
-        let x = self.position.0 as f32 - self.renderer.sidebar_width() as f32;
+        let x = self.position.0 as f32 - self.renderer.tab_bar_left() as f32;
         let hit = self.bar_strip().hit(x)?;
         let editing = self
             .renaming
@@ -1273,7 +1384,7 @@ impl Gui {
             self.tabs.len(),
             self.tabs.active_index(),
             StripBar {
-                width: size.width.saturating_sub(self.renderer.sidebar_width()) as f32,
+                width: size.width.saturating_sub(self.renderer.tab_bar_left()) as f32,
                 height: self.renderer.tab_bar_height() as f32,
                 cell: self.renderer.bar_cell_metrics().width.max(1) as f32,
                 scale: self.window.scale_factor() as f32,
@@ -1398,6 +1509,7 @@ impl Gui {
     /// Shows the `×` of the tab under the pointer, if it is over the bar.
     fn update_bar_hover(&mut self) {
         self.update_sidebar_hover();
+        self.update_edge_cursor();
         let on_bar = self.pointer_inside && self.on_tab_bar();
         let hover = match on_bar.then(|| self.bar_hit()).flatten() {
             Some(Hit::Tab(index)) => Some(TabHover {
@@ -1678,6 +1790,7 @@ impl Gui {
             Action::ToggleFullscreen => self.toggle_fullscreen(),
             Action::NewTab => self.new_tab(),
             Action::NewWorkspace => self.new_window(),
+            Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => self.close_tab(),
             Action::RenameTab => self.start_rename(self.tabs.active_index()),
             Action::NextTab => self.activate_tab(self.tabs.next_index()),
@@ -1782,6 +1895,10 @@ impl Gui {
     fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.position = (position.x, position.y);
         self.pointer_inside = true;
+        if self.sidebar_drag {
+            self.drag_sidebar();
+            return;
+        }
         self.update_bar_hover();
         if self.bar_drag.is_some() {
             self.drag_tab();
@@ -1813,6 +1930,25 @@ impl Gui {
             winit::event::MouseButton::Right => MouseButton::Right,
             _ => return,
         };
+        // The edge of the sidebar takes the left button before what is on either side.
+        if button == MouseButton::Left {
+            match state {
+                ElementState::Pressed if self.pointer_on_edge() => {
+                    self.finish_rename();
+                    self.sidebar_drag = true;
+                    self.update_edge_cursor();
+                    return;
+                }
+                ElementState::Released if self.sidebar_drag => {
+                    self.sidebar_drag = false;
+                    self.sidebar.release();
+                    self.update_edge_cursor();
+                    self.sidebar_settled();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let on_sidebar = self.on_sidebar();
         let on_bar = self.on_tab_bar();
         if state == ElementState::Pressed && self.renaming.is_some() {
@@ -2007,6 +2143,16 @@ fn initial_window_size(
     let padding = scaled_padding(padding_pt, scale_factor);
     let (width, height) = grid_pixel_size(font.cell_metrics(), INITIAL_ROWS, INITIAL_COLS, padding);
     PhysicalSize::new(width + sidebar, height + bar)
+}
+
+/// The room to leave for the buttons of the window in the top row, in points: none in
+/// full screen, where they are hidden, nor out of macOS.
+fn title_buttons_pt(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") && window.fullscreen().is_none() {
+        TITLE_BUTTONS_PT
+    } else {
+        0.0
+    }
 }
 
 /// The width of the sidebar in physical pixels, as the renderer rounds it.
@@ -2366,6 +2512,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_notice(),
             gui.advance_titles(),
             gui.advance_bar_scroll(),
+            gui.advance_sidebar(),
         ]
         .into_iter()
         .flatten()
