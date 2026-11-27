@@ -238,6 +238,18 @@ fn is_word(text: &str) -> bool {
 }
 
 /// `path` with the home directory at its start written `~`.
+/// The last folder of `path`, as the sidebar shows it: `~` for the home directory, `/`
+/// for the root, and the name of the folder otherwise (`/Users/ana/dev` is `dev`).
+pub fn folder_name(path: &Path, home: Option<&Path>) -> String {
+    if home.is_some_and(|home| home.parent().is_some() && home == path) {
+        return "~".to_string();
+    }
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 pub fn home_relative(path: &Path, home: Option<&Path>) -> String {
     if let Some(rest) = home
         .filter(|home| home.parent().is_some())
@@ -250,6 +262,25 @@ pub fn home_relative(path: &Path, home: Option<&Path>) -> String {
         };
     }
     path.display().to_string()
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_is_the_last_name_of_the_path_or_a_tilde_at_home() {
+        let home = Some(Path::new("/Users/ana"));
+        assert_eq!(folder_name(Path::new("/Users/ana"), home), "~");
+        assert_eq!(folder_name(Path::new("/Users/ana/dev"), home), "dev");
+        assert_eq!(
+            folder_name(Path::new("/Users/ana/dev/ondesanmarcos"), home),
+            "ondesanmarcos"
+        );
+        assert_eq!(folder_name(Path::new("/srv/app/"), home), "app");
+        assert_eq!(folder_name(Path::new("/"), home), "/");
+        assert_eq!(folder_name(Path::new("/Users/ana"), None), "ana");
+    }
 }
 
 #[cfg(test)]

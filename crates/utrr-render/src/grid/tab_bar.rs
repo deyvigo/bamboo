@@ -7,15 +7,17 @@
 
 use std::time::{Duration, Instant};
 
-use utrr_font::{CellGlyphs, FaceStyle, ShapeHints};
-use utrr_ui::{BAR_INSET_PT, Range, StripBar, StripOptions, TabStrip};
+use utrr_font::{CellGlyphs, CellMetrics, FaceStyle, Font, ShapeHints};
+use utrr_ui::{
+    BAR_INSET_PT, Range, Sidebar, SidebarBar, SidebarHit, StripBar, StripOptions, TabStrip,
+};
 
 use super::{
     GridRenderer, activity_line_height, alpha_byte, fit_cells, pack_color, pack_color_alpha,
     veil_alpha,
 };
 use crate::Rgb;
-use crate::atlas::BLANK_SLOT;
+use crate::atlas::{BLANK_SLOT, COLOR_BIT, ColorAtlas, GlyphAtlas};
 use crate::palette;
 
 /// Share of the text color mixed into the background of the bar, out of 256 (8 %).
@@ -31,8 +33,9 @@ const TAB_GAP_PT: f32 = 2.0;
 /// The width of the border of the active tab, in points.
 const BORDER_PT: f32 = 1.0;
 /// The button that closes a tab, shown while the pointer is over it.
-/// How big the text of the bar is, against the text of the terminal.
-const TEXT_SCALE: f32 = 0.85;
+/// How big the text of the bars is, against their font: the shortcut and the `+` are
+/// drawn at its full size.
+pub const TEXT_SCALE: f32 = 0.85;
 /// The ring around the `×` under the pointer, against the side of the `×`.
 const CLOSE_RING: f32 = 2.0;
 /// The side of the cross that closes a tab, in cells, and its stroke, in points.
@@ -40,6 +43,9 @@ const CLOSE_CELLS: f32 = 0.9;
 const CLOSE_STROKE_PT: f32 = 1.3;
 /// The side of the `+` against its circle.
 const PLUS_SIZE: f32 = 0.5;
+/// The radius of the corners of the tabs and of their zone, in points: the one of the
+/// entries of the sidebar.
+const TAB_RADIUS_PT: f32 = utrr_ui::SIDEBAR_RADIUS_PT;
 /// How long a tab takes to open, close or move to its place.
 pub(crate) const TAB_TRANSITION: Duration = Duration::from_millis(180);
 /// The room between the modifiers of a shortcut and its key, in cells.
@@ -90,7 +96,74 @@ pub(super) struct TabBar {
     drawn: Vec<Drawn>,
     /// A change of the tabs being animated: where they were and since when.
     transition: Option<(Vec<Drawn>, Instant)>,
+    /// The sidebar: its width in points (0 is none), its entries, the active one and
+    /// what is under the pointer.
+    sidebar_pt: f32,
+    sidebar_entries: Vec<SidebarEntry>,
+    sidebar_active: usize,
+    sidebar_hover: Option<SidebarHit>,
     dirty: bool,
+}
+
+/// The font of the bars, at a size of its own, with the atlases of its glyphs.
+pub(super) struct BarFont {
+    font: Font,
+    /// Its size in points, which the scale of the display turns into pixels.
+    size_pt: f32,
+    atlas: GlyphAtlas,
+    color_atlas: ColorAtlas,
+}
+
+impl BarFont {
+    fn new(device: &wgpu::Device, font: Font, size_pt: f32) -> Self {
+        let metrics = font.cell_metrics();
+        Self {
+            font,
+            size_pt,
+            atlas: GlyphAtlas::new(device, metrics),
+            color_atlas: ColorAtlas::new(device, metrics),
+        }
+    }
+
+    /// Rasterizes it again for another scale of the display, with empty atlases.
+    pub(super) fn resize(&mut self, device: &wgpu::Device, scale_factor: f64) {
+        self.font.set_size(self.size_pt, scale_factor);
+        let metrics = self.font.cell_metrics();
+        self.atlas = GlyphAtlas::new(device, metrics);
+        self.color_atlas = ColorAtlas::new(device, metrics);
+    }
+}
+
+/// What the entry of a window shows in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarEntry {
+    /// The folder its active tab is in: `~`, `dev`.
+    pub folder: String,
+    /// The color of its square icon, one of [`SIDEBAR_ICON_COLORS`].
+    pub icon: Rgb,
+}
+
+/// The colors the icon of a window of the sidebar is picked from.
+pub const SIDEBAR_ICON_COLORS: [Rgb; 8] = [
+    Rgb::from_hex(0xe5534b),
+    Rgb::from_hex(0xf28c28),
+    Rgb::from_hex(0xe0b62e),
+    Rgb::from_hex(0x3fb950),
+    Rgb::from_hex(0x2ea3a3),
+    Rgb::from_hex(0x4a8fe7),
+    Rgb::from_hex(0x8b6ee0),
+    Rgb::from_hex(0xd16ba5),
+];
+
+/// The color of the letter on an icon of `color`: dark on the light ones, white on the
+/// others.
+fn icon_letter_color(color: Rgb) -> Rgb {
+    let luma = 299 * u32::from(color.r) + 587 * u32::from(color.g) + 114 * u32::from(color.b);
+    if luma > 160_000 {
+        Rgb::from_hex(0x1b1b1f)
+    } else {
+        Rgb::from_hex(0xffffff)
+    }
 }
 
 impl TabBar {
@@ -345,6 +418,8 @@ pub(crate) struct TextRun {
     /// Drawn at the size of the terminal (the shortcut and the `+`) instead of the
     /// smaller text of the bar.
     pub big: bool,
+    /// The top of its row, when it is not one of the rows of the tab bar (the sidebar).
+    pub y: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -539,6 +614,199 @@ pub(crate) fn edit_view(text: &str, cursor: usize, room: usize) -> (Vec<(char, u
 
 /// The cells of `text` in at most `room` cells, cut with `…`, without the blanks around
 /// it. `None` when nothing fits.
+/// Where the tabs are in a bar `height` tall and how tall they are: [`BAR_INSET_PT`] in
+/// from the top and the bottom, but never shorter than a cell (`cell`) while it fits.
+/// The entries of the sidebar are as tall.
+fn tab_row(height: f32, cell: f32, scale: f32) -> (f32, f32) {
+    let inset = (BAR_INSET_PT * scale).round();
+    let tab_height = height - 2.0 * inset;
+    if tab_height < cell {
+        let tab_height = cell.min(height);
+        (((height - tab_height) / 2.0).floor(), tab_height)
+    } else {
+        (inset, tab_height)
+    }
+}
+
+/// The cell of the text of the bar, smaller than `cell`, the one of the terminal.
+fn text_cell(cell: (f32, f32)) -> (f32, f32) {
+    (
+        (cell.0 * TEXT_SCALE).round().max(1.0),
+        (cell.1 * TEXT_SCALE).round().max(1.0),
+    )
+}
+
+impl BarScene {
+    /// Moves everything `dx` pixels to the right.
+    fn shift(&mut self, dx: f32) {
+        if dx == 0.0 {
+            return;
+        }
+        let range = |range: &mut Range| {
+            range.start += dx;
+            range.end += dx;
+        };
+        if let Some((hole, _)) = &mut self.hole {
+            hole[0] += dx;
+        }
+        self.zone.0[0] += dx;
+        for shape in &mut self.shapes {
+            match shape {
+                Shape::Rect(rect) => {
+                    rect.rect[0] += dx;
+                    range(&mut rect.clip);
+                }
+                Shape::Text(run) => {
+                    run.x += dx;
+                    range(&mut run.clip);
+                }
+                Shape::Cross { rect, clip, .. }
+                | Shape::Plus { rect, clip, .. }
+                | Shape::Command { rect, clip, .. } => {
+                    rect[0] += dx;
+                    range(clip);
+                }
+            }
+        }
+    }
+}
+
+/// The sizes the sidebar is drawn with, in pixels.
+#[derive(Clone, Copy, Debug)]
+struct SidebarMetrics {
+    /// The cell of the text of the bar.
+    text: (f32, f32),
+    /// The width of the lines of the `+`.
+    stroke: f32,
+    /// The width of the sidebar and the height of the window.
+    size: (f32, f32),
+    /// The width of the line down its right edge.
+    edge: f32,
+}
+
+/// What the sidebar draws: a rounded card per window that fits, with the folder of its
+/// active tab, the `+` that opens a window, and a line of the color of the borders down
+/// its right edge, the whole height of the window, `edge` pixels wide. `size` is the
+/// width of the sidebar and the height of the window. The active window has the
+/// background of the terminal and the border of the active tab; the others, the color
+/// of the zone of the tabs, and the border while the pointer is over them.
+fn sidebar_shapes(
+    sidebar: &Sidebar,
+    entries: &[SidebarEntry],
+    active: usize,
+    hover: Option<SidebarHit>,
+    colors: BarColors,
+    metrics: SidebarMetrics,
+) -> Vec<Shape> {
+    let SidebarMetrics {
+        text,
+        stroke,
+        size,
+        edge,
+    } = metrics;
+    let mut shapes = Vec::new();
+    if size.0 > 0.0 && size.1 > 0.0 {
+        let x = size.0 - edge;
+        shapes.push(Shape::Rect(RectShape {
+            rect: [x, 0.0, edge, size.1],
+            clip: Range::new(x, size.0),
+            fill: colors.border,
+            border: 0,
+            radius: 0.0,
+        }));
+    }
+    let card = |rect: utrr_ui::Rect, fill, border| {
+        Shape::Rect(RectShape {
+            rect: [rect.x, rect.y, rect.width, rect.height],
+            clip: Range::new(rect.x, rect.x + rect.width),
+            fill,
+            border,
+            radius: sidebar.radius,
+        })
+    };
+    let pad = sidebar.padding;
+    for (index, (rect, entry)) in sidebar.entries.iter().zip(entries).enumerate() {
+        let is_active = index == active;
+        let hovered = hover == Some(SidebarHit::Entry(index));
+        let (fill, border) = if is_active {
+            (colors.active, colors.border)
+        } else if hovered {
+            (colors.bar, colors.border)
+        } else {
+            (colors.bar, 0)
+        };
+        shapes.push(card(*rect, fill, border));
+        // The icon: a rounded square of its color, with the first letter of the folder
+        // in the middle.
+        let icon = sidebar.icon(*rect);
+        let icon_clip = Range::new(icon.x, icon.x + icon.width);
+        shapes.push(Shape::Rect(RectShape {
+            rect: [icon.x, icon.y, icon.width, icon.height],
+            clip: icon_clip,
+            fill: pack_color(entry.icon),
+            border: 0,
+            radius: sidebar.icon_radius,
+        }));
+        let letter: String = entry
+            .folder
+            .chars()
+            .next()
+            .map(|first| first.to_uppercase().collect())
+            .unwrap_or_default();
+        if let Some((chars, wide)) = title_cells(&letter, 2) {
+            let width = chars.len() as f32 * text.0;
+            shapes.push(Shape::Text(TextRun {
+                x: (icon.x + (icon.width - width) / 2.0).round(),
+                chars,
+                wide,
+                fg: pack_color(icon_letter_color(entry.icon)),
+                clip: icon_clip,
+                big: false,
+                y: Some((icon.y + (icon.height - text.1) / 2.0).round()),
+            }));
+        }
+        // The folder, after the icon.
+        let text_x = icon.x + icon.width + pad;
+        let room = ((rect.x + rect.width - pad - text_x) / text.0)
+            .floor()
+            .max(0.0) as usize;
+        let clip = Range::new(rect.x, rect.x + rect.width);
+        let fg = if is_active { colors.text } else { colors.dim };
+        if let Some((chars, wide)) = title_cells(&entry.folder, room) {
+            shapes.push(Shape::Text(TextRun {
+                x: text_x.round(),
+                chars,
+                wide,
+                fg,
+                clip,
+                big: false,
+                y: Some((rect.y + (rect.height - text.1) / 2.0).round()),
+            }));
+        }
+    }
+    if let Some(button) = sidebar.new_window {
+        let border = if hover == Some(SidebarHit::NewWindow) {
+            colors.border
+        } else {
+            0
+        };
+        shapes.push(card(button, colors.bar, border));
+        let side = (text.1 * 0.7).round();
+        shapes.push(Shape::Plus {
+            rect: [
+                (button.x + (button.width - side) / 2.0).round(),
+                (button.y + (button.height - side) / 2.0).round(),
+                side,
+                side,
+            ],
+            clip: Range::new(button.x, button.x + button.width),
+            color: colors.text,
+            stroke,
+        });
+    }
+    shapes
+}
+
 fn title_cells(text: &str, room: usize) -> Option<(Vec<char>, Vec<usize>)> {
     let (mut chars, wide) = fit_cells(text, room + 2)?;
     chars.pop();
@@ -692,6 +960,7 @@ impl TabFrame<'_> {
                 fg: faded(fg, fade),
                 clip,
                 big,
+                y: None,
             })
         };
         if let Some(edit) = edit {
@@ -806,6 +1075,7 @@ impl TabFrame<'_> {
                 fg,
                 clip,
                 big: false,
+                y: None,
             })
         };
         if edit.selected {
@@ -887,24 +1157,18 @@ pub(crate) fn bar_scene(
         _ => target,
     };
     let scale = size.scale;
-    let inset = (BAR_INSET_PT * scale).round();
-    let (mut tab_y, mut tab_height) = (inset, size.height - 2.0 * inset);
-    if tab_height < size.cell.1 {
-        tab_height = size.cell.1.min(size.height);
-        tab_y = ((size.height - tab_height) / 2.0).floor();
-    }
+    let (tab_y, tab_height) = tab_row(size.height, size.cell.1, scale);
     let gap = (TAB_GAP_PT * scale / 2.0).round();
     let whole = Range::new(0.0, size.width);
     let rect_of = |tab: &Drawn| {
         let width = (tab.width - 2.0 * gap).max(0.0);
         [tab.x + gap, tab_y, width, tab_height]
     };
-    // Fully round ends: a pill, which stays one while it grows from nothing.
-    let radius_of = |tab: &Drawn| (tab_height / 2.0).min(rect_of(tab)[2] / 2.0);
-    let text = (
-        (size.cell.0 * TEXT_SCALE).round().max(1.0),
-        (size.cell.1 * TEXT_SCALE).round().max(1.0),
-    );
+    // Rounded corners like the entries of the sidebar, never more than half the tab, so
+    // a tab that grows from nothing stays rounded.
+    let corner = (TAB_RADIUS_PT * scale).min(tab_height / 2.0);
+    let radius_of = |tab: &Drawn| corner.min(rect_of(tab)[2] / 2.0);
+    let text = text_cell(size.cell);
     let frame = TabFrame {
         strip: &strip,
         scale,
@@ -920,13 +1184,10 @@ pub(crate) fn bar_scene(
         hole: of_index(content.active).map(|tab| (rect_of(tab), radius_of(tab))),
         zone: {
             // Around the tabs, as tall as they are: from the start of the first to the
-            // end of the last, so their round ends meet its own.
+            // end of the last, so their corners meet its own.
             let start = strip.zone().start + gap;
             let end = strip.zone().end - gap;
-            (
-                [start, tab_y, (end - start).max(0.0), tab_height],
-                tab_height / 2.0,
-            )
+            ([start, tab_y, (end - start).max(0.0), tab_height], corner)
         },
         text_y: frame.text_y,
         text_cell: text,
@@ -1109,6 +1370,15 @@ impl GridRenderer {
         self.tab_bar.dirty = true;
     }
 
+    /// Forgets the tabs drawn so far: the next ones appear in their places without
+    /// gliding, as when another window of the sidebar is shown.
+    pub fn reset_tab_ids(&mut self) {
+        self.tab_bar.ids.clear();
+        self.tab_bar.drawn.clear();
+        self.tab_bar.transition = None;
+        self.tab_bar.dirty = true;
+    }
+
     /// Whether the tabs are still gliding to their places: the bar needs more frames.
     pub fn tab_bar_animating(&self) -> bool {
         self.tab_bar.animating()
@@ -1135,6 +1405,114 @@ impl GridRenderer {
     pub fn set_tab_activity(&mut self, activity: &[bool]) {
         if self.tab_bar.activity != activity {
             self.tab_bar.activity = activity.to_vec();
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// The font of the text of the tab bar and the sidebar, loaded at `size_pt`: from now
+    /// on its size does not change with the one of the terminal. The tab bar may change
+    /// height with it: the caller fits the grid to the window again.
+    pub fn set_bar_font(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        font: Font,
+        size_pt: f32,
+    ) {
+        self.bar_font = Some(BarFont::new(device, font, size_pt));
+        self.bar_gpu.bind_group = None;
+        self.tab_bar.transition = None;
+        self.tab_bar.dirty = true;
+        self.force_all = true;
+        self.write_uniforms(queue);
+    }
+
+    /// The cell of the font of the bars, at its full size: the text of the bars is
+    /// [`TEXT_SCALE`] of it.
+    pub fn bar_cell_metrics(&self) -> CellMetrics {
+        self.bar_font
+            .as_ref()
+            .map_or_else(|| self.font.cell_metrics(), |bar| bar.font.cell_metrics())
+    }
+
+    /// The atlas slot of a glyph of the bars, or a blank one when the atlas is full.
+    fn bar_glyph_slot(&mut self, queue: &wgpu::Queue, glyphs: &CellGlyphs) -> u32 {
+        let Some(bar) = &mut self.bar_font else {
+            return self
+                .glyph_slot(queue, glyphs, FaceStyle::REGULAR, true)
+                .unwrap_or(BLANK_SLOT);
+        };
+        if bar.font.is_color(glyphs) {
+            if bar.color_atlas.ensure(&self.device) {
+                // The shader reads the atlas that now exists instead of the 1×1 texture.
+                self.bar_gpu.bind_group = None;
+            }
+            bar.color_atlas
+                .slot_for(queue, &mut bar.font, glyphs, &mut self.color_scratch)
+                .map_or(BLANK_SLOT, |slot| slot | COLOR_BIT)
+        } else {
+            bar.atlas
+                .slot_for(queue, &mut bar.font, glyphs, FaceStyle::REGULAR)
+                .unwrap_or(BLANK_SLOT)
+        }
+    }
+
+    /// The width of the sidebar in points; 0 is no sidebar. The tab bar and the grid
+    /// start after it: the caller fits the grid to the window again.
+    pub fn set_sidebar(&mut self, queue: &wgpu::Queue, width_pt: f32) {
+        if self.tab_bar.sidebar_pt != width_pt {
+            self.tab_bar.sidebar_pt = width_pt;
+            self.tab_bar.dirty = true;
+            self.force_all = true;
+            self.write_uniforms(queue);
+        }
+    }
+
+    /// The width of the sidebar in physical pixels: 0 without one.
+    pub fn sidebar_width(&self) -> u32 {
+        (f64::from(self.tab_bar.sidebar_pt) * self.settings.scale_factor)
+            .round()
+            .max(0.0) as u32
+    }
+
+    /// Where the entries of `count` windows and the `+` go in the sidebar, in pixels of
+    /// the window: the renderer draws them there, and the clicks find them there.
+    pub fn sidebar_layout_of(&self, count: usize) -> Sidebar {
+        let metrics = self.bar_cell_metrics();
+        Sidebar::layout(
+            count,
+            SidebarBar {
+                width: self.sidebar_width() as f32,
+                height: self.surface_size.1 as f32,
+                top: self.tab_bar_height() as f32,
+                entry: tab_row(
+                    self.tab_bar_height() as f32,
+                    metrics.height as f32,
+                    self.settings.scale_factor as f32,
+                )
+                .1,
+                scale: self.settings.scale_factor as f32,
+            },
+        )
+    }
+
+    fn sidebar_layout(&self) -> Sidebar {
+        self.sidebar_layout_of(self.tab_bar.sidebar_entries.len())
+    }
+
+    /// The windows of the sidebar, in order, and which one is active.
+    pub fn set_sidebar_entries(&mut self, entries: &[SidebarEntry], active: usize) {
+        if self.tab_bar.sidebar_entries != entries || self.tab_bar.sidebar_active != active {
+            self.tab_bar.sidebar_entries = entries.to_vec();
+            self.tab_bar.sidebar_active = active;
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// What of the sidebar is under the pointer: it shows its border.
+    pub fn set_sidebar_hover(&mut self, hover: Option<SidebarHit>) {
+        if self.tab_bar.sidebar_hover != hover {
+            self.tab_bar.sidebar_hover = hover;
             self.tab_bar.dirty = true;
         }
     }
@@ -1173,9 +1551,14 @@ impl GridRenderer {
         if height == 0 || self.surface_size.0 == 0 {
             return;
         }
-        let metrics = self.font.cell_metrics();
+        let metrics = self.bar_cell_metrics();
+        // The tab bar starts after the sidebar.
+        let left = self.sidebar_width() as f32;
+        if self.surface_size.0 as f32 <= left {
+            return;
+        }
         let size = BarSize {
-            width: self.surface_size.0 as f32,
+            width: self.surface_size.0 as f32 - left,
             height: height as f32,
             cell: (metrics.width as f32, metrics.height as f32),
             baseline: metrics.baseline as f32,
@@ -1211,16 +1594,31 @@ impl GridRenderer {
             .as_ref()
             .zip(progress)
             .map(|((from, _), progress)| (from.as_slice(), progress));
-        let scene = bar_scene(&content, size, self.tab_bar.strip, colors, from);
+        let mut scene = bar_scene(&content, size, self.tab_bar.strip, colors, from);
         if progress.is_some_and(|progress| progress >= 1.0) {
             self.tab_bar.transition = None;
         }
         self.tab_bar.drawn = scene.drawn.clone();
+        scene.shift(left);
+        let sidebar = self.sidebar_layout();
+        scene.shapes.extend(sidebar_shapes(
+            &sidebar,
+            &self.tab_bar.sidebar_entries,
+            self.tab_bar.sidebar_active,
+            self.tab_bar.sidebar_hover,
+            colors,
+            SidebarMetrics {
+                text: scene.text_cell,
+                stroke: (CLOSE_STROKE_PT * size.scale).max(1.0),
+                size: (left, self.surface_size.1 as f32),
+                edge: size.scale.round().max(1.0),
+            },
+        ));
 
-        let whole = Range::new(0.0, size.width);
+        let whole = Range::new(left, left + size.width);
         let mut bytes = Vec::new();
         BarInstance {
-            rect: [0.0, 0.0, size.width, size.height],
+            rect: [left, 0.0, size.width, size.height],
             clip: whole,
             color: 0,
             border: 0,
@@ -1289,8 +1687,11 @@ impl GridRenderer {
                         wide: &run.wide,
                         ..ShapeHints::default()
                     };
-                    self.font
-                        .shape(&run.chars, FaceStyle::REGULAR, hints, &mut glyphs);
+                    let font = match &mut self.bar_font {
+                        Some(bar) => &mut bar.font,
+                        None => &mut self.font,
+                    };
+                    font.shape(&run.chars, FaceStyle::REGULAR, hints, &mut glyphs);
                     glyphs.resize(run.chars.len(), CellGlyphs::default());
                     for (offset, (&ch, cell)) in run.chars.iter().zip(&glyphs).enumerate() {
                         let (width, height, y) = if run.big {
@@ -1298,14 +1699,13 @@ impl GridRenderer {
                         } else {
                             (scene.text_cell.0, scene.text_cell.1, scene.text_y)
                         };
+                        let y = run.y.unwrap_or(y);
                         let x = run.x + offset as f32 * width;
                         if ch == ' ' || x + width <= run.clip.start || x >= run.clip.end {
                             continue;
                         }
                         // A full atlas leaves the glyph blank: the bar never empties it.
-                        let glyph = self
-                            .glyph_slot(queue, cell, FaceStyle::REGULAR, true)
-                            .unwrap_or(BLANK_SLOT);
+                        let glyph = self.bar_glyph_slot(queue, cell);
                         if glyph == BLANK_SLOT {
                             continue;
                         }
@@ -1349,7 +1749,11 @@ impl GridRenderer {
                 cell: size.cell,
                 hole,
                 zone: scene.zone.0,
-                slots_per_row: self.atlas.layout().per_row,
+                slots_per_row: self
+                    .bar_font
+                    .as_ref()
+                    .map_or_else(|| self.atlas.layout(), |bar| bar.atlas.layout())
+                    .per_row,
                 hole_radius,
                 border: (BORDER_PT * size.scale).round().max(1.0),
                 bar: colors.bar,
@@ -1359,6 +1763,10 @@ impl GridRenderer {
             }),
         );
         if gpu.bind_group.is_none() {
+            let (atlas, color_atlas) = match &self.bar_font {
+                Some(bar) => (bar.atlas.view(), bar.color_atlas.view()),
+                None => (self.atlas.view(), self.color_atlas.view()),
+            };
             gpu.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tab bar bind group"),
                 layout: &gpu.layout,
@@ -1369,11 +1777,11 @@ impl GridRenderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(self.atlas.view()),
+                        resource: wgpu::BindingResource::TextureView(atlas),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(self.color_atlas.view()),
+                        resource: wgpu::BindingResource::TextureView(color_atlas),
                     },
                 ],
             }));
@@ -1489,10 +1897,18 @@ mod tests {
             .collect()
     }
 
-    /// A bar 1000 pixels wide and 32 tall, cells of 10 × 16 at a scale of 1.
+    /// A sidebar 200 wide in a window 600 tall, text cells of 9 × 14.
+    const TEST_METRICS: SidebarMetrics = SidebarMetrics {
+        text: (9.0, 14.0),
+        stroke: 1.3,
+        size: (200.0, 600.0),
+        edge: 1.0,
+    };
+
+    /// A bar 1000 pixels wide and 36 tall, cells of 10 × 16 at a scale of 1.
     const SIZE: BarSize = BarSize {
         width: 1000.0,
-        height: 32.0,
+        height: 36.0,
         cell: (10.0, 16.0),
         baseline: 12.0,
         scale: 1.0,
@@ -1599,9 +2015,9 @@ mod tests {
         let scene = Bar::new(&["zsh", "vim"], 1).scene();
         // Two tabs of 479 from 6: the second from 485, less a pixel of gap on each side.
         let (hole, radius) = scene.hole.expect("an active tab");
-        // As tall as the zone of the tabs: 2 from the top and the bottom.
-        assert_eq!(hole, [486.0, 2.0, 477.0, 28.0]);
-        assert_eq!(radius, 14.0, "half the height: a pill");
+        // As tall as the zone of the tabs: 4 from the top and the bottom.
+        assert_eq!(hole, [486.0, 4.0, 477.0, 28.0]);
+        assert_eq!(radius, 6.0, "the corners of the entries of the sidebar");
         let rects = rects(&scene);
         assert_eq!(rects.len(), 1, "only the border of the active tab");
         assert_eq!(rects[0].rect, hole);
@@ -1623,8 +2039,8 @@ mod tests {
         assert_eq!(
             commands(&scene),
             [
-                ([927.0, 9.0, 11.0, 11.0], COLORS.dim),
-                ([448.0, 9.0, 11.0, 11.0], COLORS.dim)
+                ([927.0, 11.0, 11.0, 11.0], COLORS.dim),
+                ([448.0, 11.0, 11.0, 11.0], COLORS.dim)
             ]
         );
         assert_eq!(text_of(&scene, "2"), Some((942.0, COLORS.dim)));
@@ -1642,7 +2058,7 @@ mod tests {
         let scene = bar.scene();
         // A cross of 9 pixels, centered in the cell after the padding of 12, and on the
         // row of text.
-        assert_eq!(crosses(&scene), [([498.0, 12.0, 9.0, 9.0], COLORS.text)]);
+        assert_eq!(crosses(&scene), [([498.0, 14.0, 9.0, 9.0], COLORS.text)]);
         assert_eq!(
             text_of(&scene, "vim").map(|(x, _)| x),
             Some(711.0),
@@ -1714,9 +2130,9 @@ mod tests {
             .filter(|rect| rect.fill == ACTIVITY)
             .collect();
         assert_eq!(line.len(), 1);
-        // Tabs of 239.5: tab 1 from 245.5, less the radius of 12 on each side; 2 pixels at
+        // Tabs of 239.5: tab 1 from 245.5, less the radius of 6 on each side; 2 pixels at
         // the bottom.
-        assert_eq!(line[0].rect, [259.5, 30.0, 211.5, 2.0]);
+        assert_eq!(line[0].rect, [251.5, 34.0, 227.5, 2.0]);
     }
 
     #[test]
@@ -1734,7 +2150,7 @@ mod tests {
             .into_iter()
             .find(|rect| rect.fill == COLORS.text)
             .unwrap();
-        assert_eq!(cursor.rect, [48.0 + 27.0, 9.0, 9.0, 14.0]);
+        assert_eq!(cursor.rect, [48.0 + 27.0, 11.0, 9.0, 14.0]);
         assert_eq!(text_of(&scene, "api"), Some((48.0, COLORS.text)));
         bar.edit = Some(TabEdit {
             index: 0,
@@ -1760,7 +2176,7 @@ mod tests {
             .into_iter()
             .find(|rect| rect.fill == COLORS.dim)
             .unwrap();
-        assert_eq!(selection.rect, [48.0, 9.0, 27.0, 14.0]);
+        assert_eq!(selection.rect, [48.0, 11.0, 27.0, 14.0]);
         assert_eq!(text_of(&scene, "api"), Some((48.0, COLORS.inverse)));
     }
 
@@ -1886,6 +2302,137 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_draws_cards_with_the_folder_and_a_plus() {
+        let sidebar = Sidebar::layout(
+            2,
+            SidebarBar {
+                width: 200.0,
+                height: 600.0,
+                top: 32.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+        );
+        let entries = [
+            SidebarEntry {
+                folder: "~".into(),
+                icon: SIDEBAR_ICON_COLORS[5],
+            },
+            SidebarEntry {
+                folder: "ondesanmarcos".into(),
+                icon: SIDEBAR_ICON_COLORS[2],
+            },
+        ];
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries,
+            0,
+            Some(SidebarHit::Entry(1)),
+            COLORS,
+            TEST_METRICS,
+        );
+        let scene = BarScene {
+            shapes,
+            ..BarScene::default()
+        };
+        let mut cards: Vec<RectShape> = all_rects(&scene);
+        // The icons: squares of 18, 4 in from each card, of their color, radius 4.
+        let icons: Vec<RectShape> = cards
+            .iter()
+            .copied()
+            .filter(|rect| rect.radius == 4.0)
+            .collect();
+        cards.retain(|rect| rect.radius != 4.0);
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0].rect, [10.0, 36.0, 18.0, 18.0]);
+        assert_eq!(icons[0].fill, pack_color(SIDEBAR_ICON_COLORS[5]));
+        assert_eq!(icons[1].fill, pack_color(SIDEBAR_ICON_COLORS[2]));
+        // First the line down the right edge, the whole height, of the color of borders.
+        let line = cards.remove(0);
+        assert_eq!(line.rect, [199.0, 0.0, 1.0, 600.0]);
+        assert_eq!(
+            (line.fill, line.border, line.radius),
+            (COLORS.border, 0, 0.0)
+        );
+        // The active card: the background of the terminal and the border; the other one,
+        // under the pointer, the zone and the border; the `+`, the zone alone. Radius 6.
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[0].rect, [6.0, 32.0, 188.0, 26.0]);
+        assert_eq!(
+            (cards[0].fill, cards[0].border),
+            (COLORS.active, COLORS.border)
+        );
+        assert_eq!(cards[0].radius, 6.0);
+        assert_eq!(
+            (cards[1].fill, cards[1].border),
+            (COLORS.bar, COLORS.border)
+        );
+        assert_eq!((cards[2].fill, cards[2].border), (COLORS.bar, 0));
+        assert_eq!(cards[2].rect, [6.0, 568.0, 188.0, 26.0]);
+        // The folder 6 after the icon (from 34): the active one brighter.
+        let runs = |text: &str| -> Vec<(f32, Option<f32>, u32)> {
+            scene
+                .shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(run) if run.chars.iter().collect::<String>() == text => {
+                        Some((run.x, run.y, run.fg))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(runs("ondesanmarcos"), [(34.0, Some(68.0), COLORS.dim)]);
+        // The first letter in the middle of the icon, upper case: white on the blue, dark
+        // on the yellow. The `~` is both the letter and the folder.
+        let white = pack_color(Rgb::from_hex(0xffffff));
+        let dark = pack_color(Rgb::from_hex(0x1b1b1f));
+        assert_eq!(
+            runs("~"),
+            [(15.0, Some(38.0), white), (34.0, Some(38.0), COLORS.text)]
+        );
+        assert_eq!(runs("O"), [(15.0, Some(68.0), dark)]);
+        assert!(runs("Window 1").is_empty());
+        assert!(
+            scene
+                .shapes
+                .iter()
+                .any(|shape| matches!(shape, Shape::Plus { .. }))
+        );
+    }
+
+    #[test]
+    fn a_long_name_in_the_sidebar_is_cut() {
+        let sidebar = Sidebar::layout(
+            1,
+            SidebarBar {
+                width: 200.0,
+                height: 600.0,
+                top: 32.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+        );
+        let entries = [SidebarEntry {
+            folder: "a".repeat(60),
+            icon: SIDEBAR_ICON_COLORS[0],
+        }];
+        let shapes = sidebar_shapes(&sidebar, &entries, 0, None, COLORS, TEST_METRICS);
+        // The letter first, then the name: from 34 to 194 − 6 = 188, 154 / 9 = 17 cells,
+        // the last one an ellipsis.
+        let name = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(run) => Some(run.chars.clone()),
+                _ => None,
+            })
+            .nth(1)
+            .unwrap();
+        assert_eq!(name.len(), 17);
+        assert_eq!(name.last(), Some(&'…'));
+    }
+
+    #[test]
     fn the_style_sets_the_zone_its_border_and_its_opacity() {
         let background = Rgb::from_hex(0x000000);
         let foreground = Rgb::from_hex(0xffffff);
@@ -1923,7 +2470,7 @@ mod tests {
             .collect();
         assert_eq!(
             borders,
-            [[486.0, 2.0, 477.0, 28.0], [7.0, 2.0, 477.0, 28.0]],
+            [[486.0, 4.0, 477.0, 28.0], [7.0, 4.0, 477.0, 28.0]],
             "the hovered tab, then the active one in front"
         );
     }
@@ -1940,7 +2487,7 @@ mod tests {
         assert_eq!(ring(false), None, "only on the `×`");
         // A circle of 18 around the cross of 9 at 498, 12.
         let ring = ring(true).unwrap();
-        assert_eq!(ring.rect, [493.5, 7.5, 18.0, 18.0]);
+        assert_eq!(ring.rect, [493.5, 9.5, 18.0, 18.0]);
         assert_eq!(ring.radius, 9.0);
     }
 
@@ -1984,11 +2531,11 @@ mod tests {
     }
 
     #[test]
-    fn the_zone_of_the_tabs_is_a_pill_inside_the_bar_up_to_the_tabs() {
+    fn the_zone_of_the_tabs_is_rounded_inside_the_bar_up_to_the_tabs() {
         let scene = Bar::new(&["a"], 0).scene();
         // The tabs go from 6 to the button at 964, a pixel of gap in: the zone is what
-        // they cover, as tall as they are, so their round ends meet its own.
-        assert_eq!(scene.zone, ([7.0, 2.0, 956.0, 28.0], 14.0));
+        // they cover, as tall as they are and with their corners of 6.
+        assert_eq!(scene.zone, ([7.0, 4.0, 956.0, 28.0], 6.0));
     }
 
     #[test]
@@ -1999,13 +2546,13 @@ mod tests {
             .into_iter()
             .find(|rect| rect.rect[0] >= 963.0)
             .expect("the circle");
-        assert_eq!(circle.rect, [966.0, 2.0, 28.0, 28.0]);
+        assert_eq!(circle.rect, [966.0, 4.0, 28.0, 28.0]);
         assert_eq!(circle.radius, 14.0);
         assert_eq!((circle.fill, circle.border), (0, COLORS.border));
         let plus = scene.shapes.iter().find_map(|shape| match shape {
             Shape::Plus { rect, color, .. } => Some((*rect, *color)),
             _ => None,
         });
-        assert_eq!(plus, Some(([973.0, 9.0, 14.0, 14.0], COLORS.text)));
+        assert_eq!(plus, Some(([973.0, 11.0, 14.0, 14.0], COLORS.text)));
     }
 }

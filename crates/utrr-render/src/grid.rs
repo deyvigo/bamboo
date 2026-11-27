@@ -7,8 +7,10 @@ use crate::layout::scaled_padding;
 use crate::palette::{self, Palette};
 
 mod tab_bar;
-use tab_bar::{BarGpu, TabBar};
-pub use tab_bar::{TabBarStyle, TabEdit, TabHover};
+use tab_bar::{BarFont, BarGpu, TabBar};
+pub use tab_bar::{
+    SIDEBAR_ICON_COLORS, SidebarEntry, TEXT_SCALE as BAR_TEXT_SCALE, TabBarStyle, TabEdit, TabHover,
+};
 
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
 /// underline color with the decorations.
@@ -366,6 +368,9 @@ pub(crate) struct GridRenderer {
     notice_instances: u32,
     /// The tabs above the grid, and what draws them.
     tab_bar: TabBar,
+    /// The font of the text of the tab bar and the sidebar, with its atlases: its size
+    /// does not follow the one of the terminal. Without one the bar uses the terminal's.
+    bar_font: Option<BarFont>,
     bar_gpu: BarGpu,
     #[cfg(test)]
     stats: PrepareStats,
@@ -568,6 +573,7 @@ impl GridRenderer {
             notice_buffer: None,
             notice_instances: 0,
             tab_bar: TabBar::default(),
+            bar_font: None,
             bar_gpu: BarGpu::new(device, format),
             #[cfg(test)]
             stats: PrepareStats::default(),
@@ -672,14 +678,17 @@ impl GridRenderer {
         crate::layout::tab_bar_height(
             self.settings.tab_bar_pt,
             self.settings.scale_factor,
-            self.font.cell_metrics(),
+            self.bar_cell_metrics(),
         )
     }
 
     /// Where the first cell of the grid starts, in physical pixels: below the tab bar and
     /// inside the padding.
     pub fn grid_origin(&self) -> (u32, u32) {
-        (self.padding.0, self.padding.1 + self.tab_bar_height())
+        (
+            self.sidebar_width() + self.padding.0,
+            self.padding.1 + self.tab_bar_height(),
+        )
     }
 
     /// Writes the uniform block of each [`Layer`].
@@ -849,6 +858,11 @@ impl GridRenderer {
         self.font
             .set_size(self.settings.font_size_pt, self.settings.scale_factor);
         self.padding = scaled_padding(self.settings.padding_pt, self.settings.scale_factor);
+        if let Some(bar) = &mut self.bar_font {
+            // The bar keeps its size in points; only the scale of the display moves it.
+            bar.resize(device, self.settings.scale_factor);
+            self.tab_bar.mark_dirty();
+        }
         self.atlas = GlyphAtlas::new(device, self.font.cell_metrics());
         // The color atlas goes back to the 1×1 texture until an emoji needs it again.
         self.color_atlas = ColorAtlas::new(device, self.font.cell_metrics());
@@ -4868,7 +4882,7 @@ mod gpu_tests {
     // --- tab bar (H8.1: R4 to R7, R16) ---
 
     fn bar_harness(rows: usize, cols: usize) -> Option<Harness> {
-        let harness = Harness::with_tab_bar(rows, cols, 32.0);
+        let harness = Harness::with_tab_bar(rows, cols, 36.0);
         if harness.is_none() {
             eprintln!("skipping: no GPU adapter or system font");
         }
@@ -4913,16 +4927,144 @@ mod gpu_tests {
         let Some(harness) = bar_harness(4, 60) else {
             return;
         };
-        assert_eq!(harness.bar, 64, "32 points at a scale of 2");
-        assert_eq!(harness.grid.grid_origin(), (16, 12 + 64));
+        assert_eq!(harness.bar, 72, "36 points at a scale of 2");
+        assert_eq!(harness.grid.grid_origin(), (16, 12 + 72));
         let Some(huge) = Font::load(40.0, SCALE).ok() else {
             return;
         };
         let cell = huge.cell_metrics().height;
-        let Some(harness) = Harness::build(4, 60, huge, 32.0) else {
+        let Some(harness) = Harness::build(4, 60, huge, 36.0) else {
             return;
         };
-        assert_eq!(harness.bar, cell.max(64));
+        assert_eq!(harness.bar, cell.max(72));
+    }
+
+    #[test]
+    fn the_sidebar_moves_the_grid_and_the_tab_bar_and_draws_its_entries() {
+        let Some(mut harness) = bar_harness(16, 60) else {
+            return;
+        };
+        harness.grid.set_sidebar(&harness.queue, 100.0);
+        assert_eq!(
+            harness.grid.sidebar_width(),
+            200,
+            "100 points at a scale of 2"
+        );
+        assert_eq!(harness.grid.grid_origin(), (200 + 16, 12 + 72));
+        harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        let entries = [
+            SidebarEntry {
+                folder: "~".into(),
+                icon: SIDEBAR_ICON_COLORS[5],
+            },
+            SidebarEntry {
+                folder: "dev".into(),
+                icon: SIDEBAR_ICON_COLORS[3],
+            },
+        ];
+        harness.grid.set_sidebar_entries(&entries, 0);
+        let frame = harness.frame();
+        let layout = harness.grid.sidebar_layout_of(2);
+        assert_eq!(layout.entries.len(), 2);
+        // As tall as the tabs: the bar of 72 less 8 above and below.
+        let tab_height = (harness.bar - 2 * 8) as f32;
+        assert!(
+            layout
+                .entries
+                .iter()
+                .all(|entry| entry.height == tab_height)
+        );
+        assert_eq!(
+            layout.new_window.map(|button| button.height),
+            Some(tab_height)
+        );
+        // Inside each card, right of its text: the active one has the background of the
+        // terminal, the other one the color of the zone of the tabs.
+        let inside = |rect: utrr_ui::Rect| {
+            (
+                (rect.x + rect.width - 8.0) as u32,
+                (rect.y + rect.height / 2.0) as u32,
+            )
+        };
+        let (x, y) = inside(layout.entries[0]);
+        assert_eq!(frame.at(x, y), pixel(BACKGROUND));
+        let (x, y) = inside(layout.entries[1]);
+        assert_eq!(frame.at(x, y), pixel(bar_tint()));
+        // The corner of a card is round: its tip is the terminal.
+        let card = layout.entries[1];
+        assert_eq!(
+            frame.at(card.x as u32, card.y as u32),
+            pixel(BACKGROUND),
+            "a round corner"
+        );
+        // The tab bar starts after the sidebar: the inactive tab is the zone, at its
+        // place moved 200 to the right.
+        let strip = utrr_ui::TabStrip::layout(
+            2,
+            0,
+            utrr_ui::StripBar {
+                width: (harness.size.0 - 200) as f32,
+                height: harness.bar as f32,
+                cell: harness.metrics.width as f32,
+                scale: SCALE as f32,
+            },
+            utrr_ui::StripOptions::default(),
+        );
+        let (x, y) = inside_tab(&strip, 1);
+        assert_eq!(frame.at(x + 200, y), pixel(bar_tint()));
+        let (x, y) = inside_tab(&strip, 0);
+        assert_eq!(frame.at(x + 200, y), pixel(BACKGROUND), "the active tab");
+        // The line between the sidebar and the rest, top to bottom.
+        let border = palette::mix(BACKGROUND, FOREGROUND, 102);
+        for y in [0, harness.size.1 / 2, harness.size.1 - 1] {
+            assert_eq!(frame.at(199, y), pixel(border), "the line at {y}");
+        }
+        assert_eq!(frame.at(197, harness.size.1 / 2), pixel(BACKGROUND));
+        snapshot("sidebar", &frame);
+    }
+
+    fn inside_tab(strip: &utrr_ui::TabStrip, index: usize) -> (u32, u32) {
+        inside(strip, index)
+    }
+
+    #[test]
+    fn the_font_of_the_bars_keeps_its_size_when_the_terminal_changes_its() {
+        let Some(mut harness) = bar_harness(16, 60) else {
+            return;
+        };
+        let Ok(bar_font) = Font::load(16.0, SCALE) else {
+            return;
+        };
+        let bar_cell = bar_font.cell_metrics();
+        harness
+            .grid
+            .set_bar_font(&harness.device, &harness.queue, bar_font, 16.0);
+        harness.grid.set_tab_bar(&["zsh", "vim"], 0);
+        harness.frame();
+        assert_eq!(harness.grid.bar_cell_metrics(), bar_cell);
+        let height = harness.grid.tab_bar_height();
+        let text = text_cell_of(&harness);
+        // `cmd +` twice: the terminal grows, the bars do not.
+        harness
+            .grid
+            .set_font_size(&harness.device, &harness.queue, 20.0);
+        assert_ne!(harness.grid.cell_metrics(), harness.metrics);
+        harness.frame();
+        assert_eq!(harness.grid.bar_cell_metrics(), bar_cell);
+        assert_eq!(harness.grid.tab_bar_height(), height);
+        assert_eq!(text_cell_of(&harness), text);
+        // The scale of the display does move it, from the same points.
+        harness
+            .grid
+            .set_scale_factor(&harness.device, &harness.queue, 1.0);
+        assert!(harness.grid.bar_cell_metrics().height < bar_cell.height);
+    }
+
+    /// The line of text of the sidebar, which comes from the cell of the font of the
+    /// bars.
+    fn text_cell_of(harness: &Harness) -> f32 {
+        let layout = harness.grid.sidebar_layout_of(1);
+        layout.new_window.map_or(0.0, |button| button.height)
     }
 
     #[test]
@@ -4969,24 +5111,24 @@ mod gpu_tests {
         assert_eq!(frame.at(x, y), pixel(BACKGROUND));
         let (x1, y1) = inside(&strip, 1);
         assert_eq!(frame.at(x1, y1), pixel(bar_tint()));
-        // The border: 1 point along the top edge of the tab, 2 points below the top,
+        // The border: 1 point along the top edge of the tab, 4 points below the top,
         // where the zone of the tabs starts too.
         let border = palette::mix(BACKGROUND, FOREGROUND, 102);
-        assert_eq!(frame.at(x, 4), pixel(border));
-        assert_eq!(frame.at(x, 5), pixel(border));
-        assert_eq!(frame.at(x1, 4), pixel(bar_tint()), "no border");
+        assert_eq!(frame.at(x, 8), pixel(border));
+        assert_eq!(frame.at(x, 9), pixel(border));
+        assert_eq!(frame.at(x1, 8), pixel(bar_tint()), "no border");
         // The end is round: its very tip is out of it, and out of the round zone of the
         // tabs too, so it is the terminal. The rectangle starts a point of gap after the
         // tab.
         let left = strip.tabs[0].x as u32 + 2;
-        assert_eq!(frame.at(left, 4), pixel(BACKGROUND));
+        assert_eq!(frame.at(left, 8), pixel(BACKGROUND));
         // The zone of the tabs is round as well: the corner of the bar is the terminal.
         assert_eq!(frame.at(0, 0), pixel(BACKGROUND));
         assert_eq!(
             frame.at(harness.size.0 - 1, harness.bar - 1),
             pixel(BACKGROUND)
         );
-        assert_eq!(frame.at(left, 32), pixel(border), "the straight side");
+        assert_eq!(frame.at(left, 36), pixel(border), "the straight side");
         // The title of the active tab in the text color, the other one dimmer.
         let place = |index: usize| strip.tabs[index];
         let title = |index: usize| {

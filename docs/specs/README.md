@@ -72,6 +72,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H8.6 Actividad | [H8.6-tab-activity](H8.6-tab-activity/spec.md) | Verificada |
 | H8.7 Muchas pestañas | [H8.7-many-tabs](H8.7-many-tabs/spec.md) | Verificada |
 | H8.8 Estilo de la barra | [H8.8-tab-bar-style](H8.8-tab-bar-style/spec.md) | Verificada |
+| H9.1 Lista de ventanas | [H9.1-window-list](H9.1-window-list/spec.md) | En curso |
 
 ### Estados
 

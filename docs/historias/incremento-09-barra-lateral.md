@@ -10,6 +10,8 @@
 Como usuario, quiero ver a la izquierda (por defecto) la lista de mis ventanas, cada una con sus pestañas.
 - **CA**: la entrada activa está resaltada.
 - **CA**: hacer clic en una entrada cambia el conjunto de pestañas mostrado arriba.
+- **CA**: cada entrada es un rectángulo redondeado (menos que las pestañas) con la carpeta actual de su pestaña activa.
+- **CA**: `new_workspace` y un botón `+` crean ventanas (adelantado de H9.4 para poder probar la lista).
 
 ### H9.2 Desplegar y ocultar con atajo
 Como usuario, quiero desplegar y ocultar la barra lateral con un atajo de teclado.
@@ -26,7 +28,7 @@ Como usuario, quiero elegir en qué lado aparece la barra y cambiarlo en calient
 
 ### H9.4 Gestión de ventanas
 Como usuario, quiero crear, renombrar, reordenar y cerrar ventanas.
-- **CA**: botón `+`, menú contextual y atajos (`new_workspace`, `rename_workspace`, `close_workspace`).
+- **CA**: menú contextual y atajos (`rename_workspace`, `close_workspace`). El `+` y `new_workspace` llegan con [H9.1](../specs/H9.1-window-list/spec.md).
 - **CA**: reordenar arrastrando.
 
 ### H9.5 Navegación con teclado

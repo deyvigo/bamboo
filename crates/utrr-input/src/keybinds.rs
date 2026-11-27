@@ -25,6 +25,8 @@ pub enum Action {
     GotoTab(u16),
     /// Edits the name of the active tab in the bar.
     RenameTab,
+    /// Opens a window of the sidebar with a tab of its own and makes it the active one.
+    NewWorkspace,
     Copy,
     Paste,
     /// One page towards older output.
@@ -309,6 +311,7 @@ impl Keybinds {
                 None,
                 Action::RenameTab,
             ),
+            (Trigger::new(Char('n'), M::CMD), None, Action::NewWorkspace),
             (Trigger::new(Char('c'), M::CMD), None, Action::Copy),
             (Trigger::new(Char('v'), M::CMD), None, Action::Paste),
             (
@@ -1115,6 +1118,25 @@ mod tests {
         };
         assert_eq!(get(&linux, Char('t'), ctrl_shift), Some(Action::NewTab));
         assert!(!Action::NewTab.main_screen_only());
+    }
+
+    #[test]
+    fn a_new_window_is_cmd_n_on_macos_and_ctrl_shift_n_on_linux() {
+        assert_eq!(
+            get(&mac(), Char('n'), BindMods::CMD),
+            Some(Action::NewWorkspace)
+        );
+        let linux = Keybinds::defaults(Platform::Linux);
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        assert_eq!(
+            get(&linux, Char('n'), ctrl_shift),
+            Some(Action::NewWorkspace)
+        );
+        assert!(!Action::NewWorkspace.main_screen_only());
         assert_eq!(
             get(&mac(), Char('w'), BindMods::CMD),
             Some(Action::CloseTab)

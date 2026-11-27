@@ -29,6 +29,9 @@ pub struct Session {
     pub title: String,
     /// The name given to its tab by hand, shown instead of the title.
     pub name: Option<String>,
+    /// The last folder of its directory, for the sidebar: `~`, `dev`. Empty until the
+    /// system tells it.
+    pub folder: String,
     /// It wrote something while in the background: its tab has the line of activity.
     pub activity: bool,
     /// When its tab last stopped being the active one.
@@ -92,6 +95,7 @@ impl Session {
         Ok(Self {
             id,
             title: shell.clone(),
+            folder: String::new(),
             name: None,
             activity: false,
             left_at: None,
@@ -133,6 +137,9 @@ impl Session {
         home: Option<&Path>,
     ) -> Option<String> {
         let foreground = self.pty.foreground()?;
+        if let Some(cwd) = foreground.cwd.as_deref() {
+            self.folder = utrr_ui::folder_name(cwd, home);
+        }
         let at_prompt = foreground.pid == self.pty.pid();
         let osc = self.terminal.lock().tab_title().map(str::to_owned);
         let program_title =
