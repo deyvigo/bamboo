@@ -211,9 +211,26 @@ impl Renderer {
         self.grid.sidebar_layout_of(count)
     }
 
+    /// How many cells of text the label of an entry of the sidebar has room for now.
+    pub fn sidebar_label_cells(&self) -> usize {
+        self.grid.sidebar_label_cells()
+    }
+
+    /// What identifies each window of the sidebar, in order: when it changes, the
+    /// entries glide to their new places.
+    pub fn set_sidebar_ids(&mut self, ids: &[u64]) {
+        self.grid.set_sidebar_ids(ids);
+    }
+
     /// The windows of the sidebar, in order, and which one is active.
     pub fn set_sidebar_entries(&mut self, entries: &[crate::SidebarEntry], active: usize) {
         self.grid.set_sidebar_entries(entries, active);
+    }
+
+    /// Shows the label of an entry of the sidebar as a field being edited (`index` is
+    /// the entry), or no field with `None`.
+    pub fn set_sidebar_edit(&mut self, edit: Option<crate::TabEdit>) {
+        self.grid.set_sidebar_edit(edit);
     }
 
     /// What of the sidebar is under the pointer.
