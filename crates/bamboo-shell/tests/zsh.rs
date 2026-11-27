@@ -280,7 +280,7 @@ fn the_shell_is_left_as_without_bamboo() {
     );
     // Every parameter, option and function; `_` changes on each command. What Bamboo
     // adds in interactive shells is left out: its marker, its functions and its hook.
-    let dump = r#"print -rl -- ${(ok)parameters:#(_|BAMBOO_SHELL_INTEGRATION|precmd_functions)} ; print -rl -- hooks ${precmd_functions:#_bamboo_precmd} ; print -rl -- ${(ok)functions:#_bamboo_*} ; setopt ; env | sort"#;
+    let dump = r#"print -rl -- ${(ok)parameters:#(_|BAMBOO_SHELL_INTEGRATION|precmd_functions|preexec_functions)} ; print -rl -- hooks ${precmd_functions:#_bamboo_precmd} ${preexec_functions:#_bamboo_preexec} ; print -rl -- ${(ok)functions:#_bamboo_*} ; setopt ; env | sort"#;
     for (args, _) in MODES {
         let mut args = args.to_vec();
         *args.last_mut().unwrap() = dump;
@@ -489,4 +489,65 @@ fn nothing_is_reported_while_the_startup_files_run() {
             "{args:?}: {injected:?}"
         );
     }
+}
+
+/// Runs the injected zsh in a terminal of its own (`script`), typing `input`, as zsh only
+/// draws PROMPT_SP on a terminal. Returns all it wrote.
+fn run_in_terminal(sandbox: &Sandbox, input: &str) -> String {
+    let dir = install(&sandbox.root.join("resources")).unwrap();
+    let injection = zsh_env(Path::new(ZSH), None, &dir).unwrap();
+    let mut command = Command::new("/usr/bin/script");
+    command
+        .args(["-q", "/dev/null", ZSH, "-i"])
+        .current_dir(&sandbox.root)
+        .env_clear()
+        .env("HOME", sandbox.home())
+        .env("LOG", sandbox.log())
+        .env("PATH", "/usr/bin:/bin")
+        .env("TERM", "xterm-256color")
+        .envs(injection.set)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // A pause before each line, so zsh reads it at a prompt as if typed.
+    for line in input.lines() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stdin.write_all(format!("{line}\r").as_bytes()).unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn the_prompt_mark_comes_after_prompt_sp_and_the_output_mark_before_the_output() {
+    if !has_zsh() || !Path::new("/usr/bin/script").exists() {
+        eprintln!("skipped: no zsh or no script");
+        return;
+    }
+    let sandbox = Sandbox::new("marks");
+    sandbox.prepend(".zshrc", "PS1='MYPROMPT> '");
+    // Output without a final line break, so zsh draws PROMPT_SP.
+    let output = run_in_terminal(&sandbox, "printf OUT%s 2\nexit");
+    let prompt_mark = "\x1b]133;A\x1b\\";
+    let output_mark = "\x1b]133;C\x1b\\";
+    let first_prompt = output.find("MYPROMPT> ").expect("a prompt");
+    assert!(
+        output[..first_prompt].contains(prompt_mark),
+        "the first prompt has its mark: {output:?}"
+    );
+    let typed = output.find("printf OUT%s 2").expect("the command echoed");
+    let mark = typed + output[typed..].find(output_mark).expect("C");
+    let out = mark + output[mark..].find("OUT2").expect("the output after C");
+    // PROMPT_SP: the `%` in reverse video, after the output and before the mark A.
+    let percent = out + output[out..].find("%").expect("PROMPT_SP");
+    let next_mark = percent + output[percent..].find(prompt_mark).expect("A");
+    let next_prompt = next_mark + output[next_mark..].find("MYPROMPT> ").expect("prompt");
+    assert!(out < percent && percent < next_mark && next_mark < next_prompt);
+    // Between the mark and the prompt, zsh only goes back to the start of the row and
+    // clears below: nothing that moves to another row.
+    let between = &output[next_mark + prompt_mark.len()..next_prompt];
+    assert!(!between.contains('\n'), "{between:?}");
 }

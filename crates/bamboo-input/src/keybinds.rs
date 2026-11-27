@@ -51,6 +51,11 @@ pub enum Action {
     ScrollDown,
     ScrollToTop,
     ScrollToBottom,
+    /// Scrolls so this many prompts back (negative) or forward is at the top of the view.
+    /// Never 0.
+    JumpToPrompt(i16),
+    /// Selects the output of the command under the pointer, or of the last one.
+    SelectCommandOutput,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
@@ -70,7 +75,12 @@ impl Action {
     pub fn main_screen_only(&self) -> bool {
         matches!(
             self,
-            Self::ScrollUp | Self::ScrollDown | Self::ScrollToTop | Self::ScrollToBottom
+            Self::ScrollUp
+                | Self::ScrollDown
+                | Self::ScrollToTop
+                | Self::ScrollToBottom
+                | Self::JumpToPrompt(_)
+                | Self::SelectCommandOutput
         )
     }
 }
@@ -412,6 +422,21 @@ impl Keybinds {
             (Trigger::new(PageDown, M::SHIFT), None, Action::ScrollDown),
             (Trigger::new(Home, M::CMD), None, Action::ScrollToTop),
             (Trigger::new(End, M::CMD), None, Action::ScrollToBottom),
+            (
+                Trigger::new(Up, M::CMD_SHIFT),
+                None,
+                Action::JumpToPrompt(-1),
+            ),
+            (
+                Trigger::new(Down, M::CMD_SHIFT),
+                None,
+                Action::JumpToPrompt(1),
+            ),
+            (
+                Trigger::new(Char('a'), M::CMD_SHIFT),
+                None,
+                Action::SelectCommandOutput,
+            ),
             (Trigger::new(Backspace, M::CMD), None, text(b"\x15")),
             (Trigger::new(Backspace, M::CTRL), None, text(b"\x17")),
             (Trigger::new(Backspace, M::ALT), None, text(b"\x1b\x7f")),
@@ -525,6 +550,8 @@ impl Keybinds {
             let text = match action {
                 Action::SendText(bytes) => bytes.to_vec(),
                 Action::GotoTab(n) | Action::GotoWorkspace(n) => n.to_be_bytes().to_vec(),
+                // Backwards before forwards.
+                Action::JumpToPrompt(n) => (i32::from(*n) + 0x8000).to_be_bytes().to_vec(),
                 _ => Vec::new(),
             };
             (action_rank(action), text, Steps(steps).to_string())

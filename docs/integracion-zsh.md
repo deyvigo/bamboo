@@ -54,11 +54,15 @@ echo $BAMBOO_SHELL_INTEGRATION       # 1
 
 ## Hooks y secuencias emitidas
 
-`bamboo.zsh` añade sus funciones a `precmd_functions` y `chpwd_functions` (sin `add-zsh-hook`). Hoy emite:
+`bamboo.zsh` añade sus funciones a `precmd_functions`, `preexec_functions` y `chpwd_functions` (sin `add-zsh-hook`). Hoy emite:
 
 - `OSC 7 ; file://$HOST<ruta> ST` antes de cada prompt y, desde el primero, en cada `cd`. La ruta va codificada byte a byte (`%20`, `%3B`, `%C3%B1`). Mientras se cargan los archivos de arranque no emite nada, para que el *instant prompt* de p10k no avise ([H10.3](specs/H10.3-inherit-directory/spec.md)).
+- `OSC 133;A ST` al empezar cada prompt, en `precmd`. Zsh ya ha pintado el `%` de `PROMPT_SP` y está al principio de la fila del prompt, así que `PS1` no se toca ([H10.5](specs/H10.5-prompt-navigation/spec.md)).
+- `OSC 133;C ST` al empezar la salida de cada comando, en `preexec`.
 
-Bamboo guarda el último directorio local de cada terminal; un `OSC 7` de otra máquina (`ssh`) no se hereda. La tabla completa, con lo que llega en H10.4 y H10.5:
+Bamboo marca con ellas las filas, para `jump_to_prompt` y `select_command_output` ([atajos.md](atajos.md#prompts)). `OSC 133;B` y `OSC 133;D` no se emiten; si llegan de otro programa se aceptan sin hacer nada.
+
+Bamboo guarda el último directorio local de cada terminal; un `OSC 7` de otra máquina (`ssh`) no se hereda. Las secuencias de integración de shell que conoce Bamboo:
 
 | Secuencia | Significado |
 |---|---|
@@ -72,7 +76,7 @@ Bamboo guarda el último directorio local de cada terminal; un `OSC 7` de otra m
 ## Qué habilita
 
 - Nuevas pestañas y ventanas abren en el directorio actual (`working-directory = inherit`).
-- Saltar entre prompts (`jump_to_prompt`) y seleccionar la salida del último comando.
+- Saltar entre prompts (`jump_to_prompt`) y seleccionar la salida de un comando (`select_command_output`).
 - La barra lateral muestra directorio, comando en ejecución y si el último terminó con error.
 - Aviso al cerrar una pestaña con un proceso en ejecución.
 - Notificación cuando termina un comando largo en segundo plano.

@@ -28,6 +28,14 @@ impl Cell {
     /// A blank left at the end of a row by a wide character that did not fit and went
     /// to the next one. It is not text: copying skips it.
     pub const WRAP_PAD: u16 = 16;
+    /// On the first cell of a row: a prompt starts on this row (`OSC 133;A`).
+    pub const PROMPT: u16 = 32;
+    /// On the first cell of a row: the output of a command starts on this row
+    /// (`OSC 133;C`).
+    pub const OUTPUT: u16 = 64;
+    /// The marks of a row, which writing over its first cell or erasing part of the
+    /// screen keeps.
+    pub const MARKS: u16 = Self::PROMPT | Self::OUTPUT;
 
     /// An empty cell: a space with the default style.
     pub const BLANK: Self = Self {

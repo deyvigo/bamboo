@@ -2,6 +2,7 @@ use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
 mod directory;
+mod prompts;
 mod selection;
 mod unsupported;
 
@@ -544,6 +545,28 @@ impl Terminal {
         }
     }
 
+    /// Marks the row of the cursor with `mark` (`Cell::PROMPT`, `Cell::OUTPUT`), on its
+    /// first cell. Only on the normal screen: the alternate one has no history to move in.
+    fn mark_row(&mut self, mark: u16) {
+        if self.inactive.is_some() {
+            return;
+        }
+        let row = self.cursor.row;
+        self.grid.row_mut(row)[0].flags |= mark;
+    }
+
+    /// The marks of `row`.
+    fn row_marks(&self, row: usize) -> u16 {
+        self.grid.row(row)[0].flags & Cell::MARKS
+    }
+
+    /// Puts back on `row` the `marks` it had before its first cell was written or erased.
+    fn restore_marks(&mut self, row: usize, marks: u16) {
+        if marks != 0 {
+            self.grid.row_mut(row)[0].flags |= marks;
+        }
+    }
+
     /// Marks the last cell of `row` as the one the text wrapped from, with `extra` flags.
     /// Nothing is drawn differently.
     fn mark_wrapped(&mut self, row: usize, extra: u16) {
@@ -973,6 +996,23 @@ impl Terminal {
     /// `ED` (`selective` false) and `DECSED` (`selective` true), which spares the
     /// protected cells.
     fn erase_in_display(&mut self, mode: usize, selective: bool) {
+        // Erasing from or up to the cursor keeps the marks of the rows (a line editor
+        // draws its prompt again so); the whole screen does not.
+        let kept: Vec<(usize, u16)> = if mode < 2 {
+            (0..self.rows())
+                .map(|row| (row, self.row_marks(row)))
+                .filter(|&(_, marks)| marks != 0)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.erase_display_cells(mode, selective);
+        for (row, marks) in kept {
+            self.restore_marks(row, marks);
+        }
+    }
+
+    fn erase_display_cells(&mut self, mode: usize, selective: bool) {
         let (row, col) = self.cursor();
         let blank = self.blank();
         match mode {
@@ -1021,6 +1061,7 @@ impl Terminal {
     /// `EL` (`selective` false) and `DECSEL` (`selective` true).
     fn erase_in_line(&mut self, mode: usize, selective: bool) {
         let (row, col) = self.cursor();
+        let marks = self.row_marks(row);
         let blank = self.blank();
         match mode {
             0 => erase(&mut self.grid.row_mut(row)[col..], blank, selective),
@@ -1029,22 +1070,26 @@ impl Terminal {
             _ => return,
         }
         self.fix_wide(row);
+        self.restore_marks(row, marks);
         self.damage_row(row);
     }
 
     fn insert_blanks(&mut self, count: usize) {
         let (row, col) = self.cursor();
+        let marks = self.row_marks(row);
         let blank = self.blank();
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
         cells.copy_within(..cells.len() - count, count);
         cells[..count].fill(blank);
         self.fix_wide(row);
+        self.restore_marks(row, marks);
         self.damage_row(row);
     }
 
     fn delete_chars(&mut self, count: usize) {
         let (row, col) = self.cursor();
+        let marks = self.row_marks(row);
         let blank = self.blank();
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
@@ -1052,16 +1097,19 @@ impl Terminal {
         let len = cells.len();
         cells[len - count..].fill(blank);
         self.fix_wide(row);
+        self.restore_marks(row, marks);
         self.damage_row(row);
     }
 
     fn erase_chars(&mut self, count: usize) {
         let (row, col) = self.cursor();
+        let marks = self.row_marks(row);
         let blank = self.blank();
         let cells = &mut self.grid.row_mut(row)[col..];
         let count = count.min(cells.len());
         cells[..count].fill(blank);
         self.fix_wide(row);
+        self.restore_marks(row, marks);
         self.damage_row(row);
     }
 
@@ -1588,6 +1636,8 @@ impl Perform for Terminal {
         let style = self.pen_style();
         let Cursor { row, col } = self.cursor;
         let protected = if self.protect_new { Cell::PROTECTED } else { 0 };
+        // Writing over the first cell keeps the marks of the row.
+        let marks = self.row_marks(row);
         self.clear_wide_at(row, col);
         if wide {
             self.clear_wide_at(row, col + 1);
@@ -1620,6 +1670,7 @@ impl Perform for Terminal {
                 },
             );
         }
+        self.restore_marks(row, marks);
         self.damage_row(row);
         let end = col + if wide { 2 } else { 1 };
         if end == self.cols() {
@@ -1782,6 +1833,16 @@ impl Perform for Terminal {
             }
             if *kind != b"2" {
                 self.icon_name = text;
+            }
+            return;
+        }
+        if let [b"133", kind, ..] = params {
+            // Where a prompt and the output of a command start; the end of the prompt (B)
+            // and of the command (D) are accepted and not used.
+            match *kind {
+                b"A" => self.mark_row(Cell::PROMPT),
+                b"C" => self.mark_row(Cell::OUTPUT),
+                _ => {}
             }
             return;
         }
@@ -5184,7 +5245,7 @@ mod tests {
                 "\x1b[3 x",          // unknown intermediate
                 "\x1b[2;3:4z",       // unknown action, subparameters
                 "\x1b]4;1;?\x07",    // palette query
-                "\x1b]133;A\x1b\\",  // prompt mark
+                "\x1b]9;done\x1b\\", // notification
                 "\x1b#3",            // double height
                 "\x1b(A",            // British charset
                 "\x1bP+q544e\x1b\\", // XTGETTCAP
@@ -5197,7 +5258,7 @@ mod tests {
                 "CSI 3 SP x",
                 "CSI 2;3:4 z",
                 "OSC 4 ?",
-                "OSC 133",
+                "OSC 9",
                 "ESC # 3",
                 "ESC ( A",
                 "DCS + q",
@@ -5228,8 +5289,215 @@ mod tests {
     #[test]
     fn without_a_subscriber_nothing_is_formatted() {
         let before = unsupported::tests::formats();
-        term("\x1b[?2027h\x1b]133;A\x07\x1b#3");
+        term("\x1b[?2027h\x1b]9;done\x07\x1b#3");
         assert_eq!(unsupported::tests::formats(), before);
+    }
+
+    // --- Prompt marks, OSC 133 (H10.5) ---
+
+    const A: &str = "\x1b]133;A\x1b\\";
+    const C: &str = "\x1b]133;C\x1b\\";
+
+    fn marks(terminal: &Terminal, row: usize) -> u16 {
+        terminal.grid().cell(row, 0).flags & Cell::MARKS
+    }
+
+    #[test]
+    fn osc_133_marks_the_row_of_the_cursor() {
+        let terminal = term(&format!("{A}$ ls\r\n{C}out\r\n{A}$ "));
+        assert_eq!(marks(&terminal, 0), Cell::PROMPT);
+        // The command printed nothing new on its row: C then A land on the same one.
+        assert_eq!(marks(&terminal, 1), Cell::OUTPUT);
+        assert_eq!(marks(&terminal, 2), Cell::PROMPT);
+        assert_eq!(marks(&terminal, 3), 0);
+        // In the middle of a row, it is still the row that is marked.
+        let terminal = term(&format!("abc{A}"));
+        assert_eq!(marks(&terminal, 0), Cell::PROMPT);
+        assert_eq!(terminal.grid().cell(0, 3).flags, 0);
+    }
+
+    #[test]
+    fn the_end_marks_and_extra_parameters_are_accepted() {
+        let terminal = term("\x1b]133;B\x07\x1b]133;D;0\x07\x1b]133;D\x07");
+        assert_eq!(marks(&terminal, 0), 0);
+        let terminal = term("\x1b]133;A;aid=7;cl=m\x07");
+        assert_eq!(marks(&terminal, 0), Cell::PROMPT);
+        assert!(
+            unsupported_in("\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;1\x07").is_empty()
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_is_not_marked() {
+        let mut terminal = term(&format!("\x1b[?1049h{A}"));
+        assert_eq!(marks(&terminal, 0), 0);
+        feed(&mut terminal, "\x1b[?1049l");
+        assert_eq!(marks(&terminal, 0), 0);
+    }
+
+    #[test]
+    fn writing_and_erasing_part_of_the_row_keeps_its_mark() {
+        for redraw in [
+            "abc",
+            "\r\x1b[K",
+            "\r\x1b[2K",
+            "\x1b[1K",
+            "\r\x1b[J",
+            "\x1b[1J",
+            "\r\x1b[3@",
+            "\r\x1b[3P",
+            "\r\x1b[3X",
+            "\r\x1b[J$ again",
+        ] {
+            let terminal = term(&format!("{A}$ prompt{redraw}"));
+            assert_eq!(marks(&terminal, 0), Cell::PROMPT, "{redraw:?}");
+        }
+        // The marks of other rows are kept too.
+        let terminal = term(&format!("{A}one\r\n{C}two\x1b[H\x1b[J"));
+        assert_eq!(
+            (marks(&terminal, 0), marks(&terminal, 1)),
+            (Cell::PROMPT, Cell::OUTPUT)
+        );
+    }
+
+    #[test]
+    fn erasing_the_whole_screen_or_a_reset_drops_the_marks() {
+        for clear in ["\x1b[2J", "\x1b[H\x1b[2J\x1b[3J", "\x1bc"] {
+            let terminal = term(&format!("{A}$ x\r\n{C}out{clear}"));
+            assert_eq!(
+                (marks(&terminal, 0), marks(&terminal, 1)),
+                (0, 0),
+                "{clear:?}"
+            );
+        }
+    }
+
+    /// `count` commands, each a prompt `$ cmdN` and three rows of output, and a last empty
+    /// prompt, on a screen of 5 rows: block `n` starts at line `4 * n`.
+    fn commands(count: usize) -> Terminal {
+        let mut terminal = Terminal::new(5, 20);
+        for n in 0..count {
+            feed(
+                &mut terminal,
+                &format!("{A}$ cmd{n}\r\n{C}out{n}a\r\nout{n}b\r\nout{n}c\r\n"),
+            );
+        }
+        feed(&mut terminal, &format!("{A}$ "));
+        terminal
+    }
+
+    #[test]
+    fn jump_to_prompt_goes_back_and_forth() {
+        let mut terminal = commands(6);
+        assert_eq!(view_text(&terminal, 0), "$ cmd5");
+        assert!(terminal.jump_to_prompt(-1));
+        assert_eq!(view_text(&terminal, 0), "$ cmd4");
+        assert!(terminal.jump_to_prompt(-2));
+        assert_eq!(view_text(&terminal, 0), "$ cmd2");
+        assert!(terminal.jump_to_prompt(1));
+        assert_eq!(view_text(&terminal, 0), "$ cmd3");
+        // Past the first prompt: the first one.
+        assert!(terminal.jump_to_prompt(-100));
+        assert_eq!(view_text(&terminal, 0), "$ cmd0");
+        assert!(!terminal.jump_to_prompt(-1), "nothing above the first");
+        // The last prompts cannot go to the top: back to the live screen.
+        assert!(terminal.jump_to_prompt(5));
+        assert_eq!(terminal.display_offset(), 0);
+        assert_eq!(view_text(&terminal, 4), "$");
+        assert!(!terminal.jump_to_prompt(1), "nothing below");
+    }
+
+    #[test]
+    fn without_marks_or_on_the_alternate_screen_nothing_jumps() {
+        let mut terminal = Terminal::new(3, 10);
+        feed(&mut terminal, &"line\r\n".repeat(20));
+        assert!(!terminal.jump_to_prompt(-1));
+        let mut terminal = commands(6);
+        feed(&mut terminal, "\x1b[?1049h");
+        assert!(!terminal.jump_to_prompt(-1));
+        assert!(!terminal.select_command_output(None));
+    }
+
+    #[test]
+    fn the_marks_survive_the_compressed_history() {
+        // Far more than a block of history (128 rows).
+        let mut terminal = commands(100);
+        assert!(terminal.jump_to_prompt(-1000));
+        assert_eq!(view_text(&terminal, 0), "$ cmd0");
+        assert!(terminal.jump_to_prompt(50));
+        assert_eq!(view_text(&terminal, 0), "$ cmd50");
+    }
+
+    #[test]
+    fn the_marks_follow_their_line_through_a_reflow() {
+        let mut terminal = commands(6);
+        terminal.resize(5, 4);
+        // `$ cmdN` is cut in two rows of 4; the mark stays on the first, so each jump
+        // shows both halves.
+        for _ in 0..3 {
+            assert!(terminal.jump_to_prompt(-1));
+            assert_eq!(view_text(&terminal, 0), "$ cm");
+            assert!(
+                view_text(&terminal, 1).starts_with('d'),
+                "{}",
+                view_text(&terminal, 1)
+            );
+        }
+        terminal.resize(5, 30);
+        assert!(terminal.jump_to_prompt(-1));
+        assert!(view_text(&terminal, 0).starts_with("$ cmd"));
+    }
+
+    fn selected(terminal: &mut Terminal, row: Option<usize>) -> Option<String> {
+        terminal
+            .select_command_output(row)
+            .then(|| terminal.selection_text())
+            .flatten()
+    }
+
+    #[test]
+    fn the_output_under_the_pointer_is_selected() {
+        let mut terminal = commands(6);
+        let out5 = Some("out5a\nout5b\nout5c".to_owned());
+        // On the screen: `$ cmd5`, its three rows of output and the last prompt.
+        assert_eq!(selected(&mut terminal, Some(2)), out5);
+        assert_eq!(selected(&mut terminal, Some(0)), out5, "on its prompt");
+        // Scrolled back to another command.
+        assert!(terminal.jump_to_prompt(-3));
+        assert_eq!(
+            selected(&mut terminal, Some(3)).as_deref(),
+            Some("out2a\nout2b\nout2c")
+        );
+    }
+
+    #[test]
+    fn without_a_pointer_or_output_the_last_output_is_selected() {
+        let mut terminal = commands(3);
+        let out2 = Some("out2a\nout2b\nout2c".to_owned());
+        assert_eq!(selected(&mut terminal, None), out2);
+        // The last prompt has no command yet.
+        assert_eq!(selected(&mut terminal, Some(4)), out2);
+        // A command without output: C and the next A on the same row.
+        feed(&mut terminal, &format!("true\r\n{C}{A}$ "));
+        assert_eq!(selected(&mut terminal, Some(4)), out2);
+    }
+
+    #[test]
+    fn blank_rows_at_the_end_of_the_output_are_left_out() {
+        let mut terminal = Terminal::new(10, 20);
+        feed(
+            &mut terminal,
+            &format!("{A}$ x\r\n{C}one\r\n\r\ntwo\r\n\r\n\r\n{A}$ "),
+        );
+        assert_eq!(selected(&mut terminal, None).as_deref(), Some("one\n\ntwo"));
+    }
+
+    #[test]
+    fn nothing_is_selected_without_marks() {
+        let mut terminal = term("just\r\ntext\r\n");
+        assert!(!terminal.select_command_output(None));
+        assert!(!terminal.select_command_output(Some(0)));
+        assert!(!terminal.has_selection());
     }
 
     // --- Current directory, OSC 7 (H10.3) ---

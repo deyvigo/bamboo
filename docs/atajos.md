@@ -25,7 +25,7 @@ keybind = cmd+j=copy
 keybind = cmd+j=paste      →  `keybind`: `cmd+j` is already bound to `copy` at bamboo.conf:12; `paste` replaces it
 ```
 
-Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones de pestañas, barra lateral, `select_all`, `jump_to_prompt` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
+Hay conflicto solo entre dos líneas tuyas con acciones distintas para el mismo atajo; prevalece la última. Redefinir uno de por defecto no avisa. Todavía no existen las acciones `move_sidebar`, `resize_sidebar`, `select_all` ni `quit`: una línea que las nombre se acepta y no hace nada hasta su incremento. Una línea de secuencia con una de esas acciones se valida (cada paso) y no hace nada.
 
 ## Prioridad
 
@@ -111,6 +111,7 @@ Se ve uno a la vez y la secuencia manda. El aviso tapa el final de la última fi
 | `cmd+k` | `clear_screen` |
 | `cmd+f` | `search` |
 | `cmd+shift+up` / `cmd+shift+down` | `jump_to_prompt:-1` / `jump_to_prompt:+1` |
+| `cmd+shift+a` | `select_command_output` |
 | `cmd+,` | `open_config` |
 | `cmd+shift+,` | `reload_config` |
 | `cmd+ctrl+f` | `toggle_fullscreen` |
@@ -123,6 +124,15 @@ En Linux, `cmd` se sustituye por `ctrl+shift`.
 El historial de la pantalla principal se recorre con la rueda (una muesca son 3 filas), con el trackpad (una fila por cada alto de celda recorrido) y con los atajos `scroll_*` de arriba. Mientras lees, la salida nueva no mueve lo que ves; al teclear algo que va al shell, o con `cmd+end`, la vista vuelve al final. En la pantalla alternativa (`vim`, `less`) no hay historial: la rueda envía flechas y los atajos de arriba llegan a la aplicación. Con el ratón reportado, la rueda va a la aplicación.
 
 > **Hoy los atajos de desplazamiento son los de la tabla por defecto**, y ya no son fijos en el código: `scroll_up`, `scroll_down`, `scroll_to_top` y `scroll_to_bottom` están en la tabla de atajos. Se redefinen con `keybind =`. Solo valen en la pantalla principal.
+
+### Prompts
+
+Con la integración de zsh ([integracion-zsh.md](integracion-zsh.md)), cada prompt y el inicio de la salida de cada comando quedan marcados en sus filas, también en el historial:
+
+- `jump_to_prompt:N` deja arriba de la vista el prompt `N` posiciones hacia atrás (`-1`) o hacia delante (`+1`). `N` es un entero distinto de 0; si hay menos prompts, va al más lejano. Si el prompt está en las últimas filas, la vista vuelve al final.
+- `select_command_output` selecciona por filas la salida del comando que está bajo el ratón, sin el prompt ni las filas en blanco del final. Si el ratón no está sobre el texto, o ese comando no tiene salida, la del último comando que la tenga. `cmd+c` la copia.
+
+Las marcas se pierden al borrar la pantalla entera o el historial (`clear`, `cmd+k`). Solo en la pantalla principal.
 
 ### Selección y portapapeles
 
@@ -179,7 +189,7 @@ El historial de la pantalla principal se recorre con la rueda (una muesca son 3 
 | Ventanas (barra lateral) | `new_workspace`, `close_workspace`, `rename_workspace`, `next_workspace`, `previous_workspace`, `goto_workspace:N` |
 | Barra lateral | `toggle_sidebar`, `peek_sidebar`, `move_sidebar:left\|right\|toggle`, `resize_sidebar:±N` |
 | Edición | `copy`, `paste`, `select_all`, `clear_screen` |
-| Navegación | `scroll_up`, `scroll_down`, `scroll_to_top`, `scroll_to_bottom`, `jump_to_prompt:±1`, `search` |
+| Navegación | `scroll_up`, `scroll_down`, `scroll_to_top`, `scroll_to_bottom`, `jump_to_prompt:±N`, `select_command_output`, `search` |
 | Fuente | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
 | Ventana | `toggle_fullscreen` |
 | Aplicación | `open_config`, `reload_config`, `quit` |

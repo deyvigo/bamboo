@@ -13,10 +13,20 @@ _bamboo_report_pwd() {
         "${PWD//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH ))}}"
 }
 
+# The marks of OSC 133: where each prompt starts (A) and where the output of each command
+# starts (C), to jump between prompts and select the output of a command. By the time
+# precmd runs, zsh has drawn the `%` of PROMPT_SP and gone back to the start of the row of
+# the prompt, so A lands on it.
 _bamboo_precmd() {
+    'builtin' 'printf' '\e]133;A\e\\'
     _bamboo_report_pwd
     (( ${chpwd_functions[(Ie)_bamboo_report_pwd]} )) || chpwd_functions+=(_bamboo_report_pwd)
 }
 
+_bamboo_preexec() {
+    'builtin' 'printf' '\e]133;C\e\\'
+}
+
 # Plain assignments rather than add-zsh-hook: no alias or function can get in their way.
 (( ${precmd_functions[(Ie)_bamboo_precmd]} )) || precmd_functions+=(_bamboo_precmd)
+(( ${preexec_functions[(Ie)_bamboo_preexec]} )) || preexec_functions+=(_bamboo_preexec)

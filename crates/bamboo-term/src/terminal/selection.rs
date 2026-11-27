@@ -66,17 +66,17 @@ pub enum SelectionMove {
 
 impl Terminal {
     /// The absolute line of the first row of the live screen.
-    fn screen_line(&self) -> u64 {
+    pub(super) fn screen_line(&self) -> u64 {
         self.history.discarded() + self.history.len() as u64
     }
 
     /// The absolute line of the row `row` of the view.
-    fn view_line(&self, row: usize) -> u64 {
+    pub(super) fn view_line(&self, row: usize) -> u64 {
         self.screen_line() - self.display_offset as u64 + row as u64
     }
 
     /// The cell of the absolute line `line`, blank when it is gone or out of the screen.
-    fn line_cell(&self, line: u64, col: usize) -> Cell {
+    pub(super) fn line_cell(&self, line: u64, col: usize) -> Cell {
         let Some(index) = line.checked_sub(self.history.discarded()) else {
             return Cell::BLANK;
         };
@@ -162,6 +162,19 @@ impl Terminal {
             _ => return false,
         }
         before != self.selection_range()
+    }
+
+    /// Selects the whole rows from the absolute line `first` to `last`, dropping the
+    /// previous selection.
+    pub(super) fn select_lines(&mut self, first: u64, last: u64) {
+        self.selection = Some(Selection {
+            kind: SelectionKind::Line,
+            anchor: Point {
+                line: first,
+                col: 0,
+            },
+            extent: Point { line: last, col: 0 },
+        });
     }
 
     /// Drops the selection. Says whether there was one to drop.

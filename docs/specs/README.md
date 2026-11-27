@@ -83,6 +83,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H10.2 Inyección automática | [H10.2-zsh-injection](H10.2-zsh-injection/spec.md) | Verificada |
 | H10.3 Directorio heredado | [H10.3-inherit-directory](H10.3-inherit-directory/spec.md) | Verificada |
 | H10.4 Actividad en la barra lateral | [H10.4-window-activity](H10.4-window-activity/spec.md) | Verificada |
+| H10.5 Navegación por prompts | [H10.5-prompt-navigation](H10.5-prompt-navigation/spec.md) | Verificada |
 
 ### Estados
 
