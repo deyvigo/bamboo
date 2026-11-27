@@ -818,6 +818,14 @@ fn sidebar_shapes(
     };
     let pad = sidebar.padding;
     for (index, (rect, entry)) in sidebar.entries.iter().zip(entries).enumerate() {
+        // Until the stacks are drawn (H9.7), an entry in one is left out, as before.
+        if sidebar
+            .places
+            .get(index)
+            .is_some_and(|place| place.stack.is_some())
+        {
+            continue;
+        }
         let is_active = index == active;
         let hovered = hover == Some(SidebarHit::Entry(index));
         let (fill, border) = if is_active {
@@ -1694,6 +1702,7 @@ impl GridRenderer {
         let metrics = self.bar_cell_metrics();
         Sidebar::layout(
             count,
+            self.tab_bar.sidebar_active,
             SidebarBar {
                 width: self.sidebar_width() as f32,
                 height: self.surface_size.1 as f32,
@@ -1706,6 +1715,8 @@ impl GridRenderer {
                 .1,
                 scale: self.settings.scale_factor as f32,
             },
+            // The scroll of the sidebar comes with the drawing of its stacks (H9.7).
+            0.0,
         )
     }
 
@@ -2589,6 +2600,7 @@ mod tests {
     fn the_sidebar_draws_cards_with_the_folder_and_a_plus() {
         let sidebar = Sidebar::layout(
             2,
+            0,
             SidebarBar {
                 width: 200.0,
                 height: 600.0,
@@ -2596,6 +2608,7 @@ mod tests {
                 entry: 26.0,
                 scale: 1.0,
             },
+            0.0,
         );
         let entries = [
             SidebarEntry {
@@ -2700,6 +2713,7 @@ mod tests {
     fn folded_the_button_shows_its_plus_alone_in_the_middle() {
         let sidebar = Sidebar::layout(
             0,
+            0,
             SidebarBar {
                 width: 36.0,
                 height: 600.0,
@@ -2707,6 +2721,7 @@ mod tests {
                 entry: 28.0,
                 scale: 1.0,
             },
+            0.0,
         );
         let shapes = sidebar_shapes(
             &sidebar,
@@ -2741,6 +2756,7 @@ mod tests {
     fn a_long_name_in_the_sidebar_is_cut() {
         let sidebar = Sidebar::layout(
             1,
+            0,
             SidebarBar {
                 width: 200.0,
                 height: 600.0,
@@ -2748,6 +2764,7 @@ mod tests {
                 entry: 26.0,
                 scale: 1.0,
             },
+            0.0,
         );
         let entries = [SidebarEntry {
             label: "a".repeat(60),
@@ -2772,6 +2789,7 @@ mod tests {
     fn an_entry_being_renamed_shows_its_field_with_the_cursor_or_the_selection() {
         let sidebar = Sidebar::layout(
             2,
+            0,
             SidebarBar {
                 width: 200.0,
                 height: 600.0,
@@ -2779,6 +2797,7 @@ mod tests {
                 entry: 26.0,
                 scale: 1.0,
             },
+            0.0,
         );
         let entries = [
             SidebarEntry {
@@ -2855,6 +2874,7 @@ mod tests {
     fn the_letter_of_the_icon_is_the_first_one_of_the_label_in_bold() {
         let sidebar = Sidebar::layout(
             1,
+            0,
             SidebarBar {
                 width: 200.0,
                 height: 600.0,
@@ -2862,6 +2882,7 @@ mod tests {
                 entry: 26.0,
                 scale: 1.0,
             },
+            0.0,
         );
         let entries = [SidebarEntry {
             label: "servidor".into(),

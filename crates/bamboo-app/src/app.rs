@@ -1396,6 +1396,9 @@ impl Gui {
                 }
             }
             Some(SidebarHit::NewWindow) => self.new_window(),
+            // The scroll of the sidebar comes with the application phase of H9.7; until
+            // then the renderer does not draw the stacks, so a click there does nothing.
+            Some(SidebarHit::ScrollUp | SidebarHit::ScrollDown) => {}
             None => self.drag_window(),
         }
     }
