@@ -1,9 +1,11 @@
 use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
+mod directory;
 mod selection;
 mod unsupported;
 
+pub use directory::CurrentDirectory;
 pub use selection::{SelectionKind, SelectionMove};
 
 use unsupported::Seq;
@@ -226,6 +228,9 @@ pub struct Terminal {
     /// The name of the icon, or of the tab, the program asked for with `OSC 0` or
     /// `OSC 1`.
     icon_name: Option<String>,
+    /// The directory the program last said it is in, with `OSC 7`. It belongs to the
+    /// shell, not to the screen, so `ESC c` keeps it.
+    current_directory: Option<CurrentDirectory>,
     /// The default text and background colors, as `[r, g, b]`, set by the application.
     default_colors: Option<([u8; 3], [u8; 3])>,
     /// The size of a cell in pixels, `(width, height)`, set by the application.
@@ -278,6 +283,7 @@ impl Terminal {
             replies: Vec::new(),
             title: None,
             icon_name: None,
+            current_directory: None,
             default_colors: None,
             cell_pixels: None,
             pending_wrap: false,
@@ -358,6 +364,11 @@ impl Terminal {
     /// of the icon when there is no title.
     pub fn tab_title(&self) -> Option<&str> {
         self.title().or(self.icon_name())
+    }
+
+    /// The directory the program last said it is in (`OSC 7`), if it did.
+    pub fn current_directory(&self) -> Option<&CurrentDirectory> {
+        self.current_directory.as_ref()
     }
 
     /// Tells the terminal the default text and background colors, `[r, g, b]`, which it
@@ -1774,6 +1785,13 @@ impl Perform for Terminal {
             }
             return;
         }
+        if let [b"7", url @ ..] = params {
+            // A malformed one leaves the directory as it was.
+            if let Some(directory) = directory::parse(url) {
+                self.current_directory = Some(directory);
+            }
+            return;
+        }
         // Only the queries for the default colors are answered; setting them and every
         // other OSC are ignored.
         let [kind @ (b"10" | b"11"), b"?"] = params else {
@@ -1883,6 +1901,8 @@ fn title_text(parts: &[&[u8]]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use vte::Parser;
 
     use super::*;
@@ -5201,8 +5221,8 @@ mod tests {
 
     #[test]
     fn the_text_of_an_osc_is_never_logged() {
-        let logged = unsupported_in("\x1b]7;file://host/home/secret\x07\x1b]52;c;c2VjcmV0\x07");
-        assert_eq!(logged, ["OSC 7", "OSC 52"]);
+        let logged = unsupported_in("\x1b]8;;file://host/home/secret\x07\x1b]52;c;c2VjcmV0\x07");
+        assert_eq!(logged, ["OSC 8", "OSC 52"]);
     }
 
     #[test]
@@ -5210,6 +5230,85 @@ mod tests {
         let before = unsupported::tests::formats();
         term("\x1b[?2027h\x1b]133;A\x07\x1b#3");
         assert_eq!(unsupported::tests::formats(), before);
+    }
+
+    // --- Current directory, OSC 7 (H10.3) ---
+
+    fn directory(input: &str) -> Option<(String, PathBuf)> {
+        term(input)
+            .current_directory()
+            .map(|dir| (dir.host.clone(), dir.path.clone()))
+    }
+
+    fn local(path: &str) -> Option<(String, PathBuf)> {
+        Some((String::new(), PathBuf::from(path)))
+    }
+
+    #[test]
+    fn osc_7_sets_the_current_directory() {
+        assert_eq!(directory(""), None);
+        assert_eq!(
+            directory("\x1b]7;file://mac.local/Users/me\x1b\\"),
+            Some(("mac.local".into(), PathBuf::from("/Users/me")))
+        );
+        assert_eq!(directory("\x1b]7;file:///tmp\x07"), local("/tmp"));
+        // The last one wins.
+        assert_eq!(
+            directory("\x1b]7;file:///a\x07\x1b]7;file:///b\x07"),
+            local("/b")
+        );
+    }
+
+    #[test]
+    fn osc_7_decodes_the_path() {
+        assert_eq!(
+            directory("\x1b]7;file:///a%20b%3Bc%25d/%C3%B1and%C3%BA\x07"),
+            local("/a b;c%d/ñandú")
+        );
+        // Lowercase digits, and a `;` that was not encoded.
+        assert_eq!(directory("\x1b]7;file:///x%2fy;z\x07"), local("/x/y;z"));
+    }
+
+    #[test]
+    fn a_malformed_osc_7_keeps_the_directory() {
+        let before = "\x1b]7;file:///kept\x07";
+        for bad in [
+            "\x1b]7;relative/path\x07",
+            "\x1b]7;file://host\x07",
+            "\x1b]7;http://host/path\x07",
+            "\x1b]7;kitty-shell-cwd://host/path\x07",
+            "\x1b]7;file:///bad%zz\x07",
+            "\x1b]7;file:///short%2\x07",
+            "\x1b]7\x07",
+        ] {
+            assert_eq!(
+                directory(&format!("{before}{bad}")),
+                local("/kept"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_too_long_is_ignored() {
+        let longest = format!("/{}", "a".repeat(directory::MAX_PATH_BYTES - 1));
+        let input = format!("\x1b]7;file://{longest}\x07");
+        assert_eq!(directory(&input), local(&longest));
+        // Encoded, it is the decoded length that counts.
+        let encoded = format!("\x1b]7;file://{}\x07", longest.replace('a', "%61"));
+        assert_eq!(directory(&encoded), local(&longest));
+        let input = format!("\x1b]7;file:///kept\x07\x1b]7;file://{longest}a\x07");
+        assert_eq!(directory(&input), local("/kept"));
+    }
+
+    #[test]
+    fn a_reset_keeps_the_directory() {
+        assert_eq!(directory("\x1b]7;file:///tmp\x07\x1bc"), local("/tmp"));
+    }
+
+    #[test]
+    fn osc_7_is_not_logged_as_unsupported() {
+        assert!(unsupported_in("\x1b]7;file:///tmp\x07").is_empty());
     }
 
     // --- zsh and its plugins (H10.1) ---
