@@ -25,6 +25,7 @@ bamboo-font = { path = "../bamboo-font" }
 bamboo-input = { path = "../bamboo-input" }
 bamboo-pty = { path = "../bamboo-pty" }
 bamboo-render = { path = "../bamboo-render" }
+bamboo-shell = { path = "../bamboo-shell" }
 bamboo-term = { path = "../bamboo-term" }
 bamboo-ui = { path = "../bamboo-ui" }
 winit.workspace = true

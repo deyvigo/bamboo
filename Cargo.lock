@@ -150,6 +150,7 @@ dependencies = [
  "bamboo-input",
  "bamboo-pty",
  "bamboo-render",
+ "bamboo-shell",
  "bamboo-term",
  "bamboo-ui",
  "notify",

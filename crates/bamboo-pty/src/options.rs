@@ -22,6 +22,8 @@ pub struct SpawnOptions {
     pub args: Vec<OsString>,
     /// Variables added to, or replacing, the inherited environment.
     pub env: Vec<(OsString, OsString)>,
+    /// Inherited variables the program must not get. `env` is applied after them.
+    pub env_remove: Vec<OsString>,
     pub size: Size,
 }
 
@@ -35,6 +37,7 @@ impl SpawnOptions {
             program,
             args: vec![OsString::from("-l")],
             env: terminal_env(env::var_os("LANG").is_some()),
+            env_remove: Vec::new(),
             size: Size::default(),
         }
     }
