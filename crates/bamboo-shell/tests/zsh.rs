@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use bamboo_shell::{install, zsh_env};
@@ -67,6 +68,18 @@ impl Sandbox {
     /// Runs zsh with `args` and the user's `ZDOTDIR`, injected or not. Returns the files
     /// it loaded, in order, and what it wrote.
     fn run(&self, injected: bool, zdotdir: Option<&str>, args: &[&str]) -> Run {
+        self.run_with_input(injected, zdotdir, args, "")
+    }
+
+    /// [`Sandbox::run`] with `input` as what is typed: with `-i` and no `-c`, zsh runs
+    /// its lines and its `precmd` hooks as at a prompt.
+    fn run_with_input(
+        &self,
+        injected: bool,
+        zdotdir: Option<&str>,
+        args: &[&str],
+        input: &str,
+    ) -> Run {
         let _ = fs::remove_file(self.log());
         let mut command = Command::new(ZSH);
         command
@@ -87,7 +100,19 @@ impl Sandbox {
             }
             command.envs(injection.set);
         }
-        let output = command.output().unwrap();
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
         Run {
             loaded: fs::read_to_string(self.log()).unwrap_or_default(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -253,8 +278,9 @@ fn the_shell_is_left_as_without_bamboo() {
         ".zshenv",
         "setopt extended_glob\nuser_var=kept\nuser_fn() { :; }",
     );
-    // Every parameter, option and function; `_` and the like change on each command.
-    let dump = r#"print -rl -- ${(ok)parameters:#(_|_bamboo_file|BAMBOO_SHELL_INTEGRATION)} ; print -rl -- ${(k)functions} ; setopt ; env | sort"#;
+    // Every parameter, option and function; `_` changes on each command. What Bamboo
+    // adds in interactive shells is left out: its marker, its functions and its hook.
+    let dump = r#"print -rl -- ${(ok)parameters:#(_|BAMBOO_SHELL_INTEGRATION|precmd_functions)} ; print -rl -- hooks ${precmd_functions:#_bamboo_precmd} ; print -rl -- ${(ok)functions:#_bamboo_*} ; setopt ; env | sort"#;
     for (args, _) in MODES {
         let mut args = args.to_vec();
         *args.last_mut().unwrap() = dump;
@@ -313,14 +339,20 @@ fn the_hooks_load_once() {
     let file = dir.join("bamboo.zsh");
     let script = format!(
         "source {file:?}\nBAMBOO_SHELL_INTEGRATION=first\nsource {file:?}\n\
-         print -r -- $BAMBOO_SHELL_INTEGRATION ${{(t)BAMBOO_SHELL_INTEGRATION}}"
+         print -r -- $BAMBOO_SHELL_INTEGRATION ${{(t)BAMBOO_SHELL_INTEGRATION}}\n\
+         unset BAMBOO_SHELL_INTEGRATION\nsource {file:?}\n\
+         _bamboo_precmd > /dev/null\n_bamboo_precmd > /dev/null\n\
+         print -r -- $precmd_functions / $chpwd_functions"
     );
     let output = Command::new(ZSH)
         .args(["-f", "-c", &script])
         .output()
         .unwrap();
-    // Set once, and not exported.
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "first scalar\n");
+    // Set once, and not exported; each hook once even when loaded again.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "first scalar\n_bamboo_precmd / _bamboo_report_pwd\n"
+    );
 }
 
 #[test]
@@ -379,4 +411,82 @@ fn no_file_of_the_user_changes() {
     }
     assert_eq!(snapshot(&sandbox.home()), home_before);
     assert_eq!(snapshot(&zdot), zdot_before);
+}
+
+/// The paths of the `OSC 7` in `output`, decoded, in order.
+fn reported_directories(output: &str) -> Vec<String> {
+    output
+        .split("\x1b]7;file://")
+        .skip(1)
+        .map(|rest| {
+            let url = &rest[..rest.find("\x1b\\").expect("OSC 7 ends with ST")];
+            let path = &url[url.find('/').expect("a path after the host")..];
+            assert!(
+                path.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._~-%".contains(&b)),
+                "{path}"
+            );
+            let mut bytes = Vec::new();
+            let mut rest = path.as_bytes();
+            while let Some((&byte, tail)) = rest.split_first() {
+                if byte == b'%' {
+                    let hex = std::str::from_utf8(&tail[..2]).unwrap();
+                    bytes.push(u8::from_str_radix(hex, 16).unwrap());
+                    rest = &tail[2..];
+                } else {
+                    bytes.push(byte);
+                    rest = tail;
+                }
+            }
+            String::from_utf8(bytes).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn the_directory_is_reported_at_each_prompt_and_change() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("osc7");
+    let odd = sandbox.root.join("a b;c%d/ñandú");
+    fs::create_dir_all(&odd).unwrap();
+    let start = sandbox.root.to_str().unwrap().to_owned();
+    let odd = odd.to_str().unwrap().to_owned();
+    // A `cd` inside a command, then the next prompt.
+    let input = format!(
+        "cd {} && print -r -- inside\nprint -r -- after\n",
+        shell_quote(&odd)
+    );
+    let injected = sandbox.run_with_input(true, None, &["-i"], &input);
+    assert_eq!(
+        reported_directories(&injected.stdout),
+        [start.as_str(), &odd, &odd, &odd],
+        "{injected:?}"
+    );
+    // The change is told before the command goes on.
+    let change = injected.stdout.find("inside").unwrap();
+    assert_eq!(
+        reported_directories(&injected.stdout[..change]),
+        [start.as_str(), &odd]
+    );
+
+    let plain = sandbox.run_with_input(false, None, &["-i"], &input);
+    assert!(!plain.stdout.contains("\x1b]7;"), "{plain:?}");
+}
+
+#[test]
+fn nothing_is_reported_while_the_startup_files_run() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("quiet");
+    sandbox.prepend(".zshrc", "cd /");
+    for (args, _) in MODES {
+        let injected = sandbox.run(true, None, args);
+        assert!(
+            !injected.stdout.contains("\x1b]7;"),
+            "{args:?}: {injected:?}"
+        );
+    }
 }
