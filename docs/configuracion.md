@@ -149,9 +149,8 @@ Con uTrr abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 6
 
 ## Errores
 
-Una línea con un error se salta y el resto del archivo se aplica, al arrancar y al recargar. El error se avisa de tres maneras:
+Una línea con un error se salta y el resto del archivo se aplica, al arrancar y al recargar. Desde [H9.1](specs/H9.1-window-list/spec.md) la ventana no dibuja su título (la barra de pestañas ocupa su sitio), así que el error se ve de dos maneras:
 
-- **En el título de la ventana**: `uTrr: configuration error, line 3: …` con un error, o `uTrr: 3 configuration errors (run utrr +validate-config)` con varios. Se quita solo cuando se corrigen, sin reiniciar. Una recarga que no encuentra el archivo no cambia el título.
 - **En el registro**, con `RUTA:LÍNEA`.
 - **Con `utrr +validate-config`**, que no abre ventana: cada error sale por la salida de errores como `RUTA:LÍNEA: mensaje` y el veredicto (`RUTA: valid` o `RUTA: 2 errors`) por la salida estándar. Sirve en scripts: el código de salida es 0 sin errores y 1 con ellos.
 
@@ -179,7 +178,7 @@ foreground = #ffffff       # y esto gana a lo que dijera colores.conf
 - **La ruta** es relativa al **directorio del archivo que tiene el `include`**, no al directorio de trabajo: un `include = ../comun.conf` dentro de `temas/mio.conf` busca en el directorio de `temas/`. Una ruta absoluta se usa tal cual y `~/` es tu directorio personal.
 - **Lo último gana.** Las claves repetibles (`palette`, `font-family`) se acumulan a través de los archivos, y `clave =` sin valor restablece el valor por defecto también dentro de un archivo incluido.
 - **Ciclos y límites.** Un archivo que se incluye a sí mismo, directa o indirectamente, avisa con la cadena (`include cycle: a.conf -> b.conf -> a.conf`) y ese `include` se salta. Como respaldo, se leen como mucho 10 archivos anidados y 64 en total.
-- **Errores.** Un `include` de un archivo que no existe o no se puede leer avisa en su línea y el resto se aplica. Un error dentro del archivo incluido sale con **su** archivo y su línea (`/ruta/colores.conf:3: …`), también en el título de la ventana (`uTrr: configuration error, colores.conf:3: …`).
+- **Errores.** Un `include` de un archivo que no existe o no se puede leer avisa en su línea y el resto se aplica. Un error dentro del archivo incluido sale con **su** archivo y su línea (`/ruta/colores.conf:3: …`).
 - **Recarga en caliente.** Guardar cualquier archivo incluido recarga la configuración, igual que el principal. Añadir o quitar un `include` cambia lo que se vigila en la recarga siguiente. Como en el principal, un directorio que no existía al arrancar no se vigila hasta reiniciar (o `kill -USR2`).
 
 ### `theme`
@@ -216,7 +215,7 @@ background-blur = 30
 
 La opacidad es la misma en toda la ventana: el velo lo pone el color de la ventana, que cubre la barra y el contenido, y uTrr no añade otro encima. Con `0.8` se ve el 80 % del fondo en las dos partes y no hay corte entre ellas (antes de H4.7 el contenido llevaba dos velos y se veía como 0,96; quien quiera aquel aspecto solo tiene que subir un poco el valor).
 
-La **barra de título** y los botones de la ventana forman parte del fondo: la barra es transparente y toma el color de `background` y la opacidad, y el desenfoque la cubre. El título sigue a la vista. Con la pantalla invertida (`CSI ? 5 h`) la barra sigue el `background` de la configuración y el fondo por defecto pasa a ser el color del texto, y es ese el que se vuelve translúcido (mientras dure, el contenido puede verse más opaco que la barra).
+La **barra de título** y los botones de la ventana forman parte del fondo: la barra es transparente y toma el color de `background` y la opacidad, y el desenfoque la cubre. Desde [H9.1](specs/H9.1-window-list/spec.md) el contenido se dibuja también debajo (la barra de pestañas ocupa su sitio) y el texto del título no se ve. Con la pantalla invertida (`CSI ? 5 h`) la barra sigue el `background` de la configuración y el fondo por defecto pasa a ser el color del texto, y es ese el que se vuelve translúcido (mientras dure, el contenido puede verse más opaco que la barra).
 
 - **Con `background-opacity = 1`** (el defecto) la ventana es opaca, igual que sin esta clave, y no cuesta nada. La ventana solo se vuelve transparente con una opacidad menor que 1, y cruzar el 1 se aplica en caliente.
 - **`background-blur`** lo dibuja el sistema, no uTrr, y solo se ve si el fondo deja pasar algo: con `background-opacity = 1` no se nota. Acepta `true` (intensidad 20), `false` o `0` (sin desenfoque) y un entero hasta 100. Intensidades altas pueden dar un renderizado extraño y gastar más de la GPU del sistema; Ghostty avisa de lo mismo.
