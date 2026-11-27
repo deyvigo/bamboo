@@ -74,7 +74,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H8.8 Estilo de la barra | [H8.8-tab-bar-style](H8.8-tab-bar-style/spec.md) | Verificada |
 | H9.1 Lista de ventanas | [H9.1-window-list](H9.1-window-list/spec.md) | Verificada |
 | H9.2 Replegar la barra lateral | [H9.2-sidebar-collapse](H9.2-sidebar-collapse/spec.md) | En curso |
-| H9.4 Gestión de ventanas | [H9.4-workspace-management](H9.4-workspace-management/spec.md) | En curso |
+| H9.4 Gestión de ventanas | [H9.4-workspace-management](H9.4-workspace-management/spec.md) | Verificada |
 
 ### Estados
 

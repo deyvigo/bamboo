@@ -2,7 +2,7 @@
 
 Historia: [incremento-09-barra-lateral.md](../../historias/incremento-09-barra-lateral.md#h94-gestión-de-ventanas)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Las ventanas de la barra lateral se **renombran** en la propia entrada (doble clic sobre ella, como las pestañas de [H8.5](../H8.5-rename-reorder-tabs/spec.md)), se **reordenan** arrastrándolas por la barra y se **cierran** con `close_workspace` (`cmd+shift+w`), preguntando solo si en alguna de sus pestañas corre un programa. Un clic derecho en la barra lateral abre un **menú contextual nativo** de macOS con esas acciones y `New Space`. Crear ventanas (`new_workspace`, el botón `New Space`) ya llegó con [H9.1](../H9.1-window-list/spec.md).
@@ -46,12 +46,12 @@ Las ventanas de la barra lateral se **renombran** en la propia entrada (doble cl
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
 | Atajos `rename_workspace` y `close_workspace` | R1, R2 | Tests de `bamboo-input`: atajos por defecto en macOS y Linux, nombres, listados, ya no son acciones de un incremento posterior | Hecho |
-| Renombrar | R3 a R5 | Tests del dibujo del campo en una entrada (cursor, selección, letra del icono del nombre). Manual: doble clic en una entrada que no es la activa; escribir con acentos; `escape`; clic en el terminal guarda; nombre vacío vuelve a la carpeta; replegada, se despliega | Tests en verde (también el sitio para el texto, de GPU); manual pendiente |
-| Reordenar arrastrando | R6, R6b | Tests de `Tabs::move_tab` (ya existen; la lista de ventanas es un `Tabs`) y del deslizamiento de las entradas. En la app con eventos sintéticos: al arrastrar una pestaña llegan las posiciones del puntero y la ventana no se mueve; arrastrar desde un hueco de la barra lateral sí la mueve. Manual: arrastrar la primera al final y la última al principio; la activa sigue siendo la misma | Manual pendiente |
-| Cerrar | R7, R8 | Tests del texto del diálogo (uno, varios, sin nombre). Manual: `cmd+shift+w` con la shell en el prompt cierra sin preguntar; con `vim` en una pestaña pregunta y `Cancel` no cierra; cerrar la última ventana termina Bamboo | Tests en verde; manual pendiente |
-| Menú contextual | R9 | Manual: clic derecho en una entrada y en un hueco; cada opción; `escape` cierra el menú sin hacer nada | Tests de las opciones y de sus `tag`; manual pendiente |
+| Renombrar | R3 a R5 | Tests del dibujo del campo en una entrada (cursor, selección, letra del icono del nombre). Manual: doble clic en una entrada que no es la activa; escribir con acentos; `escape`; clic en el terminal guarda; nombre vacío vuelve a la carpeta; replegada, se despliega | Hecho |
+| Reordenar arrastrando | R6, R6b | Tests de `Tabs::move_tab` (ya existen; la lista de ventanas es un `Tabs`) y del deslizamiento de las entradas. En la app con eventos sintéticos: al arrastrar una pestaña llegan las posiciones del puntero y la ventana no se mueve; arrastrar desde un hueco de la barra lateral sí la mueve. Manual: arrastrar la primera al final y la última al principio; la activa sigue siendo la misma | Hecho |
+| Cerrar | R7, R8 | Tests del texto del diálogo (uno, varios, sin nombre). Manual: `cmd+shift+w` con la shell en el prompt cierra sin preguntar; con `vim` en una pestaña pregunta y `Cancel` no cierra; cerrar la última ventana termina Bamboo | Hecho |
+| Menú contextual | R9 | Manual: clic derecho en una entrada y en un hueco; cada opción; `escape` cierra el menú sin hacer nada | Hecho |
 | Documentación | R10 | `interfaz.md`, `atajos.md`, tabla de specs | Hecho |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | En local en verde; CI pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Hecho |
 
 ## Decisiones
 1. **Menú nativo** (`NSMenu`), como eligió el usuario: aspecto, teclado y accesibilidad del sistema, con poco código, igual que los diálogos de `NSAlert`.
