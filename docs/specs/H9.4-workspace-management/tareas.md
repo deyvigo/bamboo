@@ -10,4 +10,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `bamboo-app`: menú contextual nativo (R9)
 - [x] Documentación (R10)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual

@@ -12,6 +12,8 @@ En orden de prioridad:
 
 Se usa el primero que exista. Si `$BAMBOO_CONFIG` apunta a un archivo que no existe se avisa y se siguen buscando los demás. Sin archivo, Bamboo arranca con los valores por defecto.
 
+Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre sesiones (el tamaño de la ventana y el ancho de la barra lateral, con si estaba replegada) en `$XDG_STATE_HOME/bamboo/state.conf`, o en `~/.local/state/bamboo/state.conf`. Ese archivo lo escribe Bamboo y no se edita; borrarlo vuelve al tamaño de 80 × 24 y a la barra replegada ([H9.6](specs/H9.6-remember-size/spec.md)).
+
 ### Qué se aplica hoy
 
 El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `paste-warn-lines` y `font-family` (todas sus líneas). El resto se acepta y se ignora.

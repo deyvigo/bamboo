@@ -42,6 +42,37 @@ impl SidebarWidth {
         }
     }
 
+    /// A sidebar folded, at `min`, that unfolds up to `max`: the way it starts.
+    pub fn new_folded(min: f32, max: f32) -> Self {
+        let mut width = Self::new(min, max);
+        width.from = width.min;
+        width.target = width.min;
+        width
+    }
+
+    /// A sidebar as it was saved: folded or not, unfolding to `width` within the limits
+    /// (the maximum if `width` is at the minimum or below).
+    pub fn restored(min: f32, max: f32, width: f32, folded: bool) -> Self {
+        let mut restored = Self::new(min, max);
+        let width = width.clamp(restored.min, max);
+        if width > restored.min {
+            restored.expanded = width;
+        }
+        let start = if folded {
+            restored.min
+        } else {
+            restored.expanded
+        };
+        restored.from = start;
+        restored.target = start;
+        restored
+    }
+
+    /// The width unfolding goes back to: what is saved, with [`SidebarWidth::folded`].
+    pub fn expanded(&self) -> f32 {
+        self.expanded
+    }
+
     pub fn min(&self) -> f32 {
         self.min
     }
@@ -158,6 +189,47 @@ mod tests {
         assert!(!width.animating(start + 150 * MS));
         assert!(width.settle(start + 150 * MS));
         assert!(!width.settle(start + 151 * MS));
+    }
+
+    #[test]
+    fn it_starts_as_it_was_saved_within_the_limits() {
+        let start = Instant::now();
+        let mut width = SidebarWidth::restored(36.0, 200.0, 120.0, false);
+        assert_eq!(width.value(start), 120.0);
+        assert!(!width.folded());
+        assert_eq!(width.expanded(), 120.0);
+        width.toggle(start, Duration::ZERO);
+        assert_eq!(width.value(start), 36.0);
+        width.toggle(start, Duration::ZERO);
+        assert_eq!(width.value(start), 120.0);
+
+        let mut width = SidebarWidth::restored(36.0, 200.0, 150.0, true);
+        assert_eq!(width.value(start), 36.0);
+        assert!(width.folded());
+        width.toggle(start, Duration::ZERO);
+        assert_eq!(width.value(start), 150.0);
+
+        // Out of the limits: down to the maximum, and at the minimum unfolding goes to
+        // the maximum.
+        assert_eq!(
+            SidebarWidth::restored(36.0, 200.0, 900.0, false).value(start),
+            200.0
+        );
+        let width = SidebarWidth::restored(36.0, 200.0, 10.0, false);
+        assert_eq!(width.expanded(), 200.0);
+        assert_eq!(width.value(start), 200.0);
+    }
+
+    #[test]
+    fn it_can_start_folded_and_then_unfolds_to_the_maximum() {
+        let start = Instant::now();
+        let mut width = SidebarWidth::new_folded(36.0, 200.0);
+        assert_eq!(width.value(start), 36.0);
+        assert!(width.folded());
+        assert!(!width.animating(start));
+        width.toggle(start, Duration::ZERO);
+        assert_eq!(width.value(start), 200.0);
+        assert!(!width.folded());
     }
 
     #[test]

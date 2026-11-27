@@ -5000,17 +5000,24 @@ mod gpu_tests {
             pixel(BACKGROUND),
             "a round corner"
         );
-        // The button that folds the sidebar: a circle of the height of the tabs (56),
-        // 6 points (12) left of the line of the sidebar.
+        // The button that folds the sidebar: a square of the height of the tabs (56),
+        // 6 points (12) left of the line of the sidebar, with no circle drawn around.
         assert_eq!(
             harness.grid.sidebar_toggle_rect(),
             Some([200.0 - 12.0 - 56.0, 8.0, 56.0, 56.0])
         );
         let left = harness.grid.tab_bar_left();
         assert_eq!(left, 200);
-        let toggle_border = palette::mix(BACKGROUND, FOREGROUND, 102);
-        assert_eq!(frame.at(132, 36), pixel(toggle_border), "the circle");
-        assert_eq!(frame.at(142, 36), pixel(BACKGROUND), "inside the circle");
+        assert_eq!(
+            frame.at(132, 36),
+            pixel(BACKGROUND),
+            "no circle at its edge"
+        );
+        assert_eq!(
+            frame.at(142, 36),
+            pixel(BACKGROUND),
+            "nothing around the icon"
+        );
         // The window inside: an outline 28 × 22 in its middle, with its sidebar.
         let icon_x = 132 + (56 - 28) / 2;
         assert_eq!(frame.at(icon_x, 36), pixel(FOREGROUND), "its left side");
