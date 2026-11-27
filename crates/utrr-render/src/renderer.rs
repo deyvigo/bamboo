@@ -191,6 +191,21 @@ impl Renderer {
         self.grid.sidebar_width()
     }
 
+    /// The room the buttons of the window take at the left of the top row, in points.
+    pub fn set_title_buttons(&mut self, width_pt: f32) {
+        self.grid.set_title_buttons(width_pt);
+    }
+
+    /// Where the tab bar starts, in physical pixels.
+    pub fn tab_bar_left(&self) -> u32 {
+        self.grid.tab_bar_left()
+    }
+
+    /// The button that folds and unfolds the sidebar, in physical pixels.
+    pub fn sidebar_toggle_rect(&self) -> Option<[f32; 4]> {
+        self.grid.sidebar_toggle_rect()
+    }
+
     /// Where the entries of `count` windows and the `+` are in the sidebar.
     pub fn sidebar_layout(&self, count: usize) -> utrr_ui::Sidebar {
         self.grid.sidebar_layout_of(count)

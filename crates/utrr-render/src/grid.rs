@@ -4997,13 +4997,29 @@ mod gpu_tests {
             pixel(BACKGROUND),
             "a round corner"
         );
-        // The tab bar starts after the sidebar: the inactive tab is the zone, at its
-        // place moved 200 to the right.
+        // The button that folds the sidebar: a circle of the height of the tabs (56),
+        // 6 points (12) left of the line of the sidebar.
+        assert_eq!(
+            harness.grid.sidebar_toggle_rect(),
+            Some([200.0 - 12.0 - 56.0, 8.0, 56.0, 56.0])
+        );
+        let left = harness.grid.tab_bar_left();
+        assert_eq!(left, 200);
+        let toggle_border = palette::mix(BACKGROUND, FOREGROUND, 102);
+        assert_eq!(frame.at(132, 36), pixel(toggle_border), "the circle");
+        assert_eq!(frame.at(142, 36), pixel(BACKGROUND), "inside the circle");
+        // The window inside: an outline 28 × 22 in its middle, with its sidebar.
+        let icon_x = 132 + (56 - 28) / 2;
+        assert_eq!(frame.at(icon_x, 36), pixel(FOREGROUND), "its left side");
+        assert_eq!(frame.at(icon_x + 9, 36), pixel(FOREGROUND), "the line");
+        assert_eq!(frame.at(icon_x + 18, 36), pixel(BACKGROUND), "the window");
+        // The tab bar starts after it: the inactive tab is the zone, at its place moved
+        // that far to the right.
         let strip = utrr_ui::TabStrip::layout(
             2,
             0,
             utrr_ui::StripBar {
-                width: (harness.size.0 - 200) as f32,
+                width: (harness.size.0 - left) as f32,
                 height: harness.bar as f32,
                 cell: harness.metrics.width as f32,
                 scale: SCALE as f32,
@@ -5011,20 +5027,84 @@ mod gpu_tests {
             utrr_ui::StripOptions::default(),
         );
         let (x, y) = inside_tab(&strip, 1);
-        assert_eq!(frame.at(x + 200, y), pixel(bar_tint()));
+        assert_eq!(frame.at(x + left, y), pixel(bar_tint()));
         let (x, y) = inside_tab(&strip, 0);
-        assert_eq!(frame.at(x + 200, y), pixel(BACKGROUND), "the active tab");
+        assert_eq!(frame.at(x + left, y), pixel(BACKGROUND), "the active tab");
         // The line between the sidebar and the rest, top to bottom.
         let border = palette::mix(BACKGROUND, FOREGROUND, 102);
         for y in [0, harness.size.1 / 2, harness.size.1 - 1] {
-            assert_eq!(frame.at(199, y), pixel(border), "the line at {y}");
+            assert_eq!(frame.at(198, y), pixel(border), "the line at {y}");
         }
-        assert_eq!(frame.at(197, harness.size.1 / 2), pixel(BACKGROUND));
+        assert_eq!(frame.at(196, harness.size.1 / 2), pixel(BACKGROUND));
+        // The one along the bottom of the tab bar runs from it to the right edge, and
+        // not into the sidebar.
+        let bottom = harness.bar - 1;
+        for x in [198, 400, harness.size.0 - 1] {
+            assert_eq!(frame.at(x, bottom), pixel(border), "the line at {x}");
+        }
+        assert_eq!(frame.at(196, bottom), pixel(BACKGROUND), "the sidebar");
+        assert_eq!(
+            frame.at(400, harness.bar),
+            pixel(BACKGROUND),
+            "the terminal"
+        );
         snapshot("sidebar", &frame);
     }
 
     fn inside_tab(strip: &utrr_ui::TabStrip, index: usize) -> (u32, u32) {
         inside(strip, index)
+    }
+
+    #[test]
+    fn a_folded_sidebar_leaves_the_buttons_of_the_window_out_of_the_tab_bar() {
+        let Some(mut harness) = bar_harness(16, 60) else {
+            return;
+        };
+        harness.grid.set_title_buttons(78.0);
+        harness.grid.set_sidebar(&harness.queue, 200.0);
+        assert_eq!(harness.grid.tab_bar_left(), 400, "the sidebar is wider");
+        assert!(harness.grid.sidebar_toggle_rect().is_some());
+        harness.grid.set_sidebar(&harness.queue, 36.0);
+        assert_eq!(harness.grid.sidebar_width(), 72);
+        assert_eq!(
+            harness.grid.tab_bar_left(),
+            156,
+            "78 points at a scale of 2"
+        );
+        // Folded, there is no room for the button that folds it: it is gone.
+        assert_eq!(harness.grid.sidebar_toggle_rect(), None);
+        // The grid starts after the sidebar all the same.
+        assert_eq!(harness.grid.grid_origin().0, 72 + 16);
+        harness.grid.set_tab_bar(&["zsh"], 0);
+        let entries = [SidebarEntry {
+            folder: "dev".into(),
+            icon: SIDEBAR_ICON_COLORS[3],
+        }];
+        harness.grid.set_sidebar_entries(&entries, 0);
+        let frame = harness.frame();
+        // The line starts at the bottom of the tab bar, out of the way of the buttons,
+        // where it meets the one along that bottom.
+        let border = palette::mix(BACKGROUND, FOREGROUND, 102);
+        assert_eq!(frame.at(71, harness.bar / 2), pixel(BACKGROUND));
+        assert_eq!(frame.at(71, harness.bar - 2), pixel(border));
+        assert_eq!(frame.at(71, harness.bar + 4), pixel(border));
+        assert_eq!(frame.at(120, harness.bar - 1), pixel(border));
+        assert_eq!(frame.at(60, harness.bar - 1), pixel(BACKGROUND));
+        // The tab starts after the buttons: what is left of them in the row is clear.
+        assert_eq!(frame.at(120, harness.bar / 2), pixel(BACKGROUND));
+        // Folded, the entry is a square with its icon in the middle and no folder.
+        let layout = harness.grid.sidebar_layout_of(1);
+        let entry = layout.entries[0];
+        assert_eq!(entry.width, entry.height);
+        let icon = layout.icon(entry);
+        assert_eq!(
+            icon.x - entry.x,
+            entry.x + entry.width - (icon.x + icon.width)
+        );
+        snapshot("sidebar-folded", &frame);
+        harness.grid.set_title_buttons(0.0);
+        assert_eq!(harness.grid.tab_bar_left(), 72, "full screen: no buttons");
+        assert_eq!(harness.grid.sidebar_toggle_rect(), None, "nor room for it");
     }
 
     #[test]
@@ -5125,9 +5205,13 @@ mod gpu_tests {
         // The zone of the tabs is round as well: the corner of the bar is the terminal.
         assert_eq!(frame.at(0, 0), pixel(BACKGROUND));
         assert_eq!(
-            frame.at(harness.size.0 - 1, harness.bar - 1),
+            frame.at(harness.size.0 - 1, harness.bar - 3),
             pixel(BACKGROUND)
         );
+        // Along the bottom of the bar, the line of the borders, 1 point thick.
+        assert_eq!(frame.at(harness.size.0 - 1, harness.bar - 1), pixel(border));
+        assert_eq!(frame.at(0, harness.bar - 2), pixel(border));
+        assert_eq!(frame.at(0, harness.bar - 3), pixel(BACKGROUND));
         assert_eq!(frame.at(left, 36), pixel(border), "the straight side");
         // The title of the active tab in the text color, the other one dimmer.
         let place = |index: usize| strip.tabs[index];
