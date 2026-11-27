@@ -75,7 +75,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H9.1 Lista de ventanas | [H9.1-window-list](H9.1-window-list/spec.md) | Verificada |
 | H9.2 Replegar la barra lateral | [H9.2-sidebar-collapse](H9.2-sidebar-collapse/spec.md) | Verificada |
 | H9.4 Gestión de ventanas | [H9.4-workspace-management](H9.4-workspace-management/spec.md) | Verificada |
-| H9.6 Recordar el tamaño | [H9.6-remember-size](H9.6-remember-size/spec.md) | En curso |
+| H9.6 Recordar el tamaño | [H9.6-remember-size](H9.6-remember-size/spec.md) | Verificada |
 
 ### Estados
 

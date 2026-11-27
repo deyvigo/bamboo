@@ -7,4 +7,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `bamboo-app`: restaurar al arrancar y guardar al salir (R4 a R8)
 - [x] Documentación (R9)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación en la app
+- [x] Verificación en la app
