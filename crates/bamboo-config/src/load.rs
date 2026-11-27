@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
         let (config, warnings) = parse(
-            "keybind = cmd+shift+p=peek_sidebar\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=next_workspace\n\
+            "keybind = cmd+shift+p=peek_sidebar\nkeybind = ctrl+a>c=jump_to_prompt\n\
              keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1692,6 +1692,35 @@ mod tests {
             [
                 "line 1: `keybind`: `goto_tab` needs a tab number from 1, as in `goto_tab:3` in `cmd+j=goto_tab:0`",
                 "line 2: `keybind`: `next_tab` takes no argument in `cmd+k=next_tab:1`",
+            ]
+        );
+    }
+
+    // --- switching windows (H9.5: R1, R2) ---
+
+    #[test]
+    fn switching_windows_are_actions_like_any_other() {
+        let (config, warnings) = parse(
+            "keybind = ctrl+a>w=next_workspace\nkeybind = ctrl+a>q=previous_workspace\n\
+             keybind = ctrl+a>3=goto_workspace:3\nkeybind = cmd+ctrl+9=unbind\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            config.keybinds,
+            [
+                bind_of("ctrl+a>w=next_workspace"),
+                bind_of("ctrl+a>q=previous_workspace"),
+                bind_of("ctrl+a>3=goto_workspace:3"),
+                bind_of("cmd+ctrl+9=unbind"),
+            ]
+        );
+        let (_, warnings) =
+            parse("keybind = cmd+j=goto_workspace:0\nkeybind = cmd+k=next_workspace:1\n");
+        assert_eq!(
+            messages(&warnings),
+            [
+                "line 1: `keybind`: `goto_workspace` needs a window number from 1, as in `goto_workspace:3` in `cmd+j=goto_workspace:0`",
+                "line 2: `keybind`: `next_workspace` takes no argument in `cmd+k=next_workspace:1`",
             ]
         );
     }
