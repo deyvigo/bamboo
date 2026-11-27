@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bamboo_input::parse_keybind;
 
-use crate::{BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor};
+use crate::{BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor, WorkingDirectory};
 
 /// Whether a change to the key reaches a running Bamboo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,6 @@ pub(crate) const PENDING: &[&str] = &[
     "shell",
     "shell-args",
     "shell-integration",
-    "working-directory",
     "macos-option-as-alt",
 ];
 
@@ -847,6 +846,33 @@ pub(crate) static KEYS: &[Key] = &[
             vec![match config.background_blur {
                 0 => "false".to_string(),
                 blur => blur.to_string(),
+            }]
+        },
+    },
+    Key {
+        name: "working-directory",
+        description: "Where the shell of a new tab starts: `inherit` is the directory of the active tab, `home` the home directory. A new window of the sidebar, and the first tab, start where Bamboo was started, or in the home directory when that is `/`. A folder that does not exist falls back to the home directory.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "inherit, home or a path that starts with / or ~",
+        template: "working-directory = inherit",
+        apply: |config, value| {
+            config.working_directory = match value {
+                "inherit" => WorkingDirectory::Inherit,
+                "home" => WorkingDirectory::Home,
+                path if path.starts_with('/') || path == "~" || path.starts_with("~/") => {
+                    WorkingDirectory::Path(path.into())
+                }
+                _ => return Err(Invalid),
+            };
+            Ok(())
+        },
+        reset: |config| config.working_directory = WorkingDirectory::default(),
+        show: |config| {
+            vec![match &config.working_directory {
+                WorkingDirectory::Inherit => "inherit".to_string(),
+                WorkingDirectory::Home => "home".to_string(),
+                WorkingDirectory::Path(path) => path.display().to_string(),
             }]
         },
     },

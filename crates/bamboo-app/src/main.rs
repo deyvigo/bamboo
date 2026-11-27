@@ -7,6 +7,7 @@ mod clipboard;
 mod closing;
 mod commands;
 mod dialog;
+mod directory;
 mod menu;
 mod notices;
 mod paste;

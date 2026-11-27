@@ -2,7 +2,7 @@
 //! one; the window draws the one of the active tab.
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -54,12 +54,13 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the user's shell in a terminal of `grid` cells set up from `settings`, each
-    /// cell being `cell` pixels. Its output and its end are sent to the event loop with
-    /// `id`.
+    /// Starts the user's shell in `cwd` (`None` is Bamboo's own directory), in a terminal
+    /// of `grid` cells set up from `settings`, each cell being `cell` pixels. Its output
+    /// and its end are sent to the event loop with `id`.
     pub fn spawn(
         id: SessionId,
         settings: &Settings,
+        cwd: Option<PathBuf>,
         cell: (u32, u32),
         grid: (usize, usize),
         proxy: EventLoopProxy<UserEvent>,
@@ -72,6 +73,7 @@ impl Session {
 
         let mut options = SpawnOptions::default_shell();
         options.size = pty_size(grid.0, grid.1);
+        options.cwd = cwd;
         inject(&mut options);
         let shell = shell_label(&options.program);
 

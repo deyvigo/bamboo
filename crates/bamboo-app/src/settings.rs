@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bamboo_config::{
-    BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning,
+    BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, Warning, WorkingDirectory,
 };
 use bamboo_font::{Feature, Weights};
 use bamboo_input::{Keybinds, Platform};
@@ -70,6 +70,9 @@ pub struct Settings {
     pub tab_min_width: usize,
     /// How long the sidebar takes to fold or unfold (`sidebar-animation`).
     pub sidebar_animation: Duration,
+    /// Where the shell of a new tab starts; read when one opens, so a change needs no
+    /// action.
+    pub working_directory: WorkingDirectory,
 }
 
 fn rgb(color: bamboo_config::Color) -> Rgb {
@@ -318,6 +321,7 @@ impl Settings {
             },
             tab_min_width: config.tab_min_width as usize,
             sidebar_animation: config.sidebar_animation,
+            working_directory: config.working_directory.clone(),
         }
     }
 }
