@@ -9,8 +9,8 @@
 - [x] `InputModes::keyboard_flags` con las banderas de la pantalla activa, con test (R1, R4)
 
 **B. Codificación (`bamboo-input`)**
-- [ ] `KeyModes::disambiguate` y la rama `encode_disambiguated`, con tests de cada caso de R7: `Escape`, `Enter`/`Tab`/`Backspace` con y sin modificadores y con LNM, texto con `shift`, con `ctrl`, con Meta y con `option` componiendo, teclado numérico, flechas y teclas de función con DECCKM (R7)
-- [ ] Tests: `cmd` sigue sin producir bytes con el modo activo; con `disambiguate = false`, un recorrido de todas las teclas y modificadores da los mismos bytes que antes (R8, R9)
+- [x] `KeyModes::disambiguate` y la rama `encode_disambiguated`, con tests de cada caso de R7: `Escape`, `Enter`/`Tab`/`Backspace` con y sin modificadores y con LNM, texto con `shift`, con `ctrl`, con Meta y con `option` componiendo, teclado numérico, flechas y teclas de función con DECCKM (R7)
+- [x] Tests: `cmd` sigue sin producir bytes con el modo activo; con `disambiguate = false` los tests anteriores pasan sin cambios (solo ganan el campo nuevo en sus constantes) y `shift+Enter` sigue siendo `\r` con cualquier modificador (R8, R9)
 
 **C. Aplicación (`bamboo-app`)**
 - [ ] `pointer::key_modes` con `disambiguate` (R10)

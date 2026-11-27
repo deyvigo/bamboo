@@ -25,6 +25,8 @@ pub fn key_modes(modes: InputModes) -> KeyModes {
         cursor_keys: modes.cursor_keys,
         keypad: modes.keypad,
         newline: modes.newline,
+        // Turned on with the key without modifiers in `translate_key` (H3.5, phase C).
+        disambiguate: false,
     }
 }
 

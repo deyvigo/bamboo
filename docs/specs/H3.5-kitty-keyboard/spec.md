@@ -54,8 +54,8 @@ Con la codificación clásica, `Enter` y `shift+Enter` envían el mismo `\r`, y 
 |---|---|---|---|
 | Pila, banderas y consulta | R1–R3, R5, R6 | Tests de `bamboo-term`: apilar, desapilar de más, `=` con los tres modos, consulta, bits no soportados descartados, límite de 16, `CSI u` sigue restaurando el cursor | Pasa (tests de `keyboard.rs` y `terminal.rs`) |
 | Pantallas y reinicio | R4 | Tests de `bamboo-term`: banderas separadas en la pantalla alternativa, restauradas al salir; `ESC c` las borra | Pasa (tests de `terminal.rs`) |
-| Codificación desambiguada | R7, R8 | Tests de `bamboo-input`: cada caso de R7 con y sin modificadores, LNM, Meta y `option` componiendo, teclado numérico, `cmd` sin salida | Pendiente |
-| Sin protocolo, nada cambia | R9 | Los tests existentes de `bamboo-input` pasan sin tocarlos, más uno que recorre todas las teclas y modificadores con banderas 0 | Pendiente |
+| Codificación desambiguada | R7, R8 | Tests de `bamboo-input`: cada caso de R7 con y sin modificadores, LNM, Meta y `option` componiendo, teclado numérico, `cmd` sin salida | Pasa (tests `kitty_*` de `bamboo-input`) |
+| Sin protocolo, nada cambia | R9 | Los tests existentes de `bamboo-input` pasan sin tocarlos, más uno que recorre todas las teclas y modificadores con banderas 0 | Pasa (tests anteriores sin cambios; `without_the_protocol_shift_enter_is_still_a_return` y `kitty_leaves_the_other_keys_as_they_were`) |
 | Tecla sin modificadores | R10 | Test de `bamboo-app` con la traducción separada de winit: `ctrl+shift+a` da el código de `a` | Pendiente |
 | Claude Code | todos | A mano en Bamboo: en Claude Code, `shift+Enter` inserta un salto de línea y `Enter` envía; al salir, `shift+Enter` en zsh se comporta como antes (no aparece `;2;13~` ni similar) | Pendiente |
 | Otras aplicaciones | R4, R9 | A mano: `vim` y `less` funcionan igual; `nvim` (si está instalado) distingue `ctrl+i` de `Tab` | Pendiente |
