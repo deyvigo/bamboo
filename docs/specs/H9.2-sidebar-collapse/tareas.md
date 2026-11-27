@@ -9,4 +9,4 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `bamboo-app`: toggle, animación, arrastre, cursor, un solo resize (R6 a R10)
 - [x] Documentación (R11)
 - [x] `cargo fmt`, `clippy`, `test`
-- [ ] Verificación manual
+- [x] Verificación manual

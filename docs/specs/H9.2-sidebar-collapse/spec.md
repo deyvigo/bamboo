@@ -2,7 +2,7 @@
 
 Historia: [incremento-09-barra-lateral.md](../../historias/incremento-09-barra-lateral.md#h92-desplegar-y-ocultar-con-atajo)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 La barra lateral se repliega hasta quedarse en una columna de iconos y se despliega otra vez, con `toggle_sidebar` (`cmd+shift+b`) y con una animación suave. Además, la línea vertical que la separa del terminal se arrastra para darle cualquier ancho entre el mínimo (replegada) y el máximo (el ancho de [H9.1](../H9.1-window-list/spec.md)). Arrastrar el borde, que la historia ponía en H9.6, llega aquí; recordar el ancho entre sesiones se queda en H9.6.
@@ -18,7 +18,7 @@ La barra lateral se repliega hasta quedarse en una columna de iconos y se despli
 ## Requisitos
 **Anchos**
 - **R1** El ancho mínimo es el alto de la barra de pestañas (36 pt): una pestaña con su espacio hasta los bordes, de modo que replegada la barra es simétrica.
-- **R2** El ancho máximo es el de H9.1, 200 pt. La barra arranca desplegada, al máximo.
+- **R2** El ancho máximo es el de H9.1, 200 pt. La barra arranca replegada, al mínimo, y la ventana se abre con ese ancho más el del terminal; el primer `toggle_sidebar` la despliega al máximo.
 - **R3** El margen de las entradas y del `+` a los lados de la barra pasa de 6 a 4 pt, el mismo que hay de una pestaña a los bordes de su barra: replegada, cada entrada es un cuadrado de 28 pt con el icono en el centro.
 
 **Contenido**
@@ -46,16 +46,17 @@ La barra lateral se repliega hasta quedarse en una columna de iconos y se despli
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
 | `toggle_sidebar`, redefinible | R6 | Tests de los atajos por defecto y de su nombre | Hecho |
-| Animación según `sidebar-animation`; `0` instantáneo | R7 | Tests de la animación del ancho (curva, fin, invertir) y de la clave en la configuración. Manual | Tests en verde; manual pendiente |
+| Animación según `sidebar-animation`; `0` instantáneo | R7 | Tests de la animación del ancho (curva, fin, invertir) y de la clave en la configuración. Manual | Hecho |
 | El PTY se redimensiona una sola vez | R8, R9 | En la app con eventos sintéticos: replegar, desplegar y cada arrastre dejan un solo `terminal resized` en el registro (80 → 99 → 80 columnas; arrastrar a 120 pt, 89) | Hecho |
-| El foco sigue en el terminal | R8 | Manual | Pendiente |
-| Anchos y contenido | R1 a R5d | Tests de la disposición a ancho mínimo (cuadrados centrados, `+`) del botón `New Space`, del botón de replegar (posición y dibujo) y de GPU de la barra replegada y desplegada (reserva para los botones, líneas vertical y horizontal que se unen, sin carpeta). Manual: replegada y a mitad | Tests en verde; manual pendiente |
-| Arrastrar | R9, R10 | Tests de la zona de la línea, de los límites y de que solo cuenta donde se suelta. En la app: arrastrar a 120 pt, luego por debajo del mínimo, y desplegar vuelve a 120 pt | Tests en verde; manual pendiente |
+| El foco sigue en el terminal | R8 | Manual | Hecho |
+| Anchos y contenido | R1 a R5d | Tests de la disposición a ancho mínimo (cuadrados centrados, `+`) del botón `New Space`, del botón de replegar (posición y dibujo) y de GPU de la barra replegada y desplegada (reserva para los botones, líneas vertical y horizontal que se unen, sin carpeta). Manual: replegada y a mitad | Hecho |
+| Arrastrar | R9, R10 | Tests de la zona de la línea, de los límites y de que solo cuenta donde se suelta. En la app: arrastrar a 120 pt, luego por debajo del mínimo, y desplegar vuelve a 120 pt | Hecho |
 | Documentación | R11 | `interfaz.md`, `atajos.md`, `configuracion.md`, tabla de specs | Hecho |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Hecho |
 
 ## Decisiones
 1. **Replegar en vez de ocultar**, como pidió el usuario: replegada se siguen viendo las ventanas por su icono.
 2. **Arrastrar el borde llega con H9.2**, porque los dos cambian el mismo ancho y comparten la animación; H9.6 se queda con recordarlo.
 3. **Reservar el sitio de los botones** (R5): con 36 pt de barra los botones de la ventana taparían la primera pestaña.
 4. **Sin reflow por frame** (R8): las columnas cambian una vez, al final, como decía la historia.
+5. **Arranca replegada** (R2), como pidió el usuario tras usarla: deja más sitio al terminal, y las ventanas se siguen viendo por su icono.
