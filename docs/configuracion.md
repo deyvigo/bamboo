@@ -103,7 +103,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `shell` | ruta | `$SHELL` o `/bin/zsh` | Programa a ejecutar |
 | `shell-args` | lista | `-l` | Argumentos |
 | `shell-integration` | `auto` \| `zsh` \| `none` | `auto` | Ver [integracion-zsh.md](integracion-zsh.md) |
-| `working-directory` | `inherit` \| `home` \| ruta | `inherit` | Directorio de nuevas sesiones |
+| `working-directory` | `inherit` \| `home` \| ruta | `inherit` | Dónde empieza la shell de una pestaña nueva: `inherit` es el directorio de la pestaña activa (el último `OSC 7` local; si no hay, el de su shell según el sistema), `home` es `$HOME` y una ruta empieza por `/` o `~`. Una ventana nueva de la barra lateral y la primera pestaña no heredan: empiezan donde se lanzó Bamboo, o en `$HOME` si fue desde el Finder o el Dock (`/`). Si la carpeta no existe, `$HOME`. Se aplica al guardar ([H10.3](specs/H10.3-inherit-directory/spec.md)) |
 | `macos-option-as-alt` | `true` \| `left` \| `right` \| `false` | `false` | `option` como Meta; con `false` compone caracteres especiales |
 
 ### Historial y memoria

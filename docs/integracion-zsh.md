@@ -54,7 +54,11 @@ echo $BAMBOO_SHELL_INTEGRATION       # 1
 
 ## Hooks y secuencias emitidas
 
-Se registran en `precmd` y `preexec`:
+`bamboo.zsh` añade sus funciones a `precmd_functions` y `chpwd_functions` (sin `add-zsh-hook`). Hoy emite:
+
+- `OSC 7 ; file://$HOST<ruta> ST` antes de cada prompt y, desde el primero, en cada `cd`. La ruta va codificada byte a byte (`%20`, `%3B`, `%C3%B1`). Mientras se cargan los archivos de arranque no emite nada, para que el *instant prompt* de p10k no avise ([H10.3](specs/H10.3-inherit-directory/spec.md)).
+
+Bamboo guarda el último directorio local de cada terminal; un `OSC 7` de otra máquina (`ssh`) no se hereda. La tabla completa, con lo que llega en H10.4 y H10.5:
 
 | Secuencia | Significado |
 |---|---|
