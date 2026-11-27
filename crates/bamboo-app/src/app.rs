@@ -2354,6 +2354,22 @@ impl Gui {
             Action::GotoTab(position) => {
                 self.activate_tab(self.tabs.index_at(usize::from(*position)));
             }
+            Action::JumpToPrompt(n) => {
+                if lock(&self.terminal).jump_to_prompt(i32::from(*n)) {
+                    self.window.request_redraw();
+                }
+            }
+            Action::SelectCommandOutput => {
+                // The row under the pointer, only while it is over the text.
+                let row = self
+                    .pointer_inside
+                    .then(|| self.cell_under_pointer())
+                    .flatten()
+                    .map(|(row, _)| row);
+                if lock(&self.terminal).select_command_output(row) {
+                    self.window.request_redraw();
+                }
+            }
             Action::Search | Action::OpenConfig => {
                 tracing::debug!(?action, "action not implemented yet");
             }

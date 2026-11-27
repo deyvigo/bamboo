@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
         let (config, warnings) = parse(
-            "keybind = cmd+shift+l=move_sidebar:left\nkeybind = ctrl+a>c=jump_to_prompt\n\
+            "keybind = cmd+shift+l=move_sidebar:left\nkeybind = ctrl+a>c=select_all\n\
              keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");

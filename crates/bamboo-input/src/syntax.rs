@@ -44,6 +44,8 @@ pub enum KeybindError {
     TabNumber,
     /// `goto_workspace` without a window number from 1 after the `:`.
     WorkspaceNumber,
+    /// `jump_to_prompt` without a number of prompts other than 0 after the `:`.
+    PromptCount,
     /// A `\` followed by something that is not an escape of the text.
     UnknownEscape(char),
     /// `\x` not followed by two hex digits.
@@ -74,6 +76,9 @@ impl fmt::Display for KeybindError {
             }
             Self::WorkspaceNumber => f.write_str(
                 "`goto_workspace` needs a window number from 1, as in `goto_workspace:3`",
+            ),
+            Self::PromptCount => f.write_str(
+                "`jump_to_prompt` needs a number of prompts other than 0, as in `jump_to_prompt:-1`",
             ),
             Self::UnknownEscape(ch) => write!(
                 f,
@@ -218,6 +223,11 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Scrolls back to the live screen (main screen only)",
     ),
     (
+        "select_command_output",
+        Action::SelectCommandOutput,
+        "Selects the output of the command under the pointer, or of the last one (main screen only)",
+    ),
+    (
         "search",
         Action::Search,
         "Searches the output (not available yet)",
@@ -266,6 +276,12 @@ const GOTO_WORKSPACE: (&str, &str) = (
     "Shows the window at position <n> in the sidebar, or the last one if there are fewer",
 );
 
+/// How `jump_to_prompt` is listed, with what it does.
+const JUMP_TO_PROMPT: (&str, &str) = (
+    "jump_to_prompt:<n>",
+    "Scrolls to the prompt <n> back (-1) or forward (+1), marked by the shell integration (main screen only)",
+);
+
 /// The actions a shortcut can have, with what they do, for `+list-actions`: those without
 /// an argument, with `goto_tab` after `previous_tab` and `goto_workspace` after
 /// `previous_workspace`, then `send_text` and `unbind`.
@@ -276,6 +292,7 @@ pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
             let goto = match action {
                 Action::PreviousTab => Some(GOTO_TAB),
                 Action::PreviousWorkspace => Some(GOTO_WORKSPACE),
+                Action::ScrollToBottom => Some(JUMP_TO_PROMPT),
                 _ => None,
             };
             std::iter::once((*name, *description)).chain(goto)
@@ -305,6 +322,7 @@ pub(crate) fn action_rank(action: &Action) -> usize {
     match action {
         Action::GotoTab(_) => 2 * place(&Action::PreviousTab) + 1,
         Action::GotoWorkspace(_) => 2 * place(&Action::PreviousWorkspace) + 1,
+        Action::JumpToPrompt(_) => 2 * place(&Action::ScrollToBottom) + 1,
         action => 2 * place(action),
     }
 }
@@ -315,7 +333,6 @@ const LATER_ACTIONS: &[&str] = &[
     "move_sidebar",
     "resize_sidebar",
     "select_all",
-    "jump_to_prompt",
     "toggle_background_opacity",
     "quit",
 ];
@@ -354,6 +371,13 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
         return Ok(Some(KeybindEntry::Directive(Directive::Bind(
             steps,
             Action::GotoWorkspace(n),
+        ))));
+    }
+    if lower == "jump_to_prompt" {
+        let n = parse_count(argument).ok_or(KeybindError::PromptCount)?;
+        return Ok(Some(KeybindEntry::Directive(Directive::Bind(
+            steps,
+            Action::JumpToPrompt(n),
         ))));
     }
     if lower == "send_text" {
@@ -423,6 +447,16 @@ fn parse_position(argument: Option<&str>, error: KeybindError) -> Result<u16, Ke
         .and_then(|text| text.parse::<u16>().ok())
         .filter(|&n| n >= 1)
         .ok_or(error)
+}
+
+/// The count of `jump_to_prompt:N`: an integer other than 0, with an optional sign.
+fn parse_count(argument: Option<&str>) -> Option<i16> {
+    let text = argument?.trim();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i16>().ok().filter(|&n| n != 0)
 }
 
 /// Reads the text of `send_text`, as it is written after the `:`, into the bytes it sends:
@@ -592,6 +626,9 @@ impl fmt::Display for Action {
         }
         if let Self::GotoWorkspace(n) = self {
             return write!(f, "goto_workspace:{n}");
+        }
+        if let Self::JumpToPrompt(n) = self {
+            return write!(f, "jump_to_prompt:{n:+}");
         }
         match ACTIONS.iter().find(|(_, action, _)| action == self) {
             Some((name, _, _)) => f.write_str(name),
@@ -792,7 +829,7 @@ mod tests {
         for text in [
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
-            "ctrl+a>c=jump_to_prompt",
+            "ctrl+a>c=select_all",
             "ctrl+a>b>c=resize_sidebar:+20",
         ] {
             assert_eq!(parse_keybind(text), Ok(None), "{text}");
@@ -1058,6 +1095,49 @@ mod tests {
     }
 
     #[test]
+    fn jump_to_prompt_reads_a_signed_count_and_writes_it_back() {
+        assert_eq!(bind("cmd+k=jump_to_prompt:-1").1, Action::JumpToPrompt(-1));
+        assert_eq!(bind("cmd+k=jump_to_prompt:+1").1, Action::JumpToPrompt(1));
+        assert_eq!(bind("cmd+k=jump_to_prompt: 3 ").1, Action::JumpToPrompt(3));
+        assert_eq!(
+            bind("cmd+k=JUMP_TO_PROMPT:-12").1,
+            Action::JumpToPrompt(-12)
+        );
+        assert_eq!(Action::JumpToPrompt(-1).to_string(), "jump_to_prompt:-1");
+        assert_eq!(Action::JumpToPrompt(2).to_string(), "jump_to_prompt:+2");
+        for wrong in [
+            "cmd+k=jump_to_prompt",
+            "cmd+k=jump_to_prompt:",
+            "cmd+k=jump_to_prompt:0",
+            "cmd+k=jump_to_prompt:-0",
+            "cmd+k=jump_to_prompt:x",
+            "cmd+k=jump_to_prompt:--1",
+            "cmd+k=jump_to_prompt:1.5",
+            "cmd+k=jump_to_prompt:40000",
+        ] {
+            assert_eq!(
+                parse_keybind(wrong).unwrap_err().to_string(),
+                "`jump_to_prompt` needs a number of prompts other than 0, as in `jump_to_prompt:-1`",
+                "{wrong}"
+            );
+        }
+        assert_eq!(
+            bind("cmd+shift+a=select_command_output").1,
+            Action::SelectCommandOutput
+        );
+        assert!(Action::JumpToPrompt(1).main_screen_only());
+        assert!(Action::SelectCommandOutput.main_screen_only());
+    }
+
+    #[test]
+    fn jump_to_prompt_is_listed_after_scroll_to_bottom() {
+        let names: Vec<&str> = actions().map(|(name, _)| name).collect();
+        let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
+        assert_eq!(at("jump_to_prompt:<n>"), at("scroll_to_bottom") + 1);
+        assert_eq!(at("select_command_output"), at("jump_to_prompt:<n>") + 1);
+    }
+
+    #[test]
     fn goto_tab_is_listed_right_after_previous_tab() {
         let listed: Vec<&str> = actions().map(|(name, _)| name).collect();
         let at = |name: &str| listed.iter().position(|listed| *listed == name).unwrap();
@@ -1154,7 +1234,7 @@ mod tests {
     #[test]
     fn every_action_has_a_description_and_reads_back_from_its_name() {
         let listed: Vec<(&str, &str)> = actions().collect();
-        assert_eq!(listed.len(), ACTIONS.len() + 4);
+        assert_eq!(listed.len(), ACTIONS.len() + 5);
         for (name, description) in &listed {
             assert!(!description.is_empty(), "{name}");
             assert!(!description.ends_with('.'), "{name}");
