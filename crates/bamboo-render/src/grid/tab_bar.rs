@@ -164,6 +164,8 @@ pub struct SidebarEntry {
     pub label: String,
     /// The color of its square icon, one of [`SIDEBAR_ICON_COLORS`].
     pub icon: Rgb,
+    /// It has the line of activity: a tab of it wrote something while it was not shown.
+    pub activity: bool,
 }
 
 /// The colors the icon of a window of the sidebar is picked from.
@@ -743,6 +745,8 @@ struct SidebarMetrics {
     /// Where that line starts: 0, or the bottom of the tab bar when the buttons of the
     /// window stand where it would be.
     line_top: f32,
+    /// The width and the color of the line of activity of an entry.
+    activity: (f32, u32),
 }
 
 /// The button that folds the sidebar: the icon of a window with its sidebar, a rounded
@@ -814,6 +818,7 @@ fn sidebar_shapes(
         size,
         edge,
         line_top,
+        activity,
     } = metrics;
     let mut shapes = Vec::new();
     if size.0 > 0.0 && size.1 > line_top {
@@ -867,6 +872,19 @@ fn sidebar_shapes(
         };
         shapes.push(Shape::Rows(Some(shown)));
         shapes.push(card(rect, fill, border));
+        if entry.activity {
+            // Down the right edge, over the line that parts the sidebar from the
+            // terminal, as tall as the card; the cards end before it.
+            let (width, color) = activity;
+            let x = size.0 - width;
+            shapes.push(Shape::Rect(RectShape {
+                rect: [x, rect.y, width, rect.height],
+                clip: Range::new(x, size.0),
+                fill: color,
+                border: 0,
+                radius: 0.0,
+            }));
+        }
         if fade <= 0.0 {
             continue;
         }
@@ -1980,6 +1998,10 @@ impl GridRenderer {
                 } else {
                     0.0
                 },
+                activity: (
+                    activity_line_height(f64::from(size.scale)) as f32,
+                    content.activity_color,
+                ),
             },
         ));
         if let Some(rect) = toggle {
@@ -2300,6 +2322,7 @@ mod tests {
         size: (200.0, 600.0),
         edge: 1.0,
         line_top: 0.0,
+        activity: (2.0, ACTIVITY),
     };
 
     /// A bar 1000 pixels wide and 36 tall, cells of 10 × 16 at a scale of 1.
@@ -2717,6 +2740,7 @@ mod tests {
             .map(|index| SidebarEntry {
                 label: format!("w{index}"),
                 icon: SIDEBAR_ICON_COLORS[index % SIDEBAR_ICON_COLORS.len()],
+                activity: false,
             })
             .collect();
         (sidebar, entries)
@@ -2823,6 +2847,64 @@ mod tests {
         assert!(field.bold);
     }
 
+    /// The lines of activity in `shapes`, with the rows each is cut to.
+    fn activity_lines(shapes: &[Shape]) -> Vec<([f32; 4], Option<Range>)> {
+        let mut rows = None;
+        let mut lines = Vec::new();
+        for shape in shapes {
+            match shape {
+                Shape::Rows(cut) => rows = *cut,
+                Shape::Rect(rect) if rect.fill == ACTIVITY => lines.push((rect.rect, rows)),
+                _ => {}
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn a_marked_entry_has_a_line_over_the_edge_as_tall_as_its_card() {
+        let (sidebar, mut entries) = crowded_sidebar(0.0);
+        let shapes = |entries: &[SidebarEntry]| {
+            sidebar_shapes(&sidebar, entries, 29, None, None, COLORS, TEST_METRICS)
+        };
+        assert!(
+            activity_lines(&shapes(&entries)).is_empty(),
+            "no marks, no line"
+        );
+        entries[1].activity = true;
+        let lines = activity_lines(&shapes(&entries));
+        let card = sidebar.entries[1];
+        // 2 wide, at the right edge of the sidebar (200), over the line of 1 at 199.
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].0, [198.0, card.y, 2.0, card.height]);
+        assert_eq!(lines[0].1, Some(sidebar.places[1].visible));
+        // Opaque, and to the right of every card.
+        assert!(
+            sidebar
+                .entries
+                .iter()
+                .all(|entry| entry.x + entry.width <= 198.0)
+        );
+    }
+
+    #[test]
+    fn the_line_of_an_entry_in_a_stack_is_cut_to_what_shows() {
+        // Scrolled to the end, the first entries are in the stack at the top.
+        let (sidebar, mut entries) = crowded_sidebar(10_000.0);
+        let stacked = (0..29)
+            .find(|&index| {
+                let place = sidebar.places[index];
+                !place.visible.is_empty()
+                    && place.visible.width() < sidebar.entries[index].height - 0.01
+            })
+            .expect("an entry partly shown");
+        entries[stacked].activity = true;
+        let shapes = sidebar_shapes(&sidebar, &entries, 29, None, None, COLORS, TEST_METRICS);
+        let lines = activity_lines(&shapes);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].1, Some(sidebar.places[stacked].visible));
+    }
+
     #[test]
     fn the_sidebar_draws_cards_with_the_folder_and_a_plus() {
         let sidebar = Sidebar::layout(
@@ -2841,10 +2923,12 @@ mod tests {
             SidebarEntry {
                 label: "~".into(),
                 icon: SIDEBAR_ICON_COLORS[5],
+                activity: false,
             },
             SidebarEntry {
                 label: "ondesanmarcos".into(),
                 icon: SIDEBAR_ICON_COLORS[2],
+                activity: false,
             },
         ];
         let shapes = sidebar_shapes(
@@ -2997,6 +3081,7 @@ mod tests {
         let entries = [SidebarEntry {
             label: "a".repeat(60),
             icon: SIDEBAR_ICON_COLORS[0],
+            activity: false,
         }];
         let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
         // The letter first, then the name: from 32 to 196 − 6 = 190, 158 / 9 = 17 cells,
@@ -3031,10 +3116,12 @@ mod tests {
             SidebarEntry {
                 label: "~".into(),
                 icon: SIDEBAR_ICON_COLORS[5],
+                activity: false,
             },
             SidebarEntry {
                 label: "web".into(),
                 icon: SIDEBAR_ICON_COLORS[2],
+                activity: false,
             },
         ];
         let shapes_with = |edit| {
@@ -3115,6 +3202,7 @@ mod tests {
         let entries = [SidebarEntry {
             label: "servidor".into(),
             icon: SIDEBAR_ICON_COLORS[5],
+            activity: false,
         }];
         let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
         let texts: Vec<(String, bool)> = shapes

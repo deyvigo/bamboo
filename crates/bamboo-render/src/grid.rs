@@ -4994,10 +4994,12 @@ mod gpu_tests {
             SidebarEntry {
                 label: "~".into(),
                 icon: SIDEBAR_ICON_COLORS[5],
+                activity: false,
             },
             SidebarEntry {
                 label: "dev".into(),
                 icon: SIDEBAR_ICON_COLORS[3],
+                activity: false,
             },
         ];
         harness.grid.set_sidebar_entries(&entries, 0);
@@ -5110,6 +5112,7 @@ mod gpu_tests {
         let entries = [SidebarEntry {
             label: "dev".into(),
             icon: SIDEBAR_ICON_COLORS[3],
+            activity: false,
         }];
         harness.grid.set_sidebar_entries(&entries, 0);
         let origin = harness.grid.grid_origin();
@@ -5156,6 +5159,7 @@ mod gpu_tests {
             .map(|index| SidebarEntry {
                 label: format!("w{index}"),
                 icon: SIDEBAR_ICON_COLORS[3],
+                activity: false,
             })
             .collect();
         harness.grid.set_sidebar_entries(&entries, 0);
@@ -5195,6 +5199,7 @@ mod gpu_tests {
         let entries = [SidebarEntry {
             label: "dev".into(),
             icon: SIDEBAR_ICON_COLORS[3],
+            activity: false,
         }];
         harness.grid.set_sidebar_entries(&entries, 0);
         let frame = harness.frame();
