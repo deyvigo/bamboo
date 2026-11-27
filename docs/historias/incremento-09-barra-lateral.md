@@ -19,6 +19,7 @@ Como usuario, quiero desplegar y ocultar la barra lateral con un atajo de teclad
 - **CA**: la animación sigue `sidebar-animation`; con `0` es instantáneo.
 - **CA**: el PTY se redimensiona una sola vez, al terminar la animación.
 - **CA**: el foco de teclado permanece en el terminal.
+- **CA**: replegada, la barra se queda en una columna de iconos tan ancha como alta es la barra de pestañas; la línea vertical se arrastra entre ese mínimo y el ancho de H9.1 (adelantado de H9.6, ver [H9.2](../specs/H9.2-sidebar-collapse/spec.md)).
 
 ### H9.3 Lado configurable
 Como usuario, quiero elegir en qué lado aparece la barra y cambiarlo en caliente.
@@ -37,7 +38,7 @@ Como usuario, quiero navegar entre ventanas solo con el teclado.
 
 ### H9.6 Ancho
 Como usuario, quiero redimensionar la barra arrastrando su borde.
-- **CA**: el ancho se recuerda entre sesiones y respeta límites mínimo y máximo.
+- **CA**: el ancho se recuerda entre sesiones. Los límites y el arrastre llegan con [H9.2](../specs/H9.2-sidebar-collapse/spec.md).
 
 ### H9.7 Asomar
 Como usuario, quiero asomar la barra oculta sin redimensionar el terminal.
