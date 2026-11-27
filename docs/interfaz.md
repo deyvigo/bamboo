@@ -39,7 +39,8 @@ Cada entrada es una **ventana** (espacio de trabajo) que agrupa sus propias pest
 - **Animación**: `sidebar-animation` (`0` la desactiva). El terminal se redimensiona **una sola vez** al terminar la animación; no hay reflow por frame.
 - **Foco**: al mostrar u ocultar la barra, el foco de teclado permanece en el terminal.
 - **Asomar**: `peek_sidebar` mantenido pulsado muestra la barra superpuesta sin redimensionar el terminal; desaparece al soltar o al elegir una ventana.
-- **Gestión**: crear, renombrar, reordenar y cerrar ventanas con botón `+`, menú contextual y atajos (`new_workspace`, `next_workspace`, `previous_workspace`, `goto_workspace:N`).
+- **Gestión**: crear, renombrar, reordenar y cerrar ventanas con botón `+`, menú contextual y atajos (`new_workspace`, `close_workspace`, `rename_workspace`).
+- **Navegación con teclado** ([H9.5](specs/H9.5-workspace-navigation/spec.md)): `next_workspace` (`cmd+alt+down`) y `previous_workspace` (`cmd+alt+up`) recorren las ventanas dando la vuelta; `goto_workspace:N` (`cmd+ctrl+1` … `cmd+ctrl+9`) va a la `N`, o a la última si hay menos.
 
 ## Estado persistente
 
