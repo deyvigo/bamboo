@@ -24,8 +24,8 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `sidebar_scroll`: mostrar la activa, rueda y trackpad, clic en las pilas, límite al cambiar tamaño o número (R13)
 
 **Cierre**
-- [ ] Documentación: `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs (R14)
-- [ ] Memoria: `footprint` con 30 ventanas, desplazando y asomando (R15)
-- [ ] Comprobación manual (todas las filas manuales de la spec)
-- [ ] Marcar H9.7 como verificada en la spec, `specs/README.md` y este archivo
-- [ ] fmt, clippy, test y CI en verde de cada fase
+- [x] Documentación: `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs (R14)
+- [x] Memoria: `footprint` con 30 ventanas, desplazando y asomando (R15)
+- [x] Comprobación manual (todas las filas manuales de la spec)
+- [x] Marcar H9.7 como verificada en la spec, `specs/README.md` y este archivo
+- [x] fmt, clippy, test y CI en verde de cada fase

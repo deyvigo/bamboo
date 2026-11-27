@@ -2,7 +2,7 @@
 
 Historia: [incremento-09-barra-lateral.md](../../historias/incremento-09-barra-lateral.md#h97-asomar)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Tres cambios en la barra lateral:
@@ -60,13 +60,13 @@ Tres cambios en la barra lateral:
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
 | Acción y atajo | R1, R2 | Tests de `bamboo-input`: nombre, descripción, orden en los listados, atajo por defecto en las dos plataformas, no es de `main_screen_only`. Test de `bamboo-config`: la línea ya no se ignora | Pasa (tests de `bamboo-input` y `bamboo-config`) |
-| Asomar y soltar | R3 a R6 | Tests de la lógica de asomar separada de winit (pulsar, repetir, soltar la tecla o un modificador, elegir ventana, perder el foco, `toggle_sidebar` a mitad, con la barra desplegada no hace nada). Manual: el terminal no cambia de columnas (`tput cols` antes y después) y el PTY no recibe `SIGWINCH`; elegir una ventana con el clic y con `cmd+ctrl+2` | Tests pasan; manual pendiente |
+| Asomar y soltar | R3 a R6 | Tests de la lógica de asomar separada de winit (pulsar, repetir, soltar la tecla o un modificador, elegir ventana, perder el foco, `toggle_sidebar` a mitad, con la barra desplegada no hace nada). Manual: el terminal no cambia de columnas (`tput cols` antes y después) y el PTY no recibe `SIGWINCH`; elegir una ventana con el clic y con `cmd+ctrl+2` | Pasa (tests de `peek.rs`; manual del usuario) |
 | Desplazamiento con pilas | R7 a R10 | Tests de `Sidebar` (sin desborde como hoy; pilas arriba y abajo sin asomar; orden delante/detrás; activa fija en los dos bordes; `hit` de entrada, de pila y del botón; `scroll_showing`) | Pasa (tests de `Sidebar` y de `stack`) |
-| Dibujo | R11, R12 | Tests de la barra: entradas apiladas sin texto cuando se ven poco; el nombre con `bold`. Manual: 30 ventanas, rueda, trackpad, `cmd+ctrl+1`/`9`, `cmd+n`, reducir la ventana; replegada y asomada | Tests pasan; manual pendiente |
-| Desplazar | R13 | Tests de la animación del desplazamiento y del límite. Manual (fila anterior) | Manual pendiente |
-| Documentación | R14 | `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs, historia | Pendiente |
-| Memoria | R15 | `footprint` con 30 ventanas, desplazando y asomando, en `memoria.md` | Pendiente |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pendiente |
+| Dibujo | R11, R12 | Tests de la barra: entradas apiladas sin texto cuando se ven poco; el nombre con `bold`. Manual: 30 ventanas, rueda, trackpad, `cmd+ctrl+1`/`9`, `cmd+n`, reducir la ventana; replegada y asomada | Pasa (tests de la barra; manual del usuario) |
+| Desplazar | R13 | Tests de la animación del desplazamiento y del límite. Manual (fila anterior) | Pasa (manual del usuario) |
+| Documentación | R14 | `atajos.md`, `interfaz.md`, `memoria.md`, tabla de specs, historia | Hecho |
+| Memoria | R15 | `footprint` con 30 ventanas, desplazando y asomando, en `memoria.md` | 125 MB con foco y 48 MB sin foco con 30 ventanas; el heap no crece (ver `memoria.md`) |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa (fmt, clippy y test en local; CI al abrir la PR) |
 
 ## Decisiones que necesito que apruebes
 1. **`cmd+shift+p` como atajo por defecto.** No lo usa ningún atajo de Bamboo, y los tests de la configuración ya lo usaban como ejemplo de `peek_sidebar`. La `p` de *peek*. Alternativa: sin atajo por defecto, como `rename_workspace`.

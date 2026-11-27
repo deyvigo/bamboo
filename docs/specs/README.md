@@ -78,7 +78,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H9.4 Gestión de ventanas | [H9.4-workspace-management](H9.4-workspace-management/spec.md) | Verificada |
 | H9.5 Navegación con teclado | [H9.5-workspace-navigation](H9.5-workspace-navigation/spec.md) | Verificada |
 | H9.6 Recordar el tamaño | [H9.6-remember-size](H9.6-remember-size/spec.md) | Verificada |
-| H9.7 Asomar la barra lateral | [H9.7-peek-sidebar](H9.7-peek-sidebar/spec.md) | En curso |
+| H9.7 Asomar la barra lateral | [H9.7-peek-sidebar](H9.7-peek-sidebar/spec.md) | Verificada |
 
 ### Estados
 
