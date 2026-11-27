@@ -5066,6 +5066,75 @@ mod gpu_tests {
     }
 
     #[test]
+    fn a_peeking_sidebar_is_drawn_over_the_terminal_without_moving_it() {
+        let Some(mut harness) = bar_harness(16, 60) else {
+            return;
+        };
+        harness.grid.set_sidebar(&harness.queue, 36.0);
+        harness.grid.set_tab_bar(&["zsh"], 0);
+        let entries = [SidebarEntry {
+            label: "dev".into(),
+            icon: SIDEBAR_ICON_COLORS[3],
+        }];
+        harness.grid.set_sidebar_entries(&entries, 0);
+        let origin = harness.grid.grid_origin();
+        let left = harness.grid.tab_bar_left();
+        harness.frame();
+        harness.grid.set_sidebar_overlay(Some(200.0));
+        assert!(!harness.grid.force_all, "the grid is not drawn again");
+        assert_eq!(
+            harness.grid.sidebar_width(),
+            72,
+            "it still moves the grid 72"
+        );
+        assert_eq!(harness.grid.sidebar_drawn_width(), 400);
+        assert_eq!(harness.grid.grid_origin(), origin);
+        assert_eq!(harness.grid.tab_bar_left(), left);
+        // Its entries, its button and the clicks are placed in the width it is drawn with.
+        let layout = harness.grid.sidebar_layout_of(1);
+        assert!(layout.entries[0].width > layout.entries[0].height);
+        assert!(harness.grid.sidebar_label_cells() >= 3, "room for a name");
+        assert!(harness.grid.sidebar_toggle_rect().is_some());
+        let frame = harness.frame();
+        let border = palette::mix(BACKGROUND, FOREGROUND, 102);
+        let middle = harness.bar + 200;
+        assert_eq!(frame.at(399, middle), pixel(border), "its line, at 400");
+        assert_eq!(
+            frame.at(71, middle),
+            pixel(BACKGROUND),
+            "not the folded one"
+        );
+        harness.grid.set_sidebar_overlay(None);
+        assert_eq!(harness.grid.sidebar_drawn_width(), 72);
+        let frame = harness.frame();
+        assert_eq!(frame.at(71, middle), pixel(border));
+        assert_eq!(frame.at(399, middle), pixel(BACKGROUND));
+    }
+
+    #[test]
+    fn the_scroll_of_the_sidebar_moves_its_entries() {
+        let Some(mut harness) = bar_harness(16, 60) else {
+            return;
+        };
+        harness.grid.set_sidebar(&harness.queue, 200.0);
+        let entries: Vec<SidebarEntry> = (0..60)
+            .map(|index| SidebarEntry {
+                label: format!("w{index}"),
+                icon: SIDEBAR_ICON_COLORS[3],
+            })
+            .collect();
+        harness.grid.set_sidebar_entries(&entries, 0);
+        let before = harness.grid.sidebar_layout_of(60);
+        assert!(before.max_scroll > 0.0, "60 entries do not fit");
+        harness.grid.set_sidebar_scroll(before.step() * 2.0);
+        let after = harness.grid.sidebar_layout_of(60);
+        assert_eq!(after.scroll, before.step() * 2.0);
+        assert_eq!(after.entries[5].y, before.entries[3].y);
+        harness.grid.set_sidebar_scroll(1.0e6);
+        assert_eq!(harness.grid.sidebar_layout_of(60).scroll, before.max_scroll);
+    }
+
+    #[test]
     fn a_folded_sidebar_leaves_the_buttons_of_the_window_out_of_the_tab_bar() {
         let Some(mut harness) = bar_harness(16, 60) else {
             return;

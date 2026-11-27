@@ -13,10 +13,10 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] `PeekSidebar`, su lugar en los listados y `cmd+shift+p`, con tests; las líneas ya no se ignoran (R1, R2)
 
 **C. Dibujo (`bamboo-render`)**
-- [ ] `set_sidebar_scroll`, orden de dibujo y entradas apiladas que se desvanecen, con recorte vertical, con tests (R11)
-- [ ] Transiciones de H9.4 con el desplazamiento aplicado (R11)
-- [ ] Nombre y campo de renombrar en negrita, con test (R12)
-- [ ] `set_sidebar_overlay`: ancho dibujado separado del que aparta el terminal, fondo opaco, encima de todo, con tests (R3, R5)
+- [x] `set_sidebar_scroll`, orden de dibujo y entradas apiladas que se desvanecen, con recorte vertical, con tests (R11)
+- [x] Transiciones de H9.4 con el desplazamiento aplicado (R11)
+- [x] Nombre y campo de renombrar en negrita, con test (R12)
+- [x] `set_sidebar_overlay`: ancho dibujado separado del que aparta el terminal, fondo opaco, encima de todo, con tests (R3, R5)
 
 **D. Aplicación (`bamboo-app`)**
 - [ ] `peek.rs` con tests: pulsar, repetir, soltar la tecla o un modificador, terminar por ventana, foco o `toggle_sidebar` (R3 a R6)

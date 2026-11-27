@@ -46,8 +46,8 @@ pub fn scroll_showing(axis: Axis, index: usize) -> f32
 
 ## `bamboo-render`
 - **Desplazamiento.** `set_sidebar_scroll(f32)` guarda el valor que la disposición limita; `sidebar_layout_of` lo pasa a `Sidebar::layout` con la activa. `sidebar_shapes` dibuja en el orden de `back_to_front`.
-- **Entradas apiladas.** Como H8.8 R10: el texto y el icono se recortan al tramo visible (el recorte vertical se añade a `TextRun`/forma, hoy solo hay recorte horizontal), y su opacidad baja con la parte tapada. Si se ve menos de la mitad del icono, no se dibujan ni el icono ni el texto.
-- **Transiciones de H9.4.** Las posiciones de partida de las animaciones de reordenar, abrir y cerrar (`sidebar_drawn`) se guardan ya con el desplazamiento aplicado, así que una entrada se desliza desde donde se veía.
+- **Entradas apiladas.** Como H8.8 R10: la tarjeta, el icono y el texto se recortan al tramo visible, y la opacidad del icono y del texto baja con la parte tapada. Si se ve menos de la mitad del icono, solo queda la tarjeta recortada. El recorte vertical va en la instancia de la barra (`rows`, de 40 a 48 bytes, y en `bar.wgsl`); una forma `Shape::Rows(Option<Range>)` fija las filas de las formas que la siguen, para no tocar cada tipo de forma.
+- **Transiciones de H9.4.** Las posiciones de partida de las animaciones de reordenar, abrir y cerrar (`sidebar_drawn`) se guardan ya con el desplazamiento aplicado, así que una entrada se desliza desde donde se veía. Mientras se desliza, su tramo visible se mueve con ella.
 - **Negrita.** El `TextRun` del nombre y el del campo de renombrar pasan a `bold: true`. `bar_glyph_slot` ya pide la cara con el estilo que recibe; si la familia no tiene negrita, `Font` da la normal.
 - **Asomar.** Hoy un solo ancho (`sidebar_pt`) hace dos cosas: aparta el terminal y la barra de pestañas, y dice dónde se dibuja la barra lateral. Se separan:
   - `sidebar_pt` sigue apartando el terminal (el replegado mientras se asoma).
