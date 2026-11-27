@@ -36,12 +36,21 @@ Para ver qué secuencias ignora Bamboo, se arranca con `RUST_LOG=bamboo_term::un
 
 ## Inyección no intrusiva
 
-Con `shell-integration = auto` o `zsh`:
+Cuando la shell es zsh (el nombre de su ejecutable es `zsh`), Bamboo carga su integración sin tocar los archivos del usuario ([H10.2](specs/H10.2-zsh-injection/spec.md)):
 
-1. Bamboo guarda el valor real de `ZDOTDIR` del usuario en una variable propia.
-2. Apunta `ZDOTDIR` a `shell-integration/zsh/`.
-3. El `.zshenv` de ese directorio restaura el `ZDOTDIR` original, carga los archivos del usuario y registra los hooks.
-4. El `.zshrc` y los plugins del usuario se cargan **intactos y una sola vez**. Bamboo nunca modifica los archivos del usuario.
+1. Escribe los archivos de `shell-integration/zsh/` (`.zshenv` y `bamboo.zsh`, incluidos en el binario) en `$XDG_DATA_HOME/bamboo/shell-integration/zsh/`, o en `~/.local/share/bamboo/shell-integration/zsh/` si `XDG_DATA_HOME` no está. Solo los reescribe si faltan o han cambiado. Si no puede, zsh arranca sin integración y queda un aviso en el registro.
+2. Si el usuario tenía `ZDOTDIR`, guarda su valor en `BAMBOO_ZSH_ZDOTDIR` (aunque esté vacía), y apunta `ZDOTDIR` a esa carpeta.
+3. zsh lee el `.zshenv` de Bamboo, que devuelve `ZDOTDIR` a su valor (o la quita si no estaba), borra `BAMBOO_ZSH_ZDOTDIR` y carga el `.zshenv` del usuario. En shells interactivas carga después `bamboo.zsh`, que define `BAMBOO_SHELL_INTEGRATION` (sin exportar) y, más adelante, los hooks.
+4. zsh sigue por su cuenta con `.zprofile`, `.zshrc` y `.zlogin` del `ZDOTDIR` del usuario. Cada archivo se carga **intacto, una sola vez y en el orden de siempre**, y las zsh que se lancen dentro ya no ven la inyección. Bamboo nunca modifica los archivos del usuario.
+
+Un error en el `.zshenv` del usuario que corta el arranque (`${x?}`, un error de sintaxis) corta también la integración, igual que zsh se salta los demás archivos.
+
+Para comprobarlo dentro de Bamboo:
+
+```zsh
+echo ${ZDOTDIR-sin definir}           # el valor de siempre
+echo $BAMBOO_SHELL_INTEGRATION       # 1
+```
 
 ## Hooks y secuencias emitidas
 

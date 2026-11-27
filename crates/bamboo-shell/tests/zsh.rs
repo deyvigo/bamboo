@@ -1,0 +1,382 @@
+//! The injection run by the zsh of the system, in a temporary `HOME`: each case compares
+//! what zsh loads and leaves behind with and without Bamboo.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+use bamboo_shell::{install, zsh_env};
+
+const ZSH: &str = "/bin/zsh";
+const STARTUP: [&str; 4] = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
+
+/// Prints the variables the injection touches, telling unset from empty.
+const REPORT: &str = r#"print -r -- "ZDOTDIR=${ZDOTDIR-<unset>} ORIGINAL=${BAMBOO_ZSH_ZDOTDIR-<unset>} INTEGRATION=${BAMBOO_SHELL_INTEGRATION-<unset>}""#;
+
+fn has_zsh() -> bool {
+    let found = Path::new(ZSH).exists();
+    if !found {
+        eprintln!("skipped: {ZSH} not found");
+    }
+    found
+}
+
+/// A temporary `HOME`, a second folder of startup files and Bamboo's resources.
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir()
+            .join(format!("bamboo-zsh-{name}-{}", std::process::id()))
+            .canonicalize_or_self();
+        let _ = fs::remove_dir_all(&root);
+        for folder in ["home", "zdot"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+            for file in STARTUP {
+                let line = format!("print -r -- {folder}/{file} >> \"$LOG\"\n");
+                fs::write(root.join(folder).join(file), line).unwrap();
+            }
+        }
+        Self { root }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    fn zdot(&self) -> PathBuf {
+        self.root.join("zdot")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.root.join("log")
+    }
+
+    /// Adds `text` at the top of a startup file of `HOME`.
+    fn prepend(&self, file: &str, text: &str) {
+        let path = self.home().join(file);
+        let old = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{text}\n{old}")).unwrap();
+    }
+
+    /// Runs zsh with `args` and the user's `ZDOTDIR`, injected or not. Returns the files
+    /// it loaded, in order, and what it wrote.
+    fn run(&self, injected: bool, zdotdir: Option<&str>, args: &[&str]) -> Run {
+        let _ = fs::remove_file(self.log());
+        let mut command = Command::new(ZSH);
+        command
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .env("HOME", self.home())
+            .env("LOG", self.log())
+            .env("PATH", "/usr/bin:/bin");
+        if let Some(value) = zdotdir {
+            command.env("ZDOTDIR", value);
+        }
+        if injected {
+            let dir = install(&self.root.join("resources")).unwrap();
+            let injection = zsh_env(Path::new(ZSH), zdotdir.map(OsString::from), &dir).unwrap();
+            for name in &injection.remove {
+                command.env_remove(name);
+            }
+            command.envs(injection.set);
+        }
+        let output = command.output().unwrap();
+        Run {
+            loaded: fs::read_to_string(self.log()).unwrap_or_default(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+trait CanonicalizeOrSelf {
+    fn canonicalize_or_self(self) -> PathBuf;
+}
+
+impl CanonicalizeOrSelf for PathBuf {
+    /// `/var` is a link to `/private/var` on macOS; zsh shows the real path.
+    fn canonicalize_or_self(self) -> PathBuf {
+        let parent = self.parent().unwrap().canonicalize().unwrap();
+        parent.join(self.file_name().unwrap())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Run {
+    loaded: String,
+    stdout: String,
+    stderr: String,
+}
+
+/// `stdout` of an injected run, with the integration marked as loaded or not.
+fn with_integration(baseline: &str, loaded: bool) -> String {
+    let value = if loaded { "1" } else { "<unset>" };
+    baseline.replace("INTEGRATION=<unset>", &format!("INTEGRATION={value}"))
+}
+
+/// The ways of starting zsh and whether each is interactive.
+const MODES: [(&[&str], bool); 4] = [
+    (&["-l", "-i", "-c", REPORT], true),
+    (&["-i", "-c", REPORT], true),
+    (&["-l", "-c", REPORT], false),
+    (&["-c", REPORT], false),
+];
+
+#[test]
+fn the_user_files_load_once_and_zdotdir_comes_back() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("once");
+    let zdot = sandbox.zdot();
+    for zdotdir in [None, Some(""), Some(zdot.to_str().unwrap())] {
+        for (args, interactive) in MODES {
+            let plain = sandbox.run(false, zdotdir, args);
+            let injected = sandbox.run(true, zdotdir, args);
+            let case = format!("ZDOTDIR={zdotdir:?} args={:?}", &args[..args.len() - 1]);
+            assert!(
+                plain.stdout.contains("ORIGINAL=<unset>"),
+                "{case}: {plain:?}"
+            );
+            assert!(!plain.loaded.is_empty() || zdotdir == Some(""), "{case}");
+            assert_eq!(injected.loaded, plain.loaded, "{case}");
+            assert_eq!(
+                injected.stdout,
+                with_integration(&plain.stdout, interactive),
+                "{case}"
+            );
+            assert_eq!(injected.stderr, plain.stderr, "{case}");
+        }
+    }
+}
+
+#[test]
+fn every_startup_file_is_read_in_order() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("order");
+    let injected = sandbox.run(true, None, &["-l", "-i", "-c", REPORT]);
+    let expected: String = STARTUP
+        .iter()
+        .map(|file| format!("home/{file}\n"))
+        .collect();
+    assert_eq!(injected.loaded, expected);
+}
+
+#[test]
+fn a_zshenv_that_moves_zdotdir_is_followed() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("moves");
+    let zdot = sandbox.zdot();
+    sandbox.prepend(".zshenv", &format!("ZDOTDIR={}", zdot.display()));
+    for (args, _) in MODES {
+        let plain = sandbox.run(false, None, args);
+        let injected = sandbox.run(true, None, args);
+        assert!(plain.loaded.starts_with("home/.zshenv\n"), "{plain:?}");
+        assert_eq!(injected.loaded, plain.loaded, "{args:?}");
+    }
+    let injected = sandbox.run(true, None, &["-l", "-i", "-c", REPORT]);
+    assert!(injected.loaded.ends_with("zdot/.zshrc\nzdot/.zlogin\n"));
+}
+
+#[test]
+fn a_zshenv_that_returns_early_still_loads_the_integration() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("returns");
+    let path = sandbox.home().join(".zshenv");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{old}return 1\nprint -r -- never >> \"$LOG\"\n"),
+    )
+    .unwrap();
+    for (args, interactive) in MODES {
+        let plain = sandbox.run(false, None, args);
+        let injected = sandbox.run(true, None, args);
+        assert!(!plain.loaded.contains("never"), "{plain:?}");
+        assert_eq!(injected.loaded, plain.loaded, "{args:?}");
+        assert_eq!(
+            injected.stdout,
+            with_integration(&plain.stdout, interactive),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_zshenv_stops_the_startup_as_without_bamboo() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("broken");
+    let path = sandbox.home().join(".zshenv");
+    let old = fs::read_to_string(&path).unwrap();
+    // An error zsh does not recover from: the rest of the startup is skipped.
+    fs::write(
+        &path,
+        format!("{old}: ${{nope?broken}}\nprint -r -- never >> \"$LOG\"\n"),
+    )
+    .unwrap();
+    for (args, _) in MODES {
+        let plain = sandbox.run(false, None, args);
+        let injected = sandbox.run(true, None, args);
+        assert_eq!(plain.loaded, "home/.zshenv\n", "{plain:?}");
+        assert_eq!(injected, plain, "{args:?}");
+    }
+}
+
+#[test]
+fn the_shell_is_left_as_without_bamboo() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("same");
+    sandbox.prepend(
+        ".zshenv",
+        "setopt extended_glob\nuser_var=kept\nuser_fn() { :; }",
+    );
+    // Every parameter, option and function; `_` and the like change on each command.
+    let dump = r#"print -rl -- ${(ok)parameters:#(_|_bamboo_file|BAMBOO_SHELL_INTEGRATION)} ; print -rl -- ${(k)functions} ; setopt ; env | sort"#;
+    for (args, _) in MODES {
+        let mut args = args.to_vec();
+        *args.last_mut().unwrap() = dump;
+        let plain = sandbox.run(false, None, &args);
+        let injected = sandbox.run(true, None, &args);
+        assert!(plain.stdout.contains("user_var\n"), "{plain:?}");
+        assert!(plain.stdout.contains("user_fn\n"), "{plain:?}");
+        assert!(plain.stdout.contains("extendedglob\n"), "{plain:?}");
+        assert_eq!(injected, plain, "{args:?}");
+    }
+}
+
+#[test]
+fn aliases_and_functions_of_the_user_do_not_break_it() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("aliases");
+    let dir = install(&sandbox.root.join("resources")).unwrap();
+    // What a /etc/zshenv could define before Bamboo's .zshenv runs.
+    let hostile = sandbox.root.join("hostile.zsh");
+    fs::write(
+        &hostile,
+        "alias builtin=false source=false unset=false export=false typeset=false return=false\n\
+         unset() { false }\nexport() { false }\nsource() { false }\ntypeset() { false }\n",
+    )
+    .unwrap();
+    let script = format!(
+        "builtin source {hostile:?}\nBAMBOO_ZSH_ZDOTDIR=/elsewhere\nZDOTDIR=/injected\n\
+         'builtin' 'source' {:?}\n{REPORT}\n",
+        dir.join(".zshenv"),
+    );
+    let output = Command::new(ZSH)
+        .args(["-f", "-i", "-c", &script])
+        .env_clear()
+        .env("HOME", sandbox.home())
+        .env("LOG", sandbox.log())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout,
+        "ZDOTDIR=/elsewhere ORIGINAL=<unset> INTEGRATION=1\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_hooks_load_once() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("twice");
+    let dir = install(&sandbox.root.join("resources")).unwrap();
+    let file = dir.join("bamboo.zsh");
+    let script = format!(
+        "source {file:?}\nBAMBOO_SHELL_INTEGRATION=first\nsource {file:?}\n\
+         print -r -- $BAMBOO_SHELL_INTEGRATION ${{(t)BAMBOO_SHELL_INTEGRATION}}"
+    );
+    let output = Command::new(ZSH)
+        .args(["-f", "-c", &script])
+        .output()
+        .unwrap();
+    // Set once, and not exported.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "first scalar\n");
+}
+
+#[test]
+fn a_child_zsh_is_not_injected() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("child");
+    let child = format!(
+        "print -r -- --- >> \"$LOG\"; {ZSH} -i -c {}",
+        shell_quote(REPORT)
+    );
+    let injected = sandbox.run(true, None, &["-i", "-c", &child]);
+    assert_eq!(
+        injected.loaded,
+        "home/.zshenv\nhome/.zshrc\n---\nhome/.zshenv\nhome/.zshrc\n"
+    );
+    assert_eq!(
+        injected.stdout,
+        "ZDOTDIR=<unset> ORIGINAL=<unset> INTEGRATION=<unset>\n"
+    );
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Every file under `dir` with its content and time of change.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(snapshot(&path));
+        } else {
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            files.insert(path.clone(), (fs::read(&path).unwrap(), modified));
+        }
+    }
+    files
+}
+
+#[test]
+fn no_file_of_the_user_changes() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("untouched");
+    let zdot = sandbox.zdot();
+    let home_before = snapshot(&sandbox.home());
+    let zdot_before = snapshot(&zdot);
+    for zdotdir in [None, Some(zdot.to_str().unwrap())] {
+        for (args, _) in MODES {
+            sandbox.run(true, zdotdir, args);
+        }
+    }
+    assert_eq!(snapshot(&sandbox.home()), home_before);
+    assert_eq!(snapshot(&zdot), zdot_before);
+}

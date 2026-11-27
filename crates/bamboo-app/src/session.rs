@@ -72,6 +72,7 @@ impl Session {
 
         let mut options = SpawnOptions::default_shell();
         options.size = pty_size(grid.0, grid.1);
+        inject(&mut options);
         let shell = shell_label(&options.program);
 
         let reader_terminal = Arc::clone(&terminal);
@@ -185,6 +186,30 @@ pub fn configure(terminal: &mut Terminal, settings: &Settings) {
         color_bytes(settings.foreground),
         color_bytes(settings.background),
     );
+}
+
+/// Makes zsh load Bamboo's integration (`docs/integracion-zsh.md`). Any other shell, or a
+/// zsh whose integration cannot be put on disk, starts as it is.
+fn inject(options: &mut SpawnOptions) {
+    if !bamboo_shell::is_zsh(&options.program) {
+        return;
+    }
+    let Some(resources) = bamboo_shell::resources_dir() else {
+        tracing::warn!("zsh starts without Bamboo's integration: no HOME");
+        return;
+    };
+    let dir = match bamboo_shell::install(&resources) {
+        Ok(dir) => dir,
+        Err(error) => {
+            tracing::warn!(%error, dir = ?resources, "zsh starts without Bamboo's integration");
+            return;
+        }
+    };
+    let zdotdir = std::env::var_os("ZDOTDIR");
+    if let Some(injection) = bamboo_shell::zsh_env(&options.program, zdotdir, &dir) {
+        options.env.extend(injection.set);
+        options.env_remove.extend(injection.remove);
+    }
 }
 
 /// The name of the shell: its file name. It is the title of a tab until there is

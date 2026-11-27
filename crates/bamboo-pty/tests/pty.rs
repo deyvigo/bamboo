@@ -30,6 +30,7 @@ fn options(program: &str, args: &[&str]) -> SpawnOptions {
         program: PathBuf::from(program),
         args: args.iter().map(OsString::from).collect(),
         env: vec![("TERM".into(), "xterm-256color".into())],
+        env_remove: Vec::new(),
         size: Size::default(),
     }
 }
@@ -146,6 +147,20 @@ fn environment_identifies_bamboo() {
     session.send(b"echo \"$TERM:$TERM_PROGRAM\"\n");
     assert!(
         session.wait_for("xterm-256color:bamboo", 1),
+        "output: {}",
+        session.text()
+    );
+}
+
+#[test]
+fn removed_variables_do_not_reach_the_program() {
+    let mut spawn = options("/bin/sh", &[]);
+    // HOME is inherited from the test; TERM is removed and then set again.
+    spawn.env_remove = vec!["HOME".into(), "TERM".into()];
+    let mut session = Session::start(&spawn);
+    session.send(b"echo \"[${HOME-unset}:$TERM]\"\n");
+    assert!(
+        session.wait_for("[unset:xterm-256color]", 1),
         "output: {}",
         session.text()
     );

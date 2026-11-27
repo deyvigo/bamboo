@@ -127,6 +127,9 @@ impl Pty {
         )?;
 
         let mut command = Command::new(&options.program);
+        for name in &options.env_remove {
+            command.env_remove(name);
+        }
         command
             .args(&options.args)
             .envs(options.env.iter().map(|(k, v)| (k, v)))
