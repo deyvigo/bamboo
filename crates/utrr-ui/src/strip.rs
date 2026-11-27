@@ -14,7 +14,7 @@ pub const TAB_MIN_WIDTH_FLOOR: usize = 4;
 pub const TAB_MAX_WIDTH: usize = 24;
 /// How far the zone of the tabs, the tabs and the circle of the `+` are from the top and
 /// the bottom of the bar, in points: they are as tall as the bar less twice this.
-pub const BAR_INSET_PT: f32 = 2.0;
+pub const BAR_INSET_PT: f32 = 4.0;
 /// The room between the tabs and the circle of the `+`, in points.
 pub const NEW_TAB_GAP_PT: f32 = 2.0;
 /// The room left on each side of the bar, in points.
@@ -366,7 +366,7 @@ mod tests {
     fn bar(width: f32) -> StripBar {
         StripBar {
             width,
-            height: 32.0,
+            height: 36.0,
             cell: 10.0,
             scale: 1.0,
         }

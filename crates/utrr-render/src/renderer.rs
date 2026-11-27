@@ -165,6 +165,11 @@ impl Renderer {
         self.grid.set_tab_ids(ids);
     }
 
+    /// The next tabs appear in their places without gliding from the ones drawn now.
+    pub fn reset_tab_ids(&mut self) {
+        self.grid.reset_tab_ids();
+    }
+
     /// Whether the tabs are still gliding: the bar needs more frames.
     pub fn tab_bar_animating(&self) -> bool {
         self.grid.tab_bar_animating()
@@ -173,6 +178,32 @@ impl Renderer {
     /// The tab under the pointer, which shows its `×`, or `None`.
     pub fn set_tab_hover(&mut self, hover: Option<crate::TabHover>) {
         self.grid.set_tab_hover(hover);
+    }
+
+    /// The width of the sidebar in points; 0 is no sidebar. Fit the grid to the window
+    /// again after.
+    pub fn set_sidebar(&mut self, width_pt: f32) {
+        self.grid.set_sidebar(&self.queue, width_pt);
+    }
+
+    /// The width of the sidebar in physical pixels: 0 without one.
+    pub fn sidebar_width(&self) -> u32 {
+        self.grid.sidebar_width()
+    }
+
+    /// Where the entries of `count` windows and the `+` are in the sidebar.
+    pub fn sidebar_layout(&self, count: usize) -> utrr_ui::Sidebar {
+        self.grid.sidebar_layout_of(count)
+    }
+
+    /// The windows of the sidebar, in order, and which one is active.
+    pub fn set_sidebar_entries(&mut self, entries: &[crate::SidebarEntry], active: usize) {
+        self.grid.set_sidebar_entries(entries, active);
+    }
+
+    /// What of the sidebar is under the pointer.
+    pub fn set_sidebar_hover(&mut self, hover: Option<utrr_ui::SidebarHit>) {
+        self.grid.set_sidebar_hover(hover);
     }
 
     /// The colors and the opacity of the bar that the configuration sets.
@@ -307,6 +338,18 @@ impl Renderer {
     /// the current size and scale factor. The glyph atlas is built again.
     pub fn set_font(&mut self, font: Font) {
         self.grid.set_font(&self.device, &self.queue, font);
+    }
+
+    /// The font of the text of the tab bar and the sidebar, loaded at `size_pt`: its
+    /// size no longer follows the terminal's. Fit the grid to the window again after.
+    pub fn set_bar_font(&mut self, font: Font, size_pt: f32) {
+        self.grid
+            .set_bar_font(&self.device, &self.queue, font, size_pt);
+    }
+
+    /// The cell of the font of the bars.
+    pub fn bar_cell_metrics(&self) -> utrr_font::CellMetrics {
+        self.grid.bar_cell_metrics()
     }
 
     /// Changes the window padding, in points. The glyph atlas is not touched.
