@@ -42,9 +42,15 @@ ask "size  CSI 18 t" '\033[18t' "^[[8;$rows;${cols}t"
 ask "size  CSI 19 t" '\033[19t' "^[[9;$rows;${cols}t"
 ask "pixels  CSI 14 t" '\033[14t' '^[[4;' prefix
 ask "cell  CSI 16 t" '\033[16t' '^[[6;' prefix
-ask "OSC 10 ? (BEL)" '\033]10;?\007' '^[]10;rgb:c0c0/caca/f5f5^G'
-ask "OSC 11 ? (BEL)" '\033]11;?\007' '^[]11;rgb:1a1a/1b1b/2626^G'
-ask "OSC 11 ? (ST)" '\033]11;?\033\\' '^[]11;rgb:1a1a/1b1b/2626^[\'
+ask "OSC 10 ? (BEL)" '\033]10;?\007' '^[]10;rgb:' prefix
+ask "OSC 11 ? (BEL)" '\033]11;?\007' '^[]11;rgb:' prefix
+ask "OSC 11 ? (ST)" '\033]11;?\033\\' '^[]11;rgb:' prefix
+ask "DECRQM  ?7 (wrap, set)" '\033[?7$p' '^[[?7;1$y'
+ask "DECRQM  ?2026 (sync, reset)" '\033[?2026$p' '^[[?2026;2$y'
+ask "DECRQM  ?2026 while set" '\033[?2026h\033[?2026$p\033[?2026l' '^[[?2026;1$y'
+ask "DECRQM  ?9999 (unknown)" '\033[?9999$p' '^[[?9999;0$y'
+ask "DECRQM  20 (LNM, reset)" '\033[20$p' '^[[20;2$y'
 ask "no reply  CSI 1 c" '\033[1c' ''
 ask "no reply  CSI 22;0 t" '\033[22;0t' ''
 printf '\n14t and 16t depend on the window: the reply is the text area and the cell in pixels.\n'
+printf 'OSC 10 and 11 depend on the configuration: the reply is its foreground and background\n(c0c0/caca/f5f5 and 1a1a/1b1b/2626 with the default theme).\n'

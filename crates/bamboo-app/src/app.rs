@@ -50,6 +50,7 @@ use crate::settings::{
     window_title_with_fonts,
 };
 use crate::state::{self, SavedState};
+use crate::sync::SyncGate;
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -192,6 +193,10 @@ struct Gui {
     sidebar_revealed: Option<(usize, usize)>,
     /// Whether the folded sidebar peeks over the terminal, held by the shortcut.
     peek: Peek<PhysicalKey>,
+    /// Holds the content of the active terminal back during a synchronized update.
+    sync: SyncGate,
+    /// Whether the last frame kept the content of the terminal held back.
+    terminal_held: bool,
     /// The width the sidebar peeks with, gliding open and closed; `None` when it does not
     /// peek nor is closing.
     peek_width: Option<SidebarWidth>,
@@ -382,6 +387,8 @@ impl Gui {
             sidebar_scroll: BarScroll::default(),
             sidebar_revealed: None,
             peek: Peek::default(),
+            sync: SyncGate::default(),
+            terminal_held: false,
             peek_width: None,
             pressed_key: None,
             bar_hover: None,
@@ -529,6 +536,18 @@ impl Gui {
 
     /// Takes the brief notice away when its time is up. Gives when it runs out next, if
     /// there is one.
+    /// Draws the content held back by a synchronized update once its limit passes.
+    fn advance_sync(&mut self) -> Option<Instant> {
+        if !self.terminal_held {
+            return None;
+        }
+        let deadline = self.sync.deadline(Instant::now());
+        if deadline.is_none() {
+            self.window.request_redraw();
+        }
+        deadline
+    }
+
     fn advance_notice(&mut self) -> Option<Instant> {
         if self.notices.expire(Instant::now()) {
             self.refresh_notice();
@@ -675,6 +694,10 @@ impl Gui {
                     "terminal size changed by the program"
                 );
             }
+            let now = Instant::now();
+            self.sync.observe(terminal.synchronized(), now);
+            self.terminal_held = !self.sync.may_draw(now);
+            self.renderer.set_terminal_held(self.terminal_held);
             self.renderer.update(&mut terminal);
         }
         self.window.pre_present_notify();
@@ -1373,6 +1396,7 @@ impl Gui {
         session.resize(grid);
         session.activity = false;
         self.terminal = Arc::clone(&session.terminal);
+        self.sync.reset();
         if self.focused {
             report_focus(session, true);
         }
@@ -3068,6 +3092,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_sidebar(),
             gui.advance_sidebar_scroll(),
             gui.advance_peek(),
+            gui.advance_sync(),
         ]
         .into_iter()
         .flatten()

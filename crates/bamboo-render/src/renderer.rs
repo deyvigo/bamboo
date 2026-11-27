@@ -300,6 +300,13 @@ impl Renderer {
         self.grid.invalidate();
     }
 
+    /// Keeps the cells and the cursor of the terminal as they were drawn while `held`:
+    /// the program is in the middle of a synchronized update (`?2026`). The bars, the
+    /// notice and the animations are still drawn.
+    pub fn set_terminal_held(&mut self, held: bool) {
+        self.grid.set_held(held);
+    }
+
     /// Shows a notice at the bottom right of the window, over the grid, or takes it away
     /// with `None`. It is drawn on the next frame; the grid is not rebuilt.
     pub fn set_notice(&mut self, text: Option<&str>) {
