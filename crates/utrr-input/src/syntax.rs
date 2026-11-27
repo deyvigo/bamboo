@@ -152,6 +152,16 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Opens a new window in the sidebar, with a tab of its own",
     ),
     (
+        "close_workspace",
+        Action::CloseWorkspace,
+        "Closes the active window of the sidebar, asking first if a program is running",
+    ),
+    (
+        "rename_workspace",
+        Action::RenameWorkspace,
+        "Edits the name of the active window in the sidebar",
+    ),
+    (
         "toggle_sidebar",
         Action::ToggleSidebar,
         "Folds the sidebar to its column of icons, or unfolds it",
@@ -269,8 +279,6 @@ pub(crate) fn action_rank(action: &Action) -> usize {
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "close_workspace",
-    "rename_workspace",
     "next_workspace",
     "previous_workspace",
     "goto_workspace",
@@ -746,7 +754,7 @@ mod tests {
             "cmd+ctrl+1=goto_workspace:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
-            "ctrl+a>c=close_workspace",
+            "ctrl+a>c=next_workspace",
             "ctrl+a>b>c=goto_workspace:1",
         ] {
             assert_eq!(parse_keybind(text), Ok(None), "{text}");

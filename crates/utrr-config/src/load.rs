@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn actions_of_later_increments_and_sequences_are_accepted_and_do_nothing() {
         let (config, warnings) = parse(
-            "keybind = cmd+shift+p=peek_sidebar\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=close_workspace\n\
+            "keybind = cmd+shift+p=peek_sidebar\nkeybind = cmd+ctrl+1=goto_workspace:1\nkeybind = ctrl+a>c=next_workspace\n\
              keybind = cmd+q=quit\nkeybind-sequence-timeout = 500ms\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
