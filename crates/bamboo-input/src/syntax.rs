@@ -42,6 +42,8 @@ pub enum KeybindError {
     MissingText,
     /// `goto_tab` without a tab number from 1 after the `:`.
     TabNumber,
+    /// `goto_workspace` without a window number from 1 after the `:`.
+    WorkspaceNumber,
     /// A `\` followed by something that is not an escape of the text.
     UnknownEscape(char),
     /// `\x` not followed by two hex digits.
@@ -70,6 +72,9 @@ impl fmt::Display for KeybindError {
             Self::TabNumber => {
                 f.write_str("`goto_tab` needs a tab number from 1, as in `goto_tab:3`")
             }
+            Self::WorkspaceNumber => f.write_str(
+                "`goto_workspace` needs a window number from 1, as in `goto_workspace:3`",
+            ),
             Self::UnknownEscape(ch) => write!(
                 f,
                 "unknown escape `\\{ch}` in the text; use `\\xNN`, `\\n`, `\\r`, `\\t` or `\\\\`"
@@ -157,6 +162,16 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Closes the active window of the sidebar, asking first if a program is running",
     ),
     (
+        "next_workspace",
+        Action::NextWorkspace,
+        "Shows the window below in the sidebar, or the first one after the last",
+    ),
+    (
+        "previous_workspace",
+        Action::PreviousWorkspace,
+        "Shows the window above in the sidebar, or the last one before the first",
+    ),
+    (
         "rename_workspace",
         Action::RenameWorkspace,
         "Edits the name of the active window in the sidebar",
@@ -240,13 +255,24 @@ const GOTO_TAB: (&str, &str) = (
     "Shows the tab at position <n>, or the last one if there are fewer",
 );
 
+/// How `goto_workspace` is listed, with what it does.
+const GOTO_WORKSPACE: (&str, &str) = (
+    "goto_workspace:<n>",
+    "Shows the window at position <n> in the sidebar, or the last one if there are fewer",
+);
+
 /// The actions a shortcut can have, with what they do, for `+list-actions`: those without
-/// an argument, with `goto_tab` after `previous_tab`, then `send_text` and `unbind`.
+/// an argument, with `goto_tab` after `previous_tab` and `goto_workspace` after
+/// `previous_workspace`, then `send_text` and `unbind`.
 pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
     ACTIONS
         .iter()
         .flat_map(|(name, action, description)| {
-            let goto = (*action == Action::PreviousTab).then_some(GOTO_TAB);
+            let goto = match action {
+                Action::PreviousTab => Some(GOTO_TAB),
+                Action::PreviousWorkspace => Some(GOTO_WORKSPACE),
+                _ => None,
+            };
             std::iter::once((*name, *description)).chain(goto)
         })
         .chain([
@@ -262,7 +288,8 @@ pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// Where an action goes in the lists: twice its place in [`ACTIONS`], so that `goto_tab`
-/// fits right after `previous_tab`, and `send_text` after all of them.
+/// fits right after `previous_tab` (and `goto_workspace` after `previous_workspace`), and
+/// `send_text` after all of them.
 pub(crate) fn action_rank(action: &Action) -> usize {
     let place = |wanted: &Action| {
         ACTIONS
@@ -272,6 +299,7 @@ pub(crate) fn action_rank(action: &Action) -> usize {
     };
     match action {
         Action::GotoTab(_) => 2 * place(&Action::PreviousTab) + 1,
+        Action::GotoWorkspace(_) => 2 * place(&Action::PreviousWorkspace) + 1,
         action => 2 * place(action),
     }
 }
@@ -279,9 +307,6 @@ pub(crate) fn action_rank(action: &Action) -> usize {
 /// Actions of the design that come with later increments. A line that names one is
 /// accepted and does nothing, so a file written for the whole design does not warn.
 const LATER_ACTIONS: &[&str] = &[
-    "next_workspace",
-    "previous_workspace",
-    "goto_workspace",
     "peek_sidebar",
     "move_sidebar",
     "resize_sidebar",
@@ -314,10 +339,17 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
             .map(|()| Some(KeybindEntry::Directive(Directive::Unbind(steps))));
     }
     if lower == "goto_tab" {
-        let n = parse_tab_number(argument)?;
+        let n = parse_position(argument, KeybindError::TabNumber)?;
         return Ok(Some(KeybindEntry::Directive(Directive::Bind(
             steps,
             Action::GotoTab(n),
+        ))));
+    }
+    if lower == "goto_workspace" {
+        let n = parse_position(argument, KeybindError::WorkspaceNumber)?;
+        return Ok(Some(KeybindEntry::Directive(Directive::Bind(
+            steps,
+            Action::GotoWorkspace(n),
         ))));
     }
     if lower == "send_text" {
@@ -378,18 +410,19 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Reads the text of `send_text`, as it is written after the `:`, into the bytes it sends:
-/// `\xNN`, `\n`, `\r`, `\t` and `\\` are escapes and every other character is its UTF-8.
-/// The tab number of `goto_tab:N`: an integer from 1.
-fn parse_tab_number(argument: Option<&str>) -> Result<u16, KeybindError> {
+/// The position of `goto_tab:N` or `goto_workspace:N`: an integer from 1. Anything else
+/// is `error`.
+fn parse_position(argument: Option<&str>, error: KeybindError) -> Result<u16, KeybindError> {
     argument
         .map(str::trim)
         .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|text| text.parse::<u16>().ok())
         .filter(|&n| n >= 1)
-        .ok_or(KeybindError::TabNumber)
+        .ok_or(error)
 }
 
+/// Reads the text of `send_text`, as it is written after the `:`, into the bytes it sends:
+/// `\xNN`, `\n`, `\r`, `\t` and `\\` are escapes and every other character is its UTF-8.
 fn parse_text(text: &str) -> Result<Vec<u8>, KeybindError> {
     if text.is_empty() {
         return Err(KeybindError::MissingText);
@@ -552,6 +585,9 @@ impl fmt::Display for Action {
         }
         if let Self::GotoTab(n) = self {
             return write!(f, "goto_tab:{n}");
+        }
+        if let Self::GotoWorkspace(n) = self {
+            return write!(f, "goto_workspace:{n}");
         }
         match ACTIONS.iter().find(|(_, action, _)| action == self) {
             Some((name, _, _)) => f.write_str(name),
@@ -751,11 +787,10 @@ mod tests {
     fn what_comes_with_later_increments_is_accepted_and_ignored() {
         for text in [
             "cmd+shift+p=peek_sidebar",
-            "cmd+ctrl+1=goto_workspace:1",
             "cmd+shift+l=move_sidebar:toggle",
             "cmd+q=quit",
-            "ctrl+a>c=next_workspace",
-            "ctrl+a>b>c=goto_workspace:1",
+            "ctrl+a>c=jump_to_prompt",
+            "ctrl+a>b>c=resize_sidebar:+20",
         ] {
             assert_eq!(parse_keybind(text), Ok(None), "{text}");
         }
@@ -1028,12 +1063,82 @@ mod tests {
         assert_eq!(at("rename_tab"), at("goto_tab:<n>") + 1);
     }
 
+    // --- switching windows (H9.5: R1, R2) ---
+
+    #[test]
+    fn goto_workspace_reads_a_window_number_from_one_and_writes_it_back() {
+        assert_eq!(
+            bind("cmd+ctrl+1=goto_workspace:1").1,
+            Action::GotoWorkspace(1)
+        );
+        assert_eq!(
+            bind("cmd+j=goto_workspace: 12 ").1,
+            Action::GotoWorkspace(12)
+        );
+        assert_eq!(bind("cmd+j=GOTO_WORKSPACE:007").1, Action::GotoWorkspace(7));
+        assert_eq!(Action::GotoWorkspace(7).to_string(), "goto_workspace:7");
+        assert_eq!(
+            bind("cmd+j=goto_workspace:65535").1,
+            Action::GotoWorkspace(u16::MAX)
+        );
+        for text in [
+            "cmd+j=goto_workspace",
+            "cmd+j=goto_workspace:",
+            "cmd+j=goto_workspace:0",
+            "cmd+j=goto_workspace:x",
+            "cmd+j=goto_workspace:-1",
+            "cmd+j=goto_workspace:+2",
+            "cmd+j=goto_workspace:65536",
+            "cmd+j=goto_workspace:1.5",
+        ] {
+            assert_eq!(
+                parse_keybind(text),
+                Err(KeybindError::WorkspaceNumber),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            KeybindError::WorkspaceNumber.to_string(),
+            "`goto_workspace` needs a window number from 1, as in `goto_workspace:3`"
+        );
+        // `goto_tab` keeps its own message.
+        assert_eq!(
+            parse_keybind("cmd+j=goto_tab:0"),
+            Err(KeybindError::TabNumber)
+        );
+    }
+
+    #[test]
+    fn next_and_previous_workspace_are_actions_without_an_argument() {
+        assert_eq!(bind("cmd+j=next_workspace").1, Action::NextWorkspace);
+        assert_eq!(
+            bind("cmd+j=previous_workspace").1,
+            Action::PreviousWorkspace
+        );
+        assert_eq!(Action::NextWorkspace.to_string(), "next_workspace");
+        assert_eq!(Action::PreviousWorkspace.to_string(), "previous_workspace");
+        assert_eq!(
+            parse_keybind("cmd+j=next_workspace:1"),
+            Err(KeybindError::UnexpectedArgument("next_workspace"))
+        );
+    }
+
+    #[test]
+    fn switching_windows_is_listed_after_close_workspace() {
+        let listed: Vec<&str> = actions().map(|(name, _)| name).collect();
+        let at = |name: &str| listed.iter().position(|listed| *listed == name).unwrap();
+        assert_eq!(at("next_workspace"), at("close_workspace") + 1);
+        assert_eq!(at("previous_workspace"), at("next_workspace") + 1);
+        assert_eq!(at("goto_workspace:<n>"), at("previous_workspace") + 1);
+        assert_eq!(at("rename_workspace"), at("goto_workspace:<n>") + 1);
+    }
+
     // --- descriptions (H7.5: R1, R2) ---
 
     #[test]
     fn every_action_has_a_description_and_reads_back_from_its_name() {
         let listed: Vec<(&str, &str)> = actions().collect();
-        assert_eq!(listed.len(), ACTIONS.len() + 3);
+        assert_eq!(listed.len(), ACTIONS.len() + 4);
         for (name, description) in &listed {
             assert!(!description.is_empty(), "{name}");
             assert!(!description.ends_with('.'), "{name}");

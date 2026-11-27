@@ -2030,6 +2030,11 @@ impl Gui {
             Action::NewWorkspace => self.new_window(),
             Action::CloseWorkspace => self.close_window(self.windows.active_index()),
             Action::RenameWorkspace => self.start_window_rename(self.windows.active_index()),
+            Action::NextWorkspace => self.activate_window(self.windows.next_index()),
+            Action::PreviousWorkspace => self.activate_window(self.windows.previous_index()),
+            Action::GotoWorkspace(position) => {
+                self.activate_window(self.windows.index_at(usize::from(*position)));
+            }
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => self.close_tab(),
             Action::RenameTab => self.start_rename(self.tabs.active_index()),

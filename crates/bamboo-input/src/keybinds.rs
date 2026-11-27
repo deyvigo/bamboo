@@ -30,6 +30,13 @@ pub enum Action {
     /// Closes the active window of the sidebar and its tabs, asking first when a program
     /// other than the shell runs in any of them.
     CloseWorkspace,
+    /// Shows the window below in the sidebar, or the first one after the last.
+    NextWorkspace,
+    /// Shows the window above in the sidebar, or the last one before the first.
+    PreviousWorkspace,
+    /// Shows the window at this position in the sidebar, counting from 1, or the last one
+    /// if there are fewer.
+    GotoWorkspace(u16),
     /// Edits the name of the active window in the sidebar.
     RenameWorkspace,
     /// Folds the sidebar to its column of icons, or unfolds it.
@@ -168,6 +175,16 @@ impl BindMods {
         cmd: true,
         ..Self::NONE
     };
+    const CMD_ALT: Self = Self {
+        cmd: true,
+        alt: true,
+        ..Self::NONE
+    };
+    const CTRL_ALT: Self = Self {
+        ctrl: true,
+        alt: true,
+        ..Self::NONE
+    };
     const CMD_CTRL: Self = Self {
         cmd: true,
         ctrl: true,
@@ -304,7 +321,9 @@ pub enum Lookup<'a> {
 impl Keybinds {
     /// The default keybindings of `atajos.md`. On Linux the platform key is `ctrl+shift`.
     pub fn defaults(platform: Platform) -> Self {
-        use BindKey::{Backspace, Char, End, Function, Home, Left, PageDown, PageUp, Right};
+        use BindKey::{
+            Backspace, Char, Down, End, Function, Home, Left, PageDown, PageUp, Right, Up,
+        };
         use BindMods as M;
         let text = |bytes: &[u8]| Action::SendText(bytes.into());
         // Each row says what it is on macOS and what it is on Linux when that is not the
@@ -330,6 +349,12 @@ impl Keybinds {
                 Trigger::new(Char('w'), M::CMD_SHIFT),
                 Some(Trigger::new(Char('w'), M::CTRL_ALT_SHIFT)),
                 Action::CloseWorkspace,
+            ),
+            (Trigger::new(Down, M::CMD_ALT), None, Action::NextWorkspace),
+            (
+                Trigger::new(Up, M::CMD_ALT),
+                None,
+                Action::PreviousWorkspace,
             ),
             (
                 Trigger::new(Char('b'), M::CMD_SHIFT),
@@ -392,6 +417,15 @@ impl Keybinds {
         rows.extend((1..=9u16).map(|n| {
             let digit = char::from_digit(u32::from(n), 10).unwrap_or('1');
             (Trigger::new(Char(digit), M::CMD), None, Action::GotoTab(n))
+        }));
+        // `cmd+ctrl+N` would be `ctrl+shift+N` on Linux, which is `goto_tab` there.
+        rows.extend((1..=9u16).map(|n| {
+            let digit = char::from_digit(u32::from(n), 10).unwrap_or('1');
+            (
+                Trigger::new(Char(digit), M::CMD_CTRL),
+                Some(Trigger::new(Char(digit), M::CTRL_ALT)),
+                Action::GotoWorkspace(n),
+            )
         }));
         let mut root = HashMap::with_capacity(rows.len());
         for (mac, linux, action) in rows {
@@ -483,7 +517,7 @@ impl Keybinds {
         out.sort_by_cached_key(|(steps, action)| {
             let text = match action {
                 Action::SendText(bytes) => bytes.to_vec(),
-                Action::GotoTab(n) => n.to_be_bytes().to_vec(),
+                Action::GotoTab(n) | Action::GotoWorkspace(n) => n.to_be_bytes().to_vec(),
                 _ => Vec::new(),
             };
             (action_rank(action), text, Steps(steps).to_string())
@@ -590,7 +624,7 @@ fn cmd_as_ctrl_shift(trigger: Trigger) -> Trigger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use BindKey::{Backspace, Char, End, Function, Home, Left, PageDown, PageUp, Right};
+    use BindKey::{Backspace, Char, Down, End, Function, Home, Left, PageDown, PageUp, Right, Up};
 
     /// Every shortcut of the table, with its steps.
     fn leaves(binds: &Keybinds) -> Vec<(Vec<Trigger>, Action)> {
@@ -1255,6 +1289,69 @@ mod tests {
             Some(&Action::GotoTab(2)),
             "it works on the alternate screen too"
         );
+    }
+
+    #[test]
+    fn switching_windows_has_its_defaults_on_both_platforms() {
+        let linux = Keybinds::defaults(Platform::Linux);
+        let ctrl_shift_alt = BindMods {
+            ctrl: true,
+            shift: true,
+            alt: true,
+            ..BindMods::NONE
+        };
+        for (key, action) in [
+            (Down, Action::NextWorkspace),
+            (Up, Action::PreviousWorkspace),
+        ] {
+            assert_eq!(get(&mac(), key, BindMods::CMD_ALT), Some(action.clone()));
+            assert_eq!(get(&linux, key, ctrl_shift_alt), Some(action.clone()));
+            assert!(!action.main_screen_only());
+        }
+        let ctrl_shift = BindMods {
+            ctrl: true,
+            shift: true,
+            ..BindMods::NONE
+        };
+        for n in 1..=9u16 {
+            let digit = char::from_digit(u32::from(n), 10).unwrap();
+            assert_eq!(
+                get(&mac(), Char(digit), BindMods::CMD_CTRL),
+                Some(Action::GotoWorkspace(n))
+            );
+            assert_eq!(
+                get(&linux, Char(digit), BindMods::CTRL_ALT),
+                Some(Action::GotoWorkspace(n))
+            );
+            // On Linux `ctrl+shift+N` stays `goto_tab`.
+            assert_eq!(
+                get(&linux, Char(digit), ctrl_shift),
+                Some(Action::GotoTab(n))
+            );
+        }
+        assert!(!Action::GotoWorkspace(1).main_screen_only());
+        assert_eq!(
+            mac().get(&Trigger::new(Char('2'), BindMods::CMD_CTRL), true),
+            Some(&Action::GotoWorkspace(2)),
+            "it works on the alternate screen too"
+        );
+    }
+
+    #[test]
+    fn goto_workspace_is_listed_in_order_after_previous_workspace() {
+        let listed: Vec<String> = mac()
+            .entries()
+            .into_iter()
+            .map(|(_, action)| action.to_string())
+            .collect();
+        let at = |name: &str| listed.iter().position(|listed| listed == name).unwrap();
+        assert_eq!(at("goto_workspace:1"), at("previous_workspace") + 1);
+        for n in 1..9 {
+            assert_eq!(
+                at(&format!("goto_workspace:{}", n + 1)),
+                at(&format!("goto_workspace:{n}")) + 1
+            );
+        }
     }
 
     #[test]
