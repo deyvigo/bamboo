@@ -14,7 +14,7 @@ const FIRST_BUTTON: isize = 1000;
 ///
 /// # Safety
 /// Call it on the main thread.
-unsafe fn ns_string(text: &str) -> Option<&'static AnyObject> {
+pub(crate) unsafe fn ns_string(text: &str) -> Option<&'static AnyObject> {
     // A NUL cannot be in a C string; nothing here has one.
     let text = CString::new(text.replace('\0', "")).ok()?;
     unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
@@ -47,6 +47,21 @@ pub fn confirm_close_tab(program: Option<&str>) -> bool {
         let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
         let _: () = msg_send![&*alert, setMessageText: ns_string("Close this tab?")];
         let _: () = msg_send![&*alert, setInformativeText: ns_string(&detail)];
+        let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Close")];
+        let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Cancel")];
+        let response: isize = msg_send![&*alert, runModal];
+        response == FIRST_BUTTON
+    }
+}
+
+/// Asks whether to close a window of the sidebar where programs still run, which closing
+/// ends; `detail` says which. `true` is «Close». It blocks until the user answers.
+pub fn confirm_close_space(detail: &str) -> bool {
+    // SAFETY: as in `confirm_paste`.
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: ns_string("Close this space?")];
+        let _: () = msg_send![&*alert, setInformativeText: ns_string(detail)];
         let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Close")];
         let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Cancel")];
         let response: isize = msg_send![&*alert, runModal];
