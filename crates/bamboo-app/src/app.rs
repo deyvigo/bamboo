@@ -217,7 +217,8 @@ impl Gui {
             .as_ref()
             .map_or_else(|| font.cell_metrics(), |(font, _)| font.cell_metrics());
         let bar = tab_bar_height(TAB_BAR_PT, scale_factor, bar_cell);
-        let sidebar = sidebar_width(scale_factor);
+        // The sidebar starts folded: as wide as the tab bar is tall.
+        let sidebar = bar;
         let size = initial_window_size(&font, scale_factor, settings.padding_pt, (sidebar, bar));
         let size = window.request_inner_size(size).unwrap_or(size);
         let (rows, cols) = grid_dimensions(
@@ -266,7 +267,7 @@ impl Gui {
         renderer.set_blink_style(settings.blink_style);
         renderer.set_tab_activity_color(settings.tab_activity);
         renderer.set_tab_bar_style(settings.tab_bar_style);
-        renderer.set_sidebar(SIDEBAR_WIDTH_PT);
+        renderer.set_sidebar((bar as f64 / scale_factor) as f32);
         renderer.set_title_buttons(title_buttons_pt(&window));
         if let Some((font, size_pt)) = bar_font {
             renderer.set_bar_font(font, size_pt);
@@ -303,7 +304,7 @@ impl Gui {
             tabs: Tabs::new(first),
             windows: Tabs::new(WindowSlot::new(0, None)),
             sidebar_hover: None,
-            sidebar: SidebarWidth::new((bar as f64 / scale_factor) as f32, SIDEBAR_WIDTH_PT),
+            sidebar: SidebarWidth::new_folded((bar as f64 / scale_factor) as f32, SIDEBAR_WIDTH_PT),
             sidebar_drag: false,
             next_window: 1,
             last_sidebar_click: None,
@@ -2376,11 +2377,6 @@ fn title_buttons_pt(window: &Window) -> f32 {
     } else {
         0.0
     }
-}
-
-/// The width of the sidebar in physical pixels, as the renderer rounds it.
-fn sidebar_width(scale_factor: f64) -> u32 {
-    (f64::from(SIDEBAR_WIDTH_PT) * scale_factor).round() as u32
 }
 
 /// A window of the sidebar.

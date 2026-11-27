@@ -42,6 +42,14 @@ impl SidebarWidth {
         }
     }
 
+    /// A sidebar folded, at `min`, that unfolds up to `max`: the way it starts.
+    pub fn new_folded(min: f32, max: f32) -> Self {
+        let mut width = Self::new(min, max);
+        width.from = width.min;
+        width.target = width.min;
+        width
+    }
+
     pub fn min(&self) -> f32 {
         self.min
     }
@@ -158,6 +166,18 @@ mod tests {
         assert!(!width.animating(start + 150 * MS));
         assert!(width.settle(start + 150 * MS));
         assert!(!width.settle(start + 151 * MS));
+    }
+
+    #[test]
+    fn it_can_start_folded_and_then_unfolds_to_the_maximum() {
+        let start = Instant::now();
+        let mut width = SidebarWidth::new_folded(36.0, 200.0);
+        assert_eq!(width.value(start), 36.0);
+        assert!(width.folded());
+        assert!(!width.animating(start));
+        width.toggle(start, Duration::ZERO);
+        assert_eq!(width.value(start), 200.0);
+        assert!(!width.folded());
     }
 
     #[test]
