@@ -33,7 +33,7 @@ Bamboo/
 │   ├── bamboo-input/            teclas → bytes, keybindings, acciones
 │   ├── bamboo-shell/            integración zsh (scripts embebidos, OSC 7/133)
 │   └── bamboo-bench/            latencia, throughput y RSS
-├── shell-integration/zsh/
+├── shell-integration/zsh/     .zshenv y bamboo.zsh, incluidos en el binario por bamboo-shell
 └── docs/
 ```
 
