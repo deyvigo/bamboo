@@ -182,6 +182,8 @@ struct Gui {
     bar_hover: Option<TabHover>,
     /// The pointer is over the window.
     pointer_inside: bool,
+    /// Whether the system moves the window from the place of the title bar.
+    movable: bool,
     clipboard: SystemClipboard,
 }
 
@@ -343,10 +345,12 @@ impl Gui {
             bar_scroll: BarScroll::default(),
             bar_hover: None,
             pointer_inside: false,
+            movable: true,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
         gui.refresh_sidebar();
+        gui.set_movable(false);
         Ok(gui)
     }
 
@@ -1436,9 +1440,21 @@ impl Gui {
 
     /// Moves the window with the pointer while the button is held: the content covers
     /// the title bar, so the empty places at the top do what it did.
-    fn drag_window(&self) {
+    fn drag_window(&mut self) {
+        self.set_movable(true);
         if let Err(error) = self.window.drag_window() {
             tracing::debug!(%error, "could not move the window");
+        }
+    }
+
+    /// Whether the system moves the window when the pointer drags the place of the title
+    /// bar. It is off but while `drag_window` moves it: the tab bar stands there, and the
+    /// system decides before the press reaches the application, so a tab dragged would
+    /// move the window instead.
+    fn set_movable(&mut self, movable: bool) {
+        if self.movable != movable {
+            self.movable = movable;
+            appearance::set_movable(&self.window, movable);
         }
     }
 
@@ -2077,6 +2093,10 @@ impl Gui {
     fn cursor_moved(&mut self, position: PhysicalPosition<f64>) {
         self.position = (position.x, position.y);
         self.pointer_inside = true;
+        if !self.bar_press {
+            // A move of the window by `drag_window` is over.
+            self.set_movable(false);
+        }
         if self.sidebar_drag {
             self.drag_sidebar();
             return;

@@ -43,6 +43,18 @@ unsafe fn ns_view(window: &Window) -> Option<&AnyObject> {
 /// The `NSWindow` of `window`, from its `NSView`.
 ///
 /// # Safety
+/// Whether the system moves the window when the pointer drags the place of the title
+/// bar. The tab bar stands there, so it is off while a tab is pressed: otherwise the
+/// window would move instead of the tab.
+pub fn set_movable(window: &Window, movable: bool) {
+    // SAFETY: on the main thread, where the event loop calls it.
+    unsafe {
+        if let Some(ns_window) = ns_window(window) {
+            let _: () = msg_send![ns_window, setMovable: movable];
+        }
+    }
+}
+
 /// As in [`ns_view`].
 unsafe fn ns_window(window: &Window) -> Option<&AnyObject> {
     // SAFETY: as the caller promises; `window` is a plain getter of the view.
