@@ -20,7 +20,7 @@ check  (macos-latest)                    report  (ubuntu-latest, needs: check, i
 ## nextest
 - Se instala con `taiki-e/install-action` (binario precompilado, R9).
 - Perfil `ci` en `.config/nextest.toml` con `[profile.ci.junit] path = "junit.xml"`, sin reintentos (un test inestable debe verse, no ocultarse) y mostrando todos los resultados al final.
-- `nextest` ejecuta cada test en su proceso. Hay que comprobar que no rompe los tests de `utrr-pty`, que lanzan shells y comprueban procesos huérfanos, ni los de GPU: se ejecutan en local con nextest antes de tocar la CI.
+- `nextest` ejecuta cada test en su proceso. Hay que comprobar que no rompe los tests de `bamboo-pty`, que lanzan shells y comprueban procesos huérfanos, ni los de GPU: se ejecutan en local con nextest antes de tocar la CI.
 - `nextest` no ejecuta los tests de documentación (R2): se mantiene `cargo test --workspace --doc`. Hoy son 0, pero así no se pierden si se añaden.
 
 ## Publicación

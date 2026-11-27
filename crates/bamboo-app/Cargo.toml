@@ -1,0 +1,30 @@
+[package]
+name = "bamboo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "bamboo"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arboard.workspace = true
+notify.workspace = true
+objc2.workspace = true
+signal-hook.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+bamboo-config = { path = "../bamboo-config" }
+bamboo-font = { path = "../bamboo-font" }
+bamboo-input = { path = "../bamboo-input" }
+bamboo-pty = { path = "../bamboo-pty" }
+bamboo-render = { path = "../bamboo-render" }
+bamboo-term = { path = "../bamboo-term" }
+bamboo-ui = { path = "../bamboo-ui" }
+winit.workspace = true

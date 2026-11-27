@@ -1,5 +1,5 @@
 #!/bin/sh
-# Walks through scrolling regions and the modes that go with them. Run it inside uTrr;
+# Walks through scrolling regions and the modes that go with them. Run it inside Bamboo;
 # each step says what you should see, and Enter moves on.
 #   scripts/regions.sh
 

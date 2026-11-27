@@ -3,7 +3,7 @@
 - [x] Aprobar las decisiones de la spec
 - [x] `scripts/boxes.sh` para probar a mano las líneas, los bloques y Powerline
 
-**Dibujo (`utrr-font`)**
+**Dibujo (`bamboo-font`)**
 - [x] `lines.rs`: la tabla de brazos y las líneas rectas, mixtas y dobles, con tests de píxeles (R2, R5, R8)
 - [x] Discontinuas, redondeadas y diagonales, con tests (R6, R7)
 - [x] Bloques y sombras, con tests (R9, R10)

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Checks the keys, mouse and focus reports one by one. Each step turns a mode on, asks
 # you to do something (press a key, click, scroll, change window) and compares the bytes
-# that arrive with what uTrr should send. You have 10 seconds per step, and about a
+# that arrive with what Bamboo should send. You have 10 seconds per step, and about a
 # second of quiet is needed before each prompt. Run it inside
-# uTrr. ESC is shown as ^[.
+# Bamboo. ESC is shown as ^[.
 #   scripts/keys.sh [filter]
 # With a filter, only the steps whose name contains it run (scripts/keys.sh shift).
 FILTER=$1

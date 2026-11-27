@@ -5,7 +5,7 @@ Historia: [incremento-08-pestanas.md](../../historias/incremento-08-pestanas.md#
 **Estado: Verificada**
 
 ## Alcance
-Una barra de pestañas arriba de la ventana, dibujada por uTrr, con una pestaña por sesión (shell + PTY + `Terminal`) y un botón `+`. La acción `new_tab` (por defecto `cmd+t`) y el botón abren una sesión nueva e independiente, que pasa a ser la activa. Un clic en una pestaña la activa (decisión 2). Cuando la shell de una pestaña termina, se cierra esa pestaña; con la última se cierra la ventana.
+Una barra de pestañas arriba de la ventana, dibujada por Bamboo, con una pestaña por sesión (shell + PTY + `Terminal`) y un botón `+`. La acción `new_tab` (por defecto `cmd+t`) y el botón abren una sesión nueva e independiente, que pasa a ser la activa. Un clic en una pestaña la activa (decisión 2). Cuando la shell de una pestaña termina, se cierra esa pestaña; con la última se cierra la ventana.
 
 ## Fuera de alcance
 | Qué | Dónde |
@@ -22,20 +22,20 @@ Una barra de pestañas arriba de la ventana, dibujada por uTrr, con una pestaña
 | Hover y botón de cerrar en cada pestaña | H8.2 y H8.8 |
 
 ## Requisitos
-**Acción y atajo (`utrr-input`)**
+**Acción y atajo (`bamboo-input`)**
 - **R1** `Action::NewTab`, con el nombre `new_tab` y la descripción «Opens a new tab with its own shell». Sale de `LATER_ACTIONS` y entra en `ACTIONS` la primera, como el grupo «Pestañas» de [atajos.md](../../atajos.md#acciones-disponibles). No admite argumento ni es de `main_screen_only`. Atajo por defecto `cmd+t` (`ctrl+shift+t` en Linux, la sustitución de siempre). Se redefine, se desactiva y puede acabar una secuencia como cualquier otra acción.
 
-**Disposición (`utrr-ui`, sin winit ni wgpu)**
+**Disposición (`bamboo-ui`, sin winit ni wgpu)**
 - **R2** `Tabs<T>`: la lista ordenada de pestañas y cuál es la activa. `push` añade al final y activa la nueva; `activate(i)`; `remove(i)` quita una y, si era la activa, activa la que queda a su derecha o, si no hay, la de su izquierda; nunca deja un índice activo fuera de la lista. Vacía solo tras quitar la última.
 - **R3** `TabStrip::layout(count, columns)`: dónde va cada pestaña y el `+` en una barra de `columns` celdas. Todas las pestañas tienen el mismo ancho: el que cabe repartiendo las columnas (menos las 3 del `+`), entre un mínimo de 8 y un máximo de 24 celdas. Empiezan en la columna 0, una tras otra, y el `+` (3 celdas, ` + `) va justo después de la última que cabe. Con menos de 8 celdas por pestaña solo se colocan las que caben enteras; el resto no se dibuja ni recibe clics (H8.7 lo resuelve). `hit(col)` dice si una columna es una pestaña, el `+` o nada.
 
-**Dibujo (`utrr-render`)**
+**Dibujo (`bamboo-render`)**
 - **R4** **Barra arriba**, a todo el ancho de la ventana, de alto fijo `max(32 pt, alto de celda)` en píxeles físicos (32 pt es el defecto documentado de `tab-bar-height`). La rejilla empieza debajo, con su padding: la barra no tapa ninguna fila. Con `GridSettings::tab_bar_pt = 0` no hay barra (los tests del renderer siguen igual).
 - **R5** `Renderer::set_tab_bar(labels, active)` da las etiquetas y la activa. Cada pestaña es ` etiqueta ` alineada a la izquierda y cortada con `…` si no cabe, en la cara normal de la fuente del terminal y moldeada de una vez (un carácter ancho ocupa dos celdas), centrada en vertical en la barra.
 - **R6** **Colores** (sin configuración hasta H8.8): la pestaña activa tiene el fondo y el texto por defecto del terminal, con la misma opacidad que las celdas vacías, así que se funde con él. El resto de la barra, las inactivas y el `+` tienen un fondo que mezcla un 8 % del texto sobre el fondo, opaco salvo con `background-opacity` menor que 1, donde lleva esa opacidad. El texto de las inactivas mezcla un 60 % del texto sobre el fondo. Entre dos pestañas inactivas hay un separador `│` en el último hueco de la izquierda. No cambian con `DECSCNM` ni con la selección.
 - **R7** La barra se reconstruye cuando cambian las etiquetas, la activa, el ancho de la ventana o lo que dibuja sus glifos (atlas vaciado, fuente, tamaño, métricas, colores, opacidad). Sin cambios no sube nada. Sus buffers son uno por capa (fondo y texto), del ancho de la ventana en celdas, y solo crecen si la ventana se ensancha.
 
-**Sesiones (`utrr-app`)**
+**Sesiones (`bamboo-app`)**
 - **R8** Cada pestaña es una **sesión independiente**: su shell, su PTY, su `Terminal` (historial, selección, modos) y su hilo lector. La salida de una pestaña en segundo plano se procesa en su `Terminal` y sus respuestas a consultas (DA, posición del cursor, colores) se envían a su shell, pero no pide fotograma. Las teclas, el ratón, el pegado y los atajos van a la activa.
 - **R9** La etiqueta de una pestaña es el nombre de archivo de la shell (`zsh`) hasta H8.4.
 - **R10** `new_tab` y un clic en el `+` abren una pestaña al final y la activan. Si la shell no arranca, se registra el error y la pestaña no se crea; la activa sigue igual.
@@ -47,12 +47,12 @@ Una barra de pestañas arriba de la ventana, dibujada por uTrr, con una pestaña
 
 **Memoria y documentación**
 - **R16** Las pestañas inactivas no tienen buffers de render ni instancias GPU: hay **un** renderer y lo usa la activa. Una pestaña nueva cuesta su `Terminal` vacío, su PTY y su hilo lector; se mide con `footprint` con 1 y con varias pestañas (presupuesto ≤ 2 MB por pestaña, [memoria.md](../../memoria.md)).
-- **R17** Se actualizan `atajos.md` (`cmd+t`, la nota de los atajos que llegan con su incremento), `interfaz.md`, `arquitectura.md` (`utrr-ui`), `memoria.md` y la tabla de specs.
+- **R17** Se actualizan `atajos.md` (`cmd+t`, la nota de los atajos que llegan con su incremento), `interfaz.md`, `arquitectura.md` (`bamboo-ui`), `memoria.md` y la tabla de specs.
 
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `new_tab` crea una sesión nueva e independiente | R1, R8 a R10, R12 | Tests de `utrr-input`: `cmd+t` y `ctrl+shift+t`, el nombre se lee y se lista. Tests de `utrr-config`: la línea ya no se ignora. Manual: `cmd+t` abre una pestaña con un prompt nuevo; `cd /tmp` en una no cambia la otra; un `yes` en segundo plano no impide escribir en la activa; `keybind = cmd+t=unbind` | Cumplido |
+| `new_tab` crea una sesión nueva e independiente | R1, R8 a R10, R12 | Tests de `bamboo-input`: `cmd+t` y `ctrl+shift+t`, el nombre se lee y se lista. Tests de `bamboo-config`: la línea ya no se ignora. Manual: `cmd+t` abre una pestaña con un prompt nuevo; `cd /tmp` en una no cambia la otra; un `yes` en segundo plano no impide escribir en la activa; `keybind = cmd+t=unbind` | Cumplido |
 | El botón `+` hace lo mismo | R3, R10, R11 | Tests de `TabStrip`: anchos, mínimo y máximo, posición del `+`, `hit`. Manual: clic en `+`; clic en una pestaña la activa; los clics en la barra no seleccionan ni llegan a `vim` con `mouse=a` | Cumplido |
 | La barra se ve encima del terminal y no le quita filas sin avisar | R4 a R7, R15 | Tests del renderer (dibujo fuera de pantalla): la barra arriba con la activa del color del terminal y las inactivas del de la barra; la rejilla empieza debajo; una etiqueta larga acaba en `…`; cambiar la activa o el ancho reconstruye la barra sin reconstruir filas; sin barra, todo como antes. Manual: la ventana abre con `tput lines` 24 y `tput cols` 80; con `background-opacity = 0.8` | Cumplido |
 | Las pestañas no se mezclan | R2, R8, R12 a R14 | Tests de `Tabs`: `push`, `activate`, `remove` de la activa, de la última, de una inactiva. Manual: redimensionar con dos pestañas y volver a la otra (`tput cols` correcto); `cmd+plus` con dos pestañas; `exit` en una inactiva y en la activa; `exit` en la última cierra la ventana | Cumplido |

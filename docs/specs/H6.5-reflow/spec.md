@@ -17,7 +17,7 @@ Hoy `Terminal::resize` recorta las columnas sobrantes y las rellena con blancos:
 | Hilo propio para el reflow | No se hace (decisión 4) |
 
 ## Requisitos
-**Líneas lógicas (`utrr-term`)**
+**Líneas lógicas (`bamboo-term`)**
 - **R1** Una **línea lógica** es una fila más las siguientes mientras la fila anterior termine en una celda con `WRAPLINE`. Al cambiar el número de columnas de la pantalla principal, cada línea lógica, del historial y de la pantalla (también la que empieza en el historial y sigue en la pantalla), se vuelve a partir en filas del nuevo ancho. Las celdas `WRAP_PAD` (blancos que dejó un carácter ancho que no cabía) no son texto: se quitan al unir y se vuelven a poner donde haga falta.
 - **R2** Cada fila de una línea lógica, salvo la última, termina en una celda con `WRAPLINE`. Una fila que ya no continúa en otra (la última de la línea, o una línea que antes se partía y ahora cabe) pierde la marca. El resto de las marcas (`PROTECTED`, `WIDE`, `SPACER`) y el estilo de cada celda se conservan.
 - **R3** Los **blancos finales** de una línea lógica no se guardan ni se parten (`Cell::BLANK` al final de la línea; una celda en blanco con otro estilo o con marca sí es contenido). Una línea vacía sigue siendo una fila vacía.
@@ -40,8 +40,8 @@ Hoy `Terminal::resize` recorta las columnas sobrantes y las rellena con blancos:
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Las líneas largas se re-envuelven al estrechar y ensanchar | R1, R2, R3 | Tests de `utrr-term`: una línea de 100 caracteres a 80 → 40 → 120 → 80 columnas da las filas esperadas con sus `WRAPLINE`; las líneas con salto de línea no se unen; blancos finales y estilos | Cumplido |
-| Ida y vuelta | R11 | Test de `utrr-term`: texto de varias líneas, pantalla e historial, `80 → 33 → 80` y `80 → 120 → 80` dan las mismas filas | Cumplido |
+| Las líneas largas se re-envuelven al estrechar y ensanchar | R1, R2, R3 | Tests de `bamboo-term`: una línea de 100 caracteres a 80 → 40 → 120 → 80 columnas da las filas esperadas con sus `WRAPLINE`; las líneas con salto de línea no se unen; blancos finales y estilos | Cumplido |
+| Ida y vuelta | R11 | Test de `bamboo-term`: texto de varias líneas, pantalla e historial, `80 → 33 → 80` y `80 → 120 → 80` dan las mismas filas | Cumplido |
 | La pantalla alternativa no se re-envuelve | R8 | Test: con la alternativa activa se recorta; al salir, la principal está re-envuelta con su cursor | Cumplido |
 | El cursor sigue a su carácter | R5 | Tests: cursor en medio de una línea larga, tras el final, con `pending_wrap`, y el cursor guardado | Cumplido |
 | Los anchos dobles no se parten | R4 | Tests: texto CJK y emoji a todos los anchos de 1 a 20 columnas: ninguna fila acaba en un `WIDE` ni empieza en un `SPACER`; `WRAP_PAD` donde corresponde; ida y vuelta | Cumplido |
@@ -51,7 +51,7 @@ Hoy `Terminal::resize` recorta las columnas sobrantes y las rellena con blancos:
 | Documentación | R12 | `arquitectura.md`, `memoria.md`, doc de `resize` | Cumplido |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
-Los tests de `utrr-term` que hoy fijan el comportamiento sin reflow (`resize_truncates_columns_and_rows` de `Grid` se queda, porque `Grid::resize` sigue siendo el recorte de la pantalla alternativa; los de `Terminal` que estrechan columnas con texto) se actualizan a lo nuevo.
+Los tests de `bamboo-term` que hoy fijan el comportamiento sin reflow (`resize_truncates_columns_and_rows` de `Grid` se queda, porque `Grid::resize` sigue siendo el recorte de la pantalla alternativa; los de `Terminal` que estrechan columnas con texto) se actualizan a lo nuevo.
 
 ## Decisiones que necesito que apruebes
 1. **Se re-envuelve todo el contenido de golpe** (historial y pantalla), no solo lo visible. Es lo que hacen los terminales con historial y evita estados mixtos (filas del historial a dos anchos). El coste es el de R10; si la medida lo supera, se vuelve a esta decisión antes de seguir.

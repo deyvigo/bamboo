@@ -27,10 +27,10 @@ El PTY va el último a propósito: hasta que la shell no recibe `SIGWINCH` sigue
 Al estrechar la ventana, las líneas largas se recortan en lugar de reajustarse. zsh redibuja el prompt al recibir `SIGWINCH`, así que el caso habitual queda bien; el contenido antiguo recortado no se recupera al volver a ensanchar. El *reflow* exige distinguir líneas lógicas de líneas visuales, y eso llega con el historial (incremento 6).
 
 ## `grid_dimensions`
-Función pura en `utrr-render::layout`, junto a `grid_pixel_size`. Usa aritmética saturada para que una ventana menor que el margen no desborde, y el mínimo de 1 evita rejillas vacías (el `Terminal` y el renderer exigen tamaño no nulo).
+Función pura en `bamboo-render::layout`, junto a `grid_pixel_size`. Usa aritmética saturada para que una ventana menor que el margen no desborde, y el mínimo de 1 evita rejillas vacías (el `Terminal` y el renderer exigen tamaño no nulo).
 
 ## `min_window_size`
-Es `grid_pixel_size` con el tamaño mínimo (10 filas × 40 columnas). Vive en `utrr-render::layout` con el resto de las cuentas de píxeles.
+Es `grid_pixel_size` con el tamaño mínimo (10 filas × 40 columnas). Vive en `bamboo-render::layout` con el resto de las cuentas de píxeles.
 
 ## Renderer
 `GridRenderer::resize_grid` actualiza `settings.rows/cols`, recrea el buffer de instancias (`filas × columnas × 16` bytes; unos 235 KB para una pantalla 4K), redimensiona el buffer de fila y marca `force_all`. El atlas, el pipeline y el uniform no cambian: el origen y la celda siguen igual.

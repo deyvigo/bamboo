@@ -3,23 +3,23 @@
 ## Dependencias
 | Crate | Dónde | Notas |
 |---|---|---|
-| `vte` 0.15 | `utrr-term` | Máquina de estados ANSI/VT, según [arquitectura.md](../../arquitectura.md#stack). El `Parser` vive en el hilo lector. |
-| `swash` 0.2 | `utrr-font` | Mapa de caracteres, métricas y rasterizado de contornos a máscara de 8 bits. Las ligaduras (incremento 5) usarán el shaping de `rustybuzz`/`harfrust`, no `swash`. |
-| `memmap2` 0.9 | `utrr-font` | La fuente se mapea en memoria en lugar de leerse a un `Vec` ([memoria.md](../../memoria.md#técnicas-por-componente)). |
+| `vte` 0.15 | `bamboo-term` | Máquina de estados ANSI/VT, según [arquitectura.md](../../arquitectura.md#stack). El `Parser` vive en el hilo lector. |
+| `swash` 0.2 | `bamboo-font` | Mapa de caracteres, métricas y rasterizado de contornos a máscara de 8 bits. Las ligaduras (incremento 5) usarán el shaping de `rustybuzz`/`harfrust`, no `swash`. |
+| `memmap2` 0.9 | `bamboo-font` | La fuente se mapea en memoria en lugar de leerse a un `Vec` ([memoria.md](../../memoria.md#técnicas-por-componente)). |
 | `wgpu` | workspace | Se activa la característica `wgsl` (hasta ahora no había *shaders*). |
 
 `fontdb` (búsqueda por nombre de familia) se introducirá con la configuración de fuentes (incrementos 4 y 5). Aquí basta con una lista fija de rutas del sistema: `/System/Library/Fonts/Menlo.ttc`, `Monaco.ttf`, `Courier.ttc`.
 
 ## Reparto de responsabilidades
 ```
-utrr-term   Cell, Grid, Terminal (+ vte::Perform), damage        sin GPU ni fuentes
-utrr-font   Font: carga, métricas de celda, rasterizado          sin GPU
-utrr-render Atlas de glifos, pipeline de celdas, Renderer        depende de utrr-term y utrr-font
-utrr-app    hilo lector → Terminal compartido → redibujado
+bamboo-term   Cell, Grid, Terminal (+ vte::Perform), damage        sin GPU ni fuentes
+bamboo-font   Font: carga, métricas de celda, rasterizado          sin GPU
+bamboo-render Atlas de glifos, pipeline de celdas, Renderer        depende de bamboo-term y bamboo-font
+bamboo-app    hilo lector → Terminal compartido → redibujado
 ```
-`utrr-render` depende de `utrr-term` para leer celdas y del daño. Es una dependencia directa y de solo lectura; cuando `utrr-ui` calcule el *layout* (incrementos 8 y 9) se revisará si conviene una vista intermedia.
+`bamboo-render` depende de `bamboo-term` para leer celdas y del daño. Es una dependencia directa y de solo lectura; cuando `bamboo-ui` calcule el *layout* (incrementos 8 y 9) se revisará si conviene una vista intermedia.
 
-## `utrr-term`
+## `bamboo-term`
 - `Cell { ch: char, style: u16, flags: u16 }` con `#[repr(C)]`, 8 bytes (R1).
 - `Grid`: `Vec<Cell>` de `rows × cols`, fila a fila. Desplazar es un `copy_within` y limpiar la última fila (15 KB en 80×24). Cuando llegue el historial (incremento 6) se sustituye por un anillo.
 - `Terminal { grid, cursor, saved_cursor, pending_wrap, cursor_visible, damage }`.
@@ -28,12 +28,12 @@ utrr-app    hilo lector → Terminal compartido → redibujado
   - Las secuencias no soportadas llegan igualmente a `Perform` y no hacen nada: `vte` ya delimita correctamente su final, así que no desincronizan el flujo.
 - Los parámetros CSI usan los valores por defecto del estándar (`0` y `1` se tratan como 1 en los movimientos) y se acotan a la rejilla.
 
-## `utrr-font`
+## `bamboo-font`
 - `Font::load()` recorre las rutas, mapea el archivo con `memmap2` y elige la cara regular dentro de la colección. Mantiene el mapa vivo y construye `swash::FontRef` por referencia.
 - `CellMetrics { width, height, baseline }` en píxeles enteros: avance de `M` a `puntos × escala`, y altura = ascendente + descendente + interlineado redondeado. Se calcula con el tamaño en píxeles `size_pt × scale_factor` (14 pt por defecto, según [configuracion.md](../../configuracion.md)).
 - `Font::rasterize(ch) -> Vec<u8>` devuelve un mapa de `width × height` bytes con el glifo ya colocado sobre la línea base y recortado a la celda. Se reutiliza un `ScaleContext` interno para no asignar por glifo. Sin *hinting* (en Retina no aporta).
 
-## `utrr-render`
+## `bamboo-render`
 - **Atlas**: textura `R8Unorm` de 512×512. Las ranuras miden una celda, así que un glifo cabe siempre y la asignación es trivial: la ranura `n` está en `(n % por_fila, n / por_fila)`. La ranura 0 queda en blanco para las celdas vacías. `HashMap<char, u32>` de caché. Si se llena, se vacía el mapa y se vuelve a empezar, marcando daño total; el crecimiento por páginas y el LRU descritos en [tipografia.md](../../tipografia.md#atlas-de-glifos) llegan con el incremento 5, cuando haya más glifos y fuentes. La subida a la GPU usa `queue.write_texture` y no se conserva copia.
 - **Pipeline**: un único pipeline con `draw(6 vértices, N instancias)` y mezcla simple. Instancia de 16 bytes: `col: u16`, `row: u16`, `glyph: u32`, `fg: u32`, `bg: u32` (RGBA8).
   - El vértice calcula la posición en píxeles: `margen + (col, row) × celda`, más la esquina del cuadrado; la convierte a coordenadas de pantalla con el tamaño de la superficie.
@@ -44,15 +44,15 @@ utrr-app    hilo lector → Terminal compartido → redibujado
 - **Latencia de frames**: `desired_maximum_frame_latency = 1` (antes 2). Con 2, macOS llegaba a usar tres *drawables* de la cadena de intercambio y el *footprint* subía a 36 MB tras una ráfaga de salida; con 1 queda entre 26 y 31 MB. La latencia de entrada además es menor.
 - **Mezcla en espacio gamma**: la superficie es no sRGB (decisión de H0.2) y los colores y la cobertura se mezclan tal cual, como hacen los emuladores de terminal habituales.
 
-## `utrr-app`
+## `bamboo-app`
 - `Arc<Mutex<Terminal>>`. El hilo lector bloquea, ejecuta `parser.advance`, desbloquea y, si no hay un aviso pendiente (`AtomicBool` con `swap`), envía `UserEvent::Output` por el `EventLoopProxy`. El manejador de `Output` limpia la marca y llama a `request_redraw`. Así una ráfaga grande (`cat` de un archivo) produce un redibujado por *frame*, no uno por lectura.
 - Al crear la ventana se construye la fuente con el factor de escala real, se calcula el tamaño de la rejilla (`80 × celda + 2 × margen`) y se pide `request_inner_size` con él. Después se crea el PTY (80×24, como en H1.1).
 - `ScaleFactorChanged`: se recrean la fuente y el atlas, se recalcula el *uniform* y se marca daño total.
 
 ## Cómo se verifica el dibujado sin mirar la ventana
-`GridRenderer` es independiente de la superficie: recibe cualquier `RenderPass`. Los tests de `grid.rs` dibujan un `Terminal` en una textura `Rgba8Unorm`, copian los píxeles a un buffer y comprueban celda a celda el fondo, el primer plano, el cursor y las actualizaciones parciales. Si no hay GPU se saltan. Con `UTRR_SNAPSHOT_DIR=<carpeta>` guardan además cada captura como PNG (`png` como dependencia de desarrollo), útil para revisar el resultado a ojo.
+`GridRenderer` es independiente de la superficie: recibe cualquier `RenderPass`. Los tests de `grid.rs` dibujan un `Terminal` en una textura `Rgba8Unorm`, copian los píxeles a un buffer y comprueban celda a celda el fondo, el primer plano, el cursor y las actualizaciones parciales. Si no hay GPU se saltan. Con `BAMBOO_SNAPSHOT_DIR=<carpeta>` guardan además cada captura como PNG (`png` como dependencia de desarrollo), útil para revisar el resultado a ojo.
 
-## API final de `utrr-term`
+## API final de `bamboo-term`
 `Processor` envuelve el `vte::Parser` para que la aplicación no dependa de `vte`. El daño se consulta con `damaged_rows()` y se limpia con `clear_damage()`; `damage_all()` fuerza un redibujado completo.
 
 ## Límites conocidos

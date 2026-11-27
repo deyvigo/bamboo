@@ -1,5 +1,5 @@
 #!/bin/sh
-# Dumps a lot of text at once, to check that the window stays responsive. Run it inside uTrr.
+# Dumps a lot of text at once, to check that the window stays responsive. Run it inside Bamboo.
 #   scripts/dump.sh [MB]      default 200
 #
 # While it runs, look for: ctrl+c stops it in under a second; the wheel and cmd+Home /

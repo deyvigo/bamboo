@@ -16,7 +16,7 @@ Desarrollo incremental: cada incremento termina con una **demo ejecutable** y un
 | 9 | [Barra lateral de ventanas](historias/incremento-09-barra-lateral.md) | Ventanas a la izquierda, desplegable | Pendiente |
 | 10 | [Integración con zsh](historias/incremento-10-zsh.md) | Plugins + estado en la barra | Pendiente |
 | 11 | [Comodidades](historias/incremento-11-comodidades.md) | Búsqueda, URLs, restaurar estado | Pendiente |
-| 12 | [Rendimiento y distribución](historias/incremento-12-release.md) | `uTrr.app` v0.1 con presupuesto de RAM | Pendiente |
+| 12 | [Rendimiento y distribución](historias/incremento-12-release.md) | `Bamboo.app` v0.1 con presupuesto de RAM | Pendiente |
 | 13 | [Divisiones de panel (opcional)](historias/incremento-13-paneles.md) | Paneles dentro de una pestaña | Opcional |
 
 ## Hitos visibles

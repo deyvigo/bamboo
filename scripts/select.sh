@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prints text to try selecting, copying and pasting. Run it inside uTrr.
+# Prints text to try selecting, copying and pasting. Run it inside Bamboo.
 #   scripts/select.sh            sample text: words, paths, ligatures, wide characters
 #   scripts/select.sh long       300 lines, to select across the history while scrolling
 #   scripts/select.sh paste      shows the bytes a paste sends; plain paste (no ?2004)
@@ -52,8 +52,8 @@ paste | bracketed)
 esac
 
 cat <<TEXT
-Words:      cd ~/dev/uTrr-1.0 && git log --oneline --graph
-Paths:      /usr/local/bin/utrr  ./target/debug/utrr  https://example.com/a?b=c#d
+Words:      cd ~/dev/Bamboo-1.0 && git log --oneline --graph
+Paths:      /usr/local/bin/bamboo  ./target/debug/bamboo  https://example.com/a?b=c#d
 Ligatures:  a -> b   x => y   a != b   a == b   a >= b   <!--   ::   |>   ...
 Wide:       日本語の文字と emoji 😀 and a wide 中 in the middle of the row
 Spaces:     a   b     c

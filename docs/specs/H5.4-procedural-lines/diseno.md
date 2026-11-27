@@ -11,7 +11,7 @@ Font::shape(chars)
 
 Font::blit(part)  ──► font == DRAWN_FONT  ──►  lines::draw(char, CellMetrics, &mut [u8])   (máscara de la celda)
 ```
-- `lines.rs` es un módulo nuevo de `utrr-font`, sin dependencias nuevas. `is_drawn(ch)` es `matches!(ch, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0b7}')`; todos caben en `u16`.
+- `lines.rs` es un módulo nuevo de `bamboo-font`, sin dependencias nuevas. `is_drawn(ch)` es `matches!(ch, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0b7}')`; todos caben en `u16`.
 - El espacio que se mete en lugar del carácter corta el *run* igual que un espacio (R4). La regla de desbordamiento de H5.3 lo ve como una celda vacía y puede dejar en ella la cola de un icono, pero después la celda se **sustituye entera** por la parte dibujada, y esa cola desaparece.
 - `Part.font = 255` es el índice reservado de «dibujado con código»; los índices de fuente reales nunca llegan ahí. El atlas no cambia: la clave es el `CellGlyphs`, que ya incluye la parte, y las celdas con el mismo carácter comparten hueco.
 - `Font::rasterize` (un carácter suelto) también llama a `lines::draw` para esos caracteres.

@@ -1,6 +1,6 @@
 # Memoria
 
-uTrr tiene como requisito transversal usar poca RAM. Este documento fija el presupuesto, las técnicas y el registro de mediciones.
+Bamboo tiene como requisito transversal usar poca RAM. Este documento fija el presupuesto, las técnicas y el registro de mediciones.
 
 ## Presupuesto
 
@@ -29,7 +29,7 @@ Una regresión de RSS superior al 10 % falla la integración continua.
 | Pestañas inactivas | Sin buffers de render ni instancias GPU; solo conservan su grid. Los buffers de instancias se reutilizan entre frames. |
 | Lectura del PTY | Buffer fijo reutilizable de 64 KB por sesión; sin asignaciones nuevas por lectura. |
 | Hilos | Un hilo lector por PTY con pila de 256 KB; sin runtime async. |
-| Asignador | Comparar `mimalloc` con el del sistema usando `utrr-bench`; elegir el de menor huella sostenida. |
+| Asignador | Comparar `mimalloc` con el del sistema usando `bamboo-bench`; elegir el de menor huella sostenida. |
 | Binario | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, `opt-level = 3`; features mínimas de `wgpu` (solo Metal en macOS). |
 
 ## Cómo medir
@@ -38,7 +38,7 @@ Una regresión de RSS superior al 10 % falla la integración continua.
 - `cargo bloat`: tamaño del binario por crate y función.
 - Instruments (Allocations / Leaks) en macOS.
 - `footprint <pid>`: RSS del proceso en ejecución.
-- `utrr-bench`: abre N pestañas, vuelca M líneas, cierra todo y reporta el RSS en cada fase.
+- `bamboo-bench`: abre N pestañas, vuelca M líneas, cierra todo y reporta el RSS en cada fase.
 
 ## Registro de RSS por incremento
 
@@ -58,7 +58,7 @@ Se completa al cerrar cada incremento.
 | 6 (H6.3) | 10 000 líneas × 200 col | ≤ 8 MB de historial | 2,3 MB con letras aleatorias y 3,4 MB con caracteres de ancho doble aleatorios (`dhat`); `footprint` de la ventana real: 38 MB (lectura baja) y 82 MB (alta); ver las notas |
 | 8 | 100 pestañas abiertas y cerradas | ±5 % del inicial | — |
 | 9 (H9.4) | Varias pestañas y ventanas abiertas y luego cerradas hasta 1 pestaña y 1 ventana | ±5 % del inicial | En el mismo proceso: 75 → 79 MB con foco y 33 → 37 MB sin foco, todo de `MALLOC_SMALL` (11 → 14 MB); no crece en más ciclos y `leaks` no encuentra fugas nuevas; ver las notas |
-| 12 | 50 pestañas en `uTrr.app` | presupuesto completo | — |
+| 12 | 50 pestañas en `Bamboo.app` | presupuesto completo | — |
 
 **Notas de medición**
 - **Incremento 0**: `footprint` con la ventana en reposo, macOS en Apple M4, ventana de 960×600 lógicos a factor 2.0 (superficie de 1920×1200). Desglose aproximado: 9,3 MB del *drawable* (crece con el tamaño de ventana), 10 MB de `malloc` de la inicialización de wgpu/Metal y el resto de AppKit y del sistema. El objetivo inicial (≤ 25 MB) era una estimación anterior a medir; se subió a ≤ 32 MB. El presupuesto global de arranque (≤ 40 MB) no cambia. `MemoryHints::MemoryUsage` no varió el resultado.
@@ -66,7 +66,7 @@ Se completa al cerrar cada incremento.
 - **Incremento 1 (H1.4)**: con el hilo de espera del hijo y la sesión completa, 31 MB de `footprint` con la ventana por defecto y CPU en reposo 0,0 % (el hilo bloquea en `wait`, sin *polling*). Dentro del objetivo de 35 MB.
 - **Incremento 1 (H1.3), ventana maximizada**: 82–88 MB de `footprint` (unos 58 MB de `IOSurface`, la superficie a resolución Retina) y un pico de 171–173 MB mientras se arrastra el borde, porque cada cambio de tamaño reasigna los *drawables*. Es el valor esperado con dos *drawables* (el mínimo): crece con los píxeles de la ventana. El objetivo de 35 MB es solo para la ventana por defecto (26–31 MB). Si llega a ser un problema, revisar en el incremento 5 (por ejemplo, dibujar a menor resolución).
 - **Incremento 1**: el objetivo de ≤ 35 MB deja unos 4 MB sobre la base del incremento 0; hay que vigilarlo al añadir la sesión, el grid y el hilo lector.
-- **Incremento 2 (H2.1)**: compilación `release`, `footprint` con la ventana pequeña tras ejecutar `scripts/colors.sh` y `ls --color`: 30 MB (`MALLOC_SMALL` 12 MB, `IOSurface` 9 MB). El `IOSurface` crece con el tamaño de la ventana, como en el incremento 0. `phys_footprint_peak` marca 110 MB, un pico transitorio que no se ha investigado. La tabla de estilos se verifica con `dhat` (`crates/utrr-term/tests/style_table_memory.rs`): 100 000 líneas más con los mismos estilos dejan el heap vivo idéntico, y el test falla si se desactiva la deduplicación.
+- **Incremento 2 (H2.1)**: compilación `release`, `footprint` con la ventana pequeña tras ejecutar `scripts/colors.sh` y `ls --color`: 30 MB (`MALLOC_SMALL` 12 MB, `IOSurface` 9 MB). El `IOSurface` crece con el tamaño de la ventana, como en el incremento 0. `phys_footprint_peak` marca 110 MB, un pico transitorio que no se ha investigado. La tabla de estilos se verifica con `dhat` (`crates/bamboo-term/tests/style_table_memory.rs`): 100 000 líneas más con los mismos estilos dejan el heap vivo idéntico, y el test falla si se desactiva la deduplicación.
 - **Incremento 2 (H2.2)**: el cursor parpadea presentando un frame cada 530 ms, y eso mantiene residente memoria de trabajo del driver de la GPU. Medido en `release`, ventana en reposo, sesión de 30 s: con la primera versión (se subía la celda del cursor en cada cambio) 109 MB y ≈ 0,37 % de CPU; una sola `queue.write_buffer` de 20 bytes por frame costaba unos 36 MB. La versión final dibuja el cursor como un segundo `draw` y alternar la fase no escribe nada: **74–75 MB con la ventana enfocada y el cursor parpadeando**, y ≈ 30 MB sin foco o con el cursor fijo. Ghostty muestra una diferencia parecida al perder el foco (319 → 275 MB, medido por el usuario). **Excepción aceptada al presupuesto**: un prototipo que detenía el parpadeo a los 10 s sin actividad devolvía el `footprint` a 29–32 MB (medido también en la ventana real del usuario), pero el usuario prefiere que el cursor parpadee siempre. El plazo podría volver como `cursor-blink-timeout` (incremento 4); investigar por qué un frame tan pequeño retiene ~42 MB de GPU queda como trabajo futuro.
 - **Incremento 2 (H2.4)**: el estilo `expand` del cursor (animación de 150 ms en cada cambio de fase) no cambia la memoria: 75 MB con foco y parpadeando, igual que `blink`, porque los pasos de la animación son 320 bytes preconstruidos y un frame no escribe nada. La CPU sube de ≈ 0,3 % a ≈ 3,2 % de un núcleo (medido en 30 s, dos ejecuciones), por los ~17 frames por segundo durante las transiciones (~1,7 ms de CPU cada uno). El estilo por defecto sigue siendo `blink`.
 - **Incremento 3 (H3.2)**: la pantalla alternativa es una rejilla de `filas × columnas × 8` bytes (15 KB con 24×80, 96 KB con 60×200) que se asigna al entrar y se libera al salir; el test de `dhat` lo comprueba (entrar suma una rejilla, salir devuelve la memoria, 1 000 ciclos no la hacen crecer). Medido por el usuario en su ventana real tras usar `less` y salir con `q`: 78 MB con foco y el cursor parpadeando y 36 MB sin foco, frente a 75 y 32–33 MB antes (la diferencia no es atribuible a la rejilla, que son 15 KB). Con esas lecturas el `phys_footprint_peak` fue de 126 MB frente a los 110 MB de las sesiones anteriores: no se ha investigado la causa (el arranque o el dibujado de `less` son candidatos).

@@ -15,7 +15,7 @@ La barra de pestañas deja de ser una fila de celdas y se dibuja en píxeles: pe
 | Desplazar la barra al arrastrar una pestaña hasta un borde | No se hace (como en H8.7) |
 
 ## Requisitos
-**Disposición (`utrr-ui`)**
+**Disposición (`bamboo-ui`)**
 - **R1** `TabStrip::layout(count, active, StripBar, StripOptions { min_width, scroll })` coloca en **píxeles**: `StripBar` es el ancho de la barra, el ancho de una celda y la escala. Hay un margen de 6 pt a cada lado; el `+` (un círculo del alto de las pestañas y 2 pt de hueco antes, así que `StripBar` lleva también el alto de la barra) va pegado al margen derecho y las pestañas ocupan lo que queda a su izquierda.
 - **R2** Todas las pestañas miden lo mismo y entre todas ocupan siempre todo el ancho: una sola lo ocupa entero y cada pestaña nueva lo reparte, hasta `tab-min-width`. Si caben todas, no hay desplazamiento. Si no, la fila de pestañas mide más que la barra y `scroll` (en píxeles, limitado a lo que sobra) dice cuánto se ha desplazado.
 - **R3** **Pilas**: una pestaña que sale por un borde no desaparece: se queda en ese borde, debajo de la siguiente, que se desliza por encima; sin asomar (las inactivas no tienen fondo ni borde, así que unas astillas de 3 pt solo dejaban una franja vacía). En la pila de la izquierda queda delante la de mayor índice; en la de la derecha, la de menor. Cada pestaña sabe qué tramo de ella se ve (`visible`) y si está en una pila.
@@ -23,7 +23,7 @@ La barra de pestañas deja de ser una fila de celdas y se dibuja en píxeles: pe
 - **R5** `hit(x)` devuelve lo que hay en un punto: `Tab(i)` en la parte que se ve de una pestaña; `Close(i)` en su `×` (la primera celda tras el relleno, si se ve entera); `ScrollLeft`/`ScrollRight` en una pestaña de una pila que se ve menos de la mitad y no es la activa; `NewTab` en el `+`.
 - **R6** `scroll_showing(index)`: el desplazamiento más cercano al actual con el que la pestaña `index` está en su sitio, fuera de las pilas.
 
-**Barra (`utrr-render`)**
+**Barra (`bamboo-render`)**
 - **R7** La barra se dibuja con un pipeline propio en píxeles: rectángulos redondeados con borde (con antialiasing) y glifos del atlas en cualquier posición, recortados al tramo visible de su pestaña.
 - **R8** Las pestañas ocupan el alto de la barra menos 2 pt arriba y abajo (todo el alto de la zona de pestañas), con los extremos del todo redondeados (radio de media altura, forma de píldora). Con `background-opacity`, toda la barra (la activa incluida) deja pasar la mitad de lo que deja el terminal, para que los extremos redondeados no desentonen. La activa tiene el color de fondo del terminal y un borde de 1 pt del color del texto al 40 %; las demás, ni fondo ni borde, salvo el mismo borde mientras el puntero está sobre ellas (no en una pila, donde se vería solo un trozo). El fondo de la barra (el tono de H8.1, con la opacidad de arriba) es también una píldora, justo del tamaño de las pestañas (del inicio de la primera al final de la última y de su mismo alto), así que sus extremos coinciden; alrededor se ve el terminal. El `+` va aparte, a la derecha: una forma dibujada (no un glifo), de la mitad del círculo que lo rodea, que es tan alto como la zona y tiene el borde de la activa.
 - **R8b** **Configuración** (recarga en caliente): `tab-bar-background` (color de la zona), `tab-bar-border` (borde de la activa y aro de la `×`) y `tab-bar-opacity` (de 0 a 1). Con la ventana translúcida, `tab-bar-opacity` es la opacidad de la zona y de la activa; con la ventana opaca, cuánto del color de la zona se pone sobre el del terminal. Sin ellas, lo de R8.
@@ -32,10 +32,10 @@ La barra de pestañas deja de ser una fila de celdas y se dibuja en píxeles: pe
 - **R10b** **Abrir, cerrar y mover**: cuando cambian las pestañas (se abre, se cierra o se reordena una), pasan en 180 ms con salida suave de donde estaban dibujadas a su sitio: la nueva crece desde su centro y aparece, la cerrada encoge hacia el suyo y se desvanece, y las demás se deslizan y cambian de ancho. Las pestañas se reconocen por su sesión (`set_tab_ids`).
 - **R11** La línea de actividad ([H8.6](../H8.6-tab-activity/spec.md)) va en el borde inferior de la barra, a lo largo de la parte que se ve de su pestaña.
 
-**Atajos (`utrr-input`)**
+**Atajos (`bamboo-input`)**
 - **R12** `Keybinds::trigger_for(&Action)`: el atajo de un solo paso que lleva a la acción, si hay; `Trigger::symbols()` lo escribe con los símbolos de macOS (`⌃⌥⇧⌘` y la tecla en mayúscula: `⌘1`). El atajo de la pestaña `i` es el de `goto_tab:i+1`.
 
-**Aplicación (`utrr-app`)**
+**Aplicación (`bamboo-app`)**
 - **R13** **Desplazamiento suave**: activar una pestaña (clic, atajos, abrir, cerrar) desplaza la barra lo justo para que esté en su sitio, en 150 ms con salida suave. La rueda desplaza un ancho de pestaña por paso con la misma animación; el trackpad desplaza los píxeles del gesto sin animación (el gesto dominante, como en H8.7). Un clic en una pila desplaza una pestaña hacia su lado. Desplazar no cambia la activa.
 - **R14** **Pasar el ratón**: la pestaña bajo el puntero muestra su `×`, y el puntero sobre la `×` le pone el aro; al salir de la barra o de la ventana deja de mostrarla. Un clic en la `×` cierra esa pestaña, con la misma confirmación que `close_tab` ([H8.2](../H8.2-close-tabs/spec.md)).
 - **R14b** **Título de la ventana**: la ventana lleva el título de la pestaña activa y lo sigue al cambiar de pestaña o de título. Si hay errores de configuración o fuentes que faltan, la ventana sigue mostrándolos en su lugar.
@@ -58,7 +58,7 @@ La barra de pestañas deja de ser una fila de celdas y se dibuja en píxeles: pe
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Cumplido |
 
 ## Decisiones
-1. **Píxeles en lugar de celdas**: las esquinas redondeadas, el título centrado y el desplazamiento suave no caben en una rejilla. La disposición sigue siendo una función pura de `utrr-ui` que comparten el renderer y el clic, ahora en `f32`.
+1. **Píxeles en lugar de celdas**: las esquinas redondeadas, el título centrado y el desplazamiento suave no caben en una rejilla. La disposición sigue siendo una función pura de `bamboo-ui` que comparten el renderer y el clic, ahora en `f32`.
 2. **Pilas al estilo de las pestañas apiladas**: cada pestaña tiene una posición natural (`i × ancho − scroll`) limitada por su sitio en la pila de cada borde. Así el apilado sale solo del desplazamiento, sin estado propio, y es continuo mientras se anima.
 3. **Sin flechas**: las pilas ya dicen que hay más pestañas a ese lado y un clic en ellas desplaza.
 4. **La `×` sustituye al relleno izquierdo solo al pasar el ratón**: el título queda centrado siempre porque se reserva el mismo sitio a los dos lados.

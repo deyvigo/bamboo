@@ -1,6 +1,6 @@
 # Incremento 4 — Configuración `.conf` básica
 
-**Demo**: editar `~/.config/utrr/utrr.conf`, guardar y ver cambiar fuente, tamaño y colores al instante.
+**Demo**: editar `~/.config/bamboo/bamboo.conf`, guardar y ver cambiar fuente, tamaño y colores al instante.
 
 **Depende de**: incremento 3.
 
@@ -8,9 +8,9 @@
 
 ### H4.1 Archivo de configuración
 Como usuario, quiero un archivo `.conf` con fuente, tamaño, colores, paleta, padding y cursor.
-- **CA**: sin archivo, uTrr arranca con los valores por defecto.
-- **CA**: la ubicación respeta `$UTRR_CONFIG`, `$XDG_CONFIG_HOME` y `~/.config/utrr/utrr.conf`.
-- **CA**: `utrr +show-config --default` genera una plantilla comentada.
+- **CA**: sin archivo, Bamboo arranca con los valores por defecto.
+- **CA**: la ubicación respeta `$BAMBOO_CONFIG`, `$XDG_CONFIG_HOME` y `~/.config/bamboo/bamboo.conf`.
+- **CA**: `bamboo +show-config --default` genera una plantilla comentada.
 
 ### H4.2 Recarga en caliente
 Como usuario, quiero que los cambios se apliquen al guardar el archivo sin reiniciar.
@@ -20,7 +20,7 @@ Como usuario, quiero que los cambios se apliquen al guardar el archivo sin reini
 
 ### H4.3 Errores claros
 Como usuario, quiero mensajes claros con número de línea si escribo mal una clave o un valor.
-- **CA**: aviso en la interfaz y en `utrr +validate-config`.
+- **CA**: aviso en la interfaz y en `bamboo +validate-config`.
 - **CA**: el resto de la configuración sigue aplicándose.
 
 ### H4.4 Temas e include

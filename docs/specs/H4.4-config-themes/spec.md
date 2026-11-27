@@ -5,13 +5,13 @@ Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h44-
 **Estado: Verificada**
 
 ## Alcance
-El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un tema con `theme = nombre`. uTrr trae cuatro temas dentro del binario y acepta también un tema en un archivo propio. Los errores de un archivo incluido salen con su propio archivo y línea, y la recarga en caliente (H4.2) vigila también los archivos incluidos.
+El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un tema con `theme = nombre`. Bamboo trae cuatro temas dentro del binario y acepta también un tema en un archivo propio. Los errores de un archivo incluido salen con su propio archivo y línea, y la recarga en caliente (H4.2) vigila también los archivos incluidos.
 
 ## Fuera de alcance
 | Qué | Dónde |
 |---|---|
-| Una carpeta de temas del usuario (`~/.config/utrr/themes/`): un tema propio se da por ruta | No se hace; decisión 3 |
-| `utrr +list-themes`: los nombres están en `configuracion.md` | No se hace; no está en la lista de acciones |
+| Una carpeta de temas del usuario (`~/.config/bamboo/themes/`): un tema propio se da por ruta | No se hace; decisión 3 |
+| `bamboo +list-themes`: los nombres están en `configuracion.md` | No se hace; no está en la lista de acciones |
 | `include` opcional (`?ruta`), patrones (`*.conf`) y condiciones | No se hacen |
 | `background-opacity` y `background-blur` | H4.5 |
 | Vigilar un directorio que no existía al recargar (el mismo límite de H4.2) | No se hace |
@@ -27,7 +27,7 @@ El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un t
 - **R5** Un error dentro de un archivo incluido sale con **el archivo incluido y su línea** (``tema.conf:2: …``), no con los del archivo principal.
 
 **`theme`**
-- **R6** `theme = nombre` elige un tema incluido en uTrr. Hay cuatro: `tokyo-night` (es el aspecto por defecto), `dracula`, `gruvbox-dark` y `solarized-dark`. Cada uno fija `background`, `foreground`, `cursor-color` y las 16 primeras entradas de `palette`.
+- **R6** `theme = nombre` elige un tema incluido en Bamboo. Hay cuatro: `tokyo-night` (es el aspecto por defecto), `dracula`, `gruvbox-dark` y `solarized-dark`. Cada uno fija `background`, `foreground`, `cursor-color` y las 16 primeras entradas de `palette`.
 - **R7** El valor es una ruta, no un nombre, si contiene `/`, empieza por `~` o termina en `.conf`. Una ruta de tema se resuelve igual que la de `include` (R2) y el archivo se lee como un archivo de configuración normal.
 - **R8** Un tema es **la base del archivo en el que aparece**: se aplica antes que las demás líneas de ese archivo, esté donde esté la línea `theme`. Así lo que el usuario escribe (`background = …`) gana siempre al tema, vaya antes o después de él. `theme` no es repetible: si aparece varias veces vale la última.
 - **R9** Un nombre de tema desconocido se avisa en su línea con la lista de los que hay, y con una sugerencia si se parece a uno (``unknown theme `tokio-night`; did you mean `tokyo-night`?``). Un tema por ruta que no existe se avisa como un `include` (R4). El resto se aplica.
@@ -36,11 +36,11 @@ El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un t
 **Aplicación y recarga**
 - **R11** La configuración resultante tiene la misma forma que hoy: `Config`. El renderer y `Terminal` no cambian ni saben de archivos incluidos.
 - **R12** La recarga en caliente vigila el archivo principal y **todos los archivos que se leyeron** (incluidos y temas por ruta) y reacciona al guardar cualquiera de ellos. Después de cada recarga, la lista de archivos vigilados se ajusta a los que acaba de leer: un `include` nuevo se empieza a vigilar y uno quitado se deja de vigilar. Un archivo cuyo directorio no existe no se vigila (límite de H4.2).
-- **R13** Cuando el error de la configuración está en un archivo incluido, el título de la ventana (H4.3) muestra el nombre de ese archivo con la línea: ``uTrr: configuration error, tema.conf:2: …``. Si el error es del archivo principal, el título es el de hoy.
-- **R14** `utrr +validate-config [RUTA]` sigue los `include` y los `theme` y da los errores de cada archivo con el suyo (``RUTA:LÍNEA: mensaje``). `utrr +show-config` imprime la configuración ya resuelta, sin las líneas `include` ni `theme`.
+- **R13** Cuando el error de la configuración está en un archivo incluido, el título de la ventana (H4.3) muestra el nombre de ese archivo con la línea: ``Bamboo: configuration error, tema.conf:2: …``. Si el error es del archivo principal, el título es el de hoy.
+- **R14** `bamboo +validate-config [RUTA]` sigue los `include` y los `theme` y da los errores de cada archivo con el suyo (``RUTA:LÍNEA: mensaje``). `bamboo +show-config` imprime la configuración ya resuelta, sin las líneas `include` ni `theme`.
 
 **Plantilla y documentación**
-- **R15** La plantilla de `utrr +show-config --default` incluye `theme` e `include`, con su descripción y los nombres de los temas. `configuracion.md` documenta las dos claves, la regla de R8, la de R2, los límites de R3, los cuatro temas y cómo escribir uno propio, y `docs/ejemplos/` lleva un ejemplo de tema.
+- **R15** La plantilla de `bamboo +show-config --default` incluye `theme` e `include`, con su descripción y los nombres de los temas. `configuracion.md` documenta las dos claves, la regla de R8, la de R2, los límites de R3, los cuatro temas y cómo escribir uno propio, y `docs/ejemplos/` lleva un ejemplo de tema.
 
 **Memoria**
 - **R16** Los temas incluidos son texto dentro del binario (unos 700 bytes cada uno) y solo se leen cuando se pide uno. No se guarda ninguna copia de los archivos leídos: tras construir `Config` solo queda la lista de rutas para vigilar. El `footprint` en reposo no cambia.
@@ -48,7 +48,7 @@ El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un t
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `include` lee el archivo en su sitio y gana lo último | R1 | Tests de `utrr-config` con un sistema de archivos inyectado: el valor de antes lo cambia el include, el de después cambia el del include, `palette` acumula entre archivos, `clave =` restablece dentro de un include | Pasa (tests de `utrr-config` con un sistema de archivos en memoria) |
+| `include` lee el archivo en su sitio y gana lo último | R1 | Tests de `bamboo-config` con un sistema de archivos inyectado: el valor de antes lo cambia el include, el de después cambia el del include, `palette` acumula entre archivos, `clave =` restablece dentro de un include | Pasa (tests de `bamboo-config` con un sistema de archivos en memoria) |
 | Las rutas son relativas al archivo que incluye | R2 | Tests: dos niveles de carpetas, absoluta, `~/` y vacía | Pasa |
 | Los ciclos se detectan | R3 | Tests: a sí mismo, A→B→A y A→B→C→A, el aviso trae la cadena; profundidad 11 y más de 64 archivos; el resto se aplica | Pasa (a sí mismo, A→B→A, B→C→B, con puntos en la ruta, profundidad 11 y más de 64 archivos) |
 | Un include que falla no para lo demás | R4 | Tests: no existe, ilegible y no UTF-8 | Pasa |
@@ -60,7 +60,7 @@ El archivo `.conf` puede traer otros archivos con `include = ruta` y elegir un t
 | La recarga sigue los archivos incluidos | R12 | Tests del vigilante con un directorio temporal: guardar un incluido avisa; añadir un `include` empieza a vigilar su archivo; quitarlo lo deja de vigilar | Pasa (3 tests del vigilante con directorios temporales y FSEvents real) |
 | El título nombra el archivo del error | R13 | Tests de `window_title` | Pasa |
 | `+validate-config` y `+show-config` | R14 | Tests de `commands.rs` y con el binario real: un error en un include sale con su ruta; `+show-config` imprime el resultado sin `include` | Pasa (tests de `commands.rs` y 2 con el binario real) |
-| Tema y recarga en la ventana real | R6–R12 | Manual: con uTrr abierto, cambiar `theme = dracula` y ver los colores; editar un archivo incluido y ver el cambio al guardarlo; poner un error en él y ver el título | Pasa (probado por el usuario en su ventana real: cambio de tema, `font-size` y error en un archivo incluido, y título con el archivo) |
+| Tema y recarga en la ventana real | R6–R12 | Manual: con Bamboo abierto, cambiar `theme = dracula` y ver los colores; editar un archivo incluido y ver el cambio al guardarlo; poner un error en él y ver el título | Pasa (probado por el usuario en su ventana real: cambio de tema, `font-size` y error en un archivo incluido, y título con el archivo) |
 | Documentación | R15 | `configuracion.md`, plantilla y ejemplo | Pasa (`configuracion.md`, plantilla y `ejemplos/tema.conf`, que se lee sin avisos) |
 | Memoria | R16 | `footprint` en reposo con un tema y varios `include`, en `memoria.md` | Pasa (ver `memoria.md`: 32,4 a 32,5 MB, y +33 KB de binario) |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa |

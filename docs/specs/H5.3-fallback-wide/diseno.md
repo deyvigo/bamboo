@@ -4,13 +4,13 @@ Enlaces: [tipografia.md](../../tipografia.md), [spec](spec.md), [H5.1](../H5.1-l
 
 ## Fase A — Ancho doble
 ```
-unicode-width ──► utrr-term: print(c) escribe WIDE + SPACER (flags de Cell)
+unicode-width ──► bamboo-term: print(c) escribe WIDE + SPACER (flags de Cell)
                       │
                       ▼
-utrr-render: shape_row pasa a Font::shape las celdas WIDE   (la tinta se reparte en el par)
+bamboo-render: shape_row pasa a Font::shape las celdas WIDE   (la tinta se reparte en el par)
 cursor: CursorKey { wide: bool }   (instancia del cursor para el par)
 ```
-- `utrr-term` gana la dependencia `unicode-width`. `Cell::WIDE = 2`, `Cell::SPACER = 4` (el 1 es `PROTECTED`).
+- `bamboo-term` gana la dependencia `unicode-width`. `Cell::WIDE = 2`, `Cell::SPACER = 4` (el 1 es `PROTECTED`).
 - Una función `write_cell(row, col, cell)` que pone una celda y limpia la mitad opuesta si la que se pisa era un par; `print`, `ECH`, `EL`, `ED`, `ICH` y `DCH` pasan por ella o por `fix_wide_edges(row, from, to)`, que mira los bordes del rango tocado: si el borde izquierdo es un `SPACER` o el derecho es un `WIDE`, blanquea esa mitad.
 - `resize` de columnas llama a la misma función en el borde nuevo.
 - `Font::shape` gana `wide: &[usize]` (celdas izquierdas de pares): el glifo de esa celda se trata como uno sustituido, y su tinta se reparte por las dos celdas, recortada al par. La celda `SPACER` se pasa al shaper como espacio.
@@ -18,8 +18,8 @@ cursor: CursorKey { wide: bool }   (instancia del cursor para el par)
 
 ## Fase B — Fallback y aviso
 ```
-utrr-app: load_font(settings) ──► Font::load_families(&[familias]) -> (Font, Vec<String> ausentes)
-utrr-font: Font { faces principales, fallbacks: Vec<Fallback>, system: Option<…> }
+bamboo-app: load_font(settings) ──► Font::load_families(&[familias]) -> (Font, Vec<String> ausentes)
+bamboo-font: Font { faces principales, fallbacks: Vec<Fallback>, system: Option<…> }
            Font::shape: por tramos de fuente ──► Part { glyph, dx, font }
 ```
 - `Font` guarda las familias de respaldo ya buscadas pero sin abrir (`FallbackFont::Pending(family)`), y las abre (`mmap`) al primer carácter que la anterior no tiene. El índice de fuente de `Part` es la posición en `[principal, respaldos…, sistema]`.
@@ -27,7 +27,7 @@ utrr-font: Font { faces principales, fallbacks: Vec<Fallback>, system: Option<�
 - `shape` mira los caracteres del run: si la fuente actual no tiene el glifo (cmap da 0), el carácter se manda a la siguiente. El run se parte en tramos de la misma fuente; cada tramo se shapea con su fuente y las características. Una ligadura no cruza tramos.
 - `Font::rasterize_cell` abre el glifo en la fuente de su `Part`. El tamaño en píxeles y la línea base son los de la principal.
 - Avisos: `load_font` devuelve las familias ausentes; `Gui` crea `Warning`s (sin línea, `font family not found: X`) y los une a los de la configuración para `window_title`. Se recalculan solo si `Changes.font_family`.
-- `+list-fonts`: `utrr_font::list_families() -> Vec<String>`, la misma búsqueda recursiva de H5.1 leyendo los nombres de familia de cada archivo; la CLI de `utrr-app` la imprime.
+- `+list-fonts`: `bamboo_font::list_families() -> Vec<String>`, la misma búsqueda recursiva de H5.1 leyendo los nombres de familia de cada archivo; la CLI de `bamboo-app` la imprime.
 
 ## Fase C — Emoji en color
 ```

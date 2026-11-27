@@ -1,6 +1,6 @@
-# uTrr
+# Bamboo
 
-uTrr es un emulador de terminal escrito en Rust, pensado para ser rápido, configurable y ligero en memoria.
+Bamboo es un emulador de terminal escrito en Rust, pensado para ser rápido, configurable y ligero en memoria.
 
 ## Características
 
@@ -20,13 +20,13 @@ uTrr es un emulador de terminal escrito en Rust, pensado para ser rápido, confi
 | [interfaz.md](interfaz.md) | Layout, pestañas y barra lateral de ventanas |
 | [configuracion.md](configuracion.md) | Referencia completa del archivo `.conf` |
 | [atajos.md](atajos.md) | Sintaxis de `keybind`, acciones y atajos por defecto |
-| [integracion-zsh.md](integracion-zsh.md) | Cómo uTrr se integra con zsh y sus plugins |
+| [integracion-zsh.md](integracion-zsh.md) | Cómo Bamboo se integra con zsh y sus plugins |
 | [tipografia.md](tipografia.md) | Fuentes, fallback y ligaduras |
 | [memoria.md](memoria.md) | Presupuesto de RAM, técnicas y mediciones |
 | [roadmap.md](roadmap.md) | Incrementos y estado |
 | [historias/](historias/) | Una historia de usuario por incremento, con demo y criterios de aceptación |
 | [specs/](specs/README.md) | Specs SDD por historia: requisitos, diseño y tareas |
-| [ejemplos/utrr.conf](ejemplos/utrr.conf) | Archivo de configuración de ejemplo |
+| [ejemplos/bamboo.conf](ejemplos/bamboo.conf) | Archivo de configuración de ejemplo |
 
 ## Cómo se construye
 

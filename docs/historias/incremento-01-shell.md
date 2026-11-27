@@ -7,7 +7,7 @@
 ## Historias
 
 ### H1.1 Shell en un PTY
-Como usuario, quiero que al abrir uTrr se lance zsh en un PTY para escribir comandos.
+Como usuario, quiero que al abrir Bamboo se lance zsh en un PTY para escribir comandos.
 - **CA**: zsh arranca como shell de login.
 - **CA**: teclas imprimibles, `enter`, `backspace`, flechas y `ctrl+c` llegan al PTY y funcionan.
 - **CA**: la entrada de texto con acentos y caracteres Unicode llega correctamente.

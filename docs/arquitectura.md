@@ -9,7 +9,7 @@
 | Shaping y ligaduras | `rustybuzz` / `harfrust` + `swash` | Shaping completo, `calt` / `liga` |
 | Descubrimiento de fuentes | `fontdb` | Buscar familias instaladas por nombre |
 | Parser VT | `vte` | Máquina de estados ANSI/VT robusta |
-| Grid / estado | propio (`utrr-term`) | Control total de memoria, scrollback y reflow |
+| Grid / estado | propio (`bamboo-term`) | Control total de memoria, scrollback y reflow |
 | PTY | `rustix` (openpty) | Lanzar zsh con pseudo-terminal |
 | Concurrencia | hilo por PTY + `crossbeam-channel` | Sin runtime async, poca memoria |
 | Config | parser propio + `notify` | Formato `clave = valor`, recarga en caliente |
@@ -20,19 +20,19 @@
 ## Estructura del repositorio
 
 ```
-uTrr/
+Bamboo/
 ├── Cargo.toml                 workspace
 ├── crates/
-│   ├── utrr-app/              binario: main, event loop, orquestación
-│   ├── utrr-config/           parser .conf, defaults, validación, hot-reload
-│   ├── utrr-term/             grid, celdas, cursor, scrollback, parser vte
-│   ├── utrr-pty/              PTY, spawn de shell, resize (TIOCSWINSZ)
-│   ├── utrr-font/             carga de fuentes, fallback, shaping, atlas
-│   ├── utrr-render/           wgpu: celdas, glifos, cursor, UI
-│   ├── utrr-ui/               layout: ventanas, pestañas, barra lateral
-│   ├── utrr-input/            teclas → bytes, keybindings, acciones
-│   ├── utrr-shell/            integración zsh (scripts embebidos, OSC 7/133)
-│   └── utrr-bench/            latencia, throughput y RSS
+│   ├── bamboo-app/              binario: main, event loop, orquestación
+│   ├── bamboo-config/           parser .conf, defaults, validación, hot-reload
+│   ├── bamboo-term/             grid, celdas, cursor, scrollback, parser vte
+│   ├── bamboo-pty/              PTY, spawn de shell, resize (TIOCSWINSZ)
+│   ├── bamboo-font/             carga de fuentes, fallback, shaping, atlas
+│   ├── bamboo-render/           wgpu: celdas, glifos, cursor, UI
+│   ├── bamboo-ui/               layout: ventanas, pestañas, barra lateral
+│   ├── bamboo-input/            teclas → bytes, keybindings, acciones
+│   ├── bamboo-shell/            integración zsh (scripts embebidos, OSC 7/133)
+│   └── bamboo-bench/            latencia, throughput y RSS
 ├── shell-integration/zsh/
 └── docs/
 ```
@@ -50,21 +50,21 @@ App
                      └── Session { pty, term: Terminal, title, cwd, exit_status }
 ```
 
-- **Session**: un proceso shell + su PTY + su `Terminal`. Un hilo lector por PTY parsea bytes y avisa al hilo principal mediante `EventLoopProxy`, con el id de la sesión (`utrr-app/src/session.rs`).
-- **Pestañas**: `utrr-ui` guarda la lista y la activa (`Tabs<T>`) y coloca la barra (`TabStrip`), sin winit ni wgpu. Hay **un** renderer por ventana, que dibuja la pestaña activa; las demás solo conservan su `Terminal` y su PTY, y se ajustan al tamaño de la ventana al volver a mostrarse ([H8.1](specs/H8.1-open-tabs/spec.md)).
+- **Session**: un proceso shell + su PTY + su `Terminal`. Un hilo lector por PTY parsea bytes y avisa al hilo principal mediante `EventLoopProxy`, con el id de la sesión (`bamboo-app/src/session.rs`).
+- **Pestañas**: `bamboo-ui` guarda la lista y la activa (`Tabs<T>`) y coloca la barra (`TabStrip`), sin winit ni wgpu. Hay **un** renderer por ventana, que dibuja la pestaña activa; las demás solo conservan su `Terminal` y su PTY, y se ajustan al tamaño de la ventana al volver a mostrarse ([H8.1](specs/H8.1-open-tabs/spec.md)).
 - **Terminal**: aplica las acciones de `vte::Perform` sobre el grid. Mantiene pantalla principal y alternativa, scrollback (bloques de filas comprimidos con LZ4, ver [memoria.md](memoria.md)), atributos SGR y modos (DECCKM, bracketed paste, ratón, foco…).
-- **Reflow**: al cambiar el número de columnas, `Terminal::resize` re-envuelve la pantalla principal y su historial (`utrr-term/src/reflow.rs`): une las filas marcadas con `WRAPLINE` en líneas lógicas, las parte al nuevo ancho sin partir los caracteres anchos y recoloca los cursores y la vista sobre su carácter. La pantalla alternativa no se re-envuelve. Va en el hilo que llama a `resize`, que es el principal ([H6.5](specs/H6.5-reflow/spec.md)).
+- **Reflow**: al cambiar el número de columnas, `Terminal::resize` re-envuelve la pantalla principal y su historial (`bamboo-term/src/reflow.rs`): une las filas marcadas con `WRAPLINE` en líneas lógicas, las parte al nuevo ancho sin partir los caracteres anchos y recoloca los cursores y la vista sobre su carácter. La pantalla alternativa no se re-envuelve. Va en el hilo que llama a `resize`, que es el principal ([H6.5](specs/H6.5-reflow/spec.md)).
 - **Render**: solo dibuja si hay *damage*. Construye instancias de celdas (fondo + glifo) en un buffer reutilizable y dibuja en 2-3 draw calls. La UI (pestañas, barra lateral) usa el mismo pipeline: la barra de pestañas son dos capas de instancias más (fondo y texto), cada una con su bloque de uniformes (offset dinámico).
 
 ## Flujo de un frame
 
-1. Eventos de winit (teclado, ratón, resize) → `utrr-input` → acción interna o bytes al PTY. Las teclas pasan primero por `Keybinds` (tabla de atajos: usuario, defaults) y solo si no coinciden se codifican con `encode`.
+1. Eventos de winit (teclado, ratón, resize) → `bamboo-input` → acción interna o bytes al PTY. Las teclas pasan primero por `Keybinds` (tabla de atajos: usuario, defaults) y solo si no coinciden se codifican con `encode`.
 2. Bytes del PTY → `vte::Parser` (en trozos de 8 KB; el lector cede el `Terminal` a la interfaz entre trozos) → `Terminal` → marca *damage*.
-3. `RedrawRequested` (como mucho uno por vsync: la presentación es `Fifo`) → `utrr-ui` calcula el layout → `utrr-font` shapea las líneas dañadas → `utrr-render` dibuja.
+3. `RedrawRequested` (como mucho uno por vsync: la presentación es `Fifo`) → `bamboo-ui` calcula el layout → `bamboo-font` shapea las líneas dañadas → `bamboo-render` dibuja.
 
 ## Principios
 
 - **Memoria primero**: toda estructura de datos se diseña con el presupuesto de [memoria.md](memoria.md) en mente.
 - **Sin runtime async**: hilos simples y canales.
 - **Nada se renderiza si no cambió**: damage tracking por línea.
-- **Configuración como fuente de verdad**: todo valor visual sale de `utrr-config`; cambiarlo en caliente no requiere reinicio salvo indicación.
+- **Configuración como fuente de verdad**: todo valor visual sale de `bamboo-config`; cambiarlo en caliente no requiere reinicio salvo indicación.

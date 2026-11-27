@@ -2,12 +2,12 @@
 
 - [x] Aprobar las decisiones de la spec
 
-**A. Reparto del terminal (`utrr-app`)**
+**A. Reparto del terminal (`bamboo-app`)**
 - [x] `Shared` con `lock()` para la interfaz (`ui_waiting`) y `lock_for_parser()` para el lector, con el test de espera acotada sobre 100 MB (R1, R2)
 - [x] Parsear en trozos de 8 KB en `spawn_shell`, con tests de secuencias partidas en cada posición (R1, R3)
 - [x] Test de `dhat` de que no se asigna por lectura (R4)
 
-**B. Frames (`utrr-render`)**
+**B. Frames (`bamboo-render`)**
 - [x] Elegir `PresentMode::Fifo` de forma explícita, con test de la elección (R5)
 - [x] Revisar que `present()` queda fuera del bloqueo (R6)
 

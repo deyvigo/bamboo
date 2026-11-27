@@ -17,13 +17,13 @@ La acción `close_tab` (por defecto `cmd+w`) cierra la pestaña activa. Si en el
 | Reabrir la pestaña cerrada | No se hace |
 
 ## Requisitos
-**Acción y atajo (`utrr-input`)**
+**Acción y atajo (`bamboo-input`)**
 - **R1** `Action::CloseTab`, con el nombre `close_tab` y la descripción «Closes the active tab, asking first if a program is running». Sale de `LATER_ACTIONS` y entra en `ACTIONS` justo después de `new_tab`. No admite argumento ni es de `main_screen_only`. Atajo por defecto `cmd+w` (`ctrl+shift+w` en Linux). Se redefine, se desactiva y puede acabar una secuencia como cualquier otra acción.
 
-**Proceso en primer plano (`utrr-pty`)**
+**Proceso en primer plano (`bamboo-pty`)**
 - **R2** `Pty::foreground_process() -> Option<ForegroundProcess>`: el grupo de procesos en primer plano del terminal (`tcgetpgrp` sobre el maestro) cuando **no es el de la shell**. `None` si la shell está en primer plano, si ya terminó o si la consulta falla. `ForegroundProcess` lleva el `pid` del líder del grupo y su nombre si se puede saber (`proc_name` en macOS, `/proc/<pid>/comm` en Linux).
 
-**Aplicación (`utrr-app`)**
+**Aplicación (`bamboo-app`)**
 - **R3** `close_tab` sobre la pestaña activa: sin programa en primer plano se cierra sin preguntar. Con uno, un diálogo del sistema pregunta «Close this tab?» con el detalle «“vim” is still running in it and will be ended.» (o «A program is still running…» si no hay nombre) y los botones **Close** y **Cancel**; *Cancel* (o `escape`) no cambia nada. El diálogo bloquea, como el de pegar ([H6.2](../H6.2-selection-clipboard/spec.md)). Antes de preguntar, la secuencia de atajos pendiente ya terminó con la acción.
 - **R4** **Cerrar** quita la pestaña y suelta su sesión: la shell recibe `SIGHUP` en su grupo, como al cerrar la ventana hoy ([H1.4](../H1.4-shell-exit/spec.md)). Se activa la pestaña de la derecha o, si no hay, la de la izquierda, con lo que hace activar ([H8.1](../H8.1-open-tabs/spec.md) R12). El aviso de que esa shell terminó, que llega después, se ignora.
 - **R5** Al cerrar **la última** pestaña se cierra la ventana y termina la aplicación, como cuando sale la última shell.
@@ -35,8 +35,8 @@ La acción `close_tab` (por defecto `cmd+w`) cierra la pestaña activa. Si en el
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| `close_tab` cierra la pestaña activa | R1, R4 | Tests de `utrr-input`: `cmd+w` y `ctrl+shift+w`, el nombre se lee y se lista. Tests de `utrr-config`: la línea ya no se ignora. Manual: tres pestañas, `cmd+w` en la del medio activa la de la derecha; en la última activa la de la izquierda; `keybind = cmd+w=unbind` | Cumplido |
-| Si hay un proceso distinto de la shell, se pide confirmación | R2, R3 | Tests de `utrr-pty`: con la shell en su prompt no hay proceso; con `sleep` en marcha sí, con su pid y el nombre `sleep`; tras acabar vuelve a no haberlo. Manual: `cmd+w` con `vim` abierto pregunta y *Cancel* lo deja; *Close* cierra; con `sleep 100 &` no pregunta | Cumplido |
+| `close_tab` cierra la pestaña activa | R1, R4 | Tests de `bamboo-input`: `cmd+w` y `ctrl+shift+w`, el nombre se lee y se lista. Tests de `bamboo-config`: la línea ya no se ignora. Manual: tres pestañas, `cmd+w` en la del medio activa la de la derecha; en la última activa la de la izquierda; `keybind = cmd+w=unbind` | Cumplido |
+| Si hay un proceso distinto de la shell, se pide confirmación | R2, R3 | Tests de `bamboo-pty`: con la shell en su prompt no hay proceso; con `sleep` en marcha sí, con su pid y el nombre `sleep`; tras acabar vuelve a no haberlo. Manual: `cmd+w` con `vim` abierto pregunta y *Cancel* lo deja; *Close* cierra; con `sleep 100 &` no pregunta | Cumplido |
 | Al cerrar la última pestaña se cierra la ventana | R5 | Manual: `cmd+w` en la única pestaña cierra la ventana y la aplicación | Cumplido |
 | Memoria | R6 | Manual: `footprint` con 1 pestaña, tras abrir 20 y tras cerrarlas; `heap`, hilos y `leaks` en tres ciclos. La lectura baja de `footprint` queda en +13,5 %, excepción explicada en `memoria.md` (el heap vivo no crece por ciclo) | Cumplido |
 | Documentación | R7 | `atajos.md`, `interfaz.md`, `memoria.md` | Cumplido |

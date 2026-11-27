@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prints test patterns for colors and text styles. Run it inside uTrr.
+# Prints test patterns for colors and text styles. Run it inside Bamboo.
 #   scripts/colors.sh
 
 esc=$(printf '\033')

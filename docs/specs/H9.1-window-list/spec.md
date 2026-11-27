@@ -18,13 +18,13 @@ Aparece una barra lateral a la izquierda con la lista de las **ventanas** (espac
 | Directorio y estado de cada entrada (actividad, comando, código de salida) | Más adelante |
 
 ## Requisitos
-**Modelo (`utrr-app`)**
+**Modelo (`bamboo-app`)**
 - **R1** La aplicación tiene una lista de ventanas, cada una con sus pestañas y su pestaña activa, y una ventana activa. Al arrancar hay una, con una pestaña. Las ventanas no tienen nombre (llegará con renombrar, en H9.4).
 - **R2** La barra de pestañas, los atajos de pestañas (`new_tab`, `close_tab`, `next_tab`, `goto_tab:N`…), el título de la ventana del sistema y lo que se escribe van a la ventana activa.
 - **R3** Las pestañas de las demás ventanas siguen vivas: su shell corre, su salida se procesa y su título se actualiza. Si la shell de una de ellas termina, su pestaña se cierra.
 - **R4** Una ventana que se queda sin pestañas desaparece de la lista; si era la activa, pasa a serlo la siguiente (o la anterior si era la última). La aplicación termina solo cuando no queda ninguna ventana.
 
-**Barra lateral (`utrr-ui`, `utrr-render`)**
+**Barra lateral (`bamboo-ui`, `bamboo-render`)**
 - **R5** La barra lateral ocupa toda la altura a la izquierda, con 200 pt de ancho, y una línea vertical de 1 pt del color del borde (el de la pestaña activa) la separa del resto, de arriba abajo. La barra de pestañas y el terminal empiezan a su derecha; el terminal se ajusta al ancho que queda.
 - **R6** Las entradas se apilan desde arriba, empezando a la altura de la barra de pestañas (deja sitio a los botones de la ventana de macOS), con 6 pt de margen a los lados y 4 pt entre ellas. Cada una es un rectángulo redondeado de 6 pt de radio, tan alto como una pestaña, con una línea de texto centrada: la última carpeta del directorio de su pestaña activa (`~` en el directorio personal, `/` en la raíz), con el texto de la barra (85 %), cortada con `…`. Se actualiza junto con el título de la pestaña, 100 ms después de su salida.
 - **R6b** A la izquierda de la carpeta, un icono cuadrado de 4 pt de radio, a 4 pt del borde de arriba, del de abajo y del izquierdo de la entrada, con la primera letra de la carpeta en mayúscula en el centro. Su color se elige al azar de una lista de 8 al abrir la ventana, distinto del de la ventana anterior, y no cambia. La letra es blanca, u oscura sobre los colores claros.
@@ -36,7 +36,7 @@ Aparece una barra lateral a la izquierda con la lista de las **ventanas** (espac
 
 - **R14** El texto de la barra de pestañas y de la barra lateral tiene un tamaño propio: un 85 % de `font-size` más 1 pt (el atajo, a la fuente entera de las barras). Usa la familia, los pesos y las features del terminal, sin `line-height` ni `letter-spacing`. `cmd +`, `cmd -` y `reset_font_size` no lo cambian; recargar la configuración con otro `font-size`, familia, pesos o features, sí.
 
-**Acciones (`utrr-input`, `utrr-app`)**
+**Acciones (`bamboo-input`, `bamboo-app`)**
 - **R10** `new_workspace` (`cmd+n` en macOS, `ctrl+shift+n` en Linux) y el `+` crean una ventana con una pestaña nueva al final de la lista y la activan.
 - **R11** Un clic en una entrada activa esa ventana: la barra de pestañas muestra sus pestañas y el terminal su pestaña activa, que toma el tamaño del terminal.
 
@@ -49,7 +49,7 @@ Aparece una barra lateral a la izquierda con la lista de las **ventanas** (espac
 | La entrada activa está resaltada | R5 a R9, R6b | Tests de la disposición de la barra lateral (entradas, `+`, `hit`, las que no caben), de su dibujo (radio, colores de activa e inactiva, iconos y su letra, textos, hover, nombre largo), del color al azar del icono y de GPU (grid y barra de pestañas corridos, píxeles de las entradas). Manual: tema claro y oscuro | Hecho |
 | Un clic cambia el conjunto de pestañas | R1 a R4, R11 | Los tests de `Tabs` cubren a qué ventana se pasa al quitar una (la lista de ventanas es un `Tabs`); el resto vive en `Gui`, que necesita una ventana del sistema. Manual: dos ventanas con pestañas distintas, cambiar con clic, salida y títulos de la ventana que no se ve, cerrar la última pestaña de una y de la última | Hecho |
 | Crear ventanas | R10 | Tests de `new_workspace` en los atajos (ya no es una acción de un incremento posterior). Manual: `cmd+n` y `+` | Hecho |
-| Pestañas en la barra de título | R13 | Manual: un clic sintético a 16 pt del borde superior en el `+` de las pestañas abre una pestaña (la barra del sistema no se queda el clic), y arrastrar desde arriba de la barra lateral mueve la ventana (comprobados con eventos de `CGEvent`). Los avisos de configuración, que iban en el título, se ven solo con `utrr +validate-config` (y en el registro), como decidió el usuario | Hecho |
+| Pestañas en la barra de título | R13 | Manual: un clic sintético a 16 pt del borde superior en el `+` de las pestañas abre una pestaña (la barra del sistema no se queda el clic), y arrastrar desde arriba de la barra lateral mueve la ventana (comprobados con eventos de `CGEvent`). Los avisos de configuración, que iban en el título, se ven solo con `bamboo +validate-config` (y en el registro), como decidió el usuario | Hecho |
 | Texto de las barras propio | R14 | Test de GPU: con la fuente de las barras puesta, cambiar el tamaño del terminal no cambia su celda, el alto de la barra ni la línea de la barra lateral; cambiar la escala sí. Manual: `cmd +` y `cmd -` | Hecho |
 | Documentación | R12 | `interfaz.md`, `atajos.md`, tabla de specs | Hecho |
 | Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Hecho |

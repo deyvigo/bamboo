@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints numbered lines, to try the history: scroll back with the wheel, the trackpad,
 # shift+PageUp / shift+PageDown (a page) and cmd+Home / cmd+End (top and bottom).
-# Run it inside uTrr.
+# Run it inside Bamboo.
 #   scripts/scroll.sh [lines]       default 300
 #   scripts/scroll.sh 20000         more than the default history (10 000 rows)
 #                                   the history is capped by `scrollback-lines` (10 000)

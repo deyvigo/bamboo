@@ -15,7 +15,7 @@ Como usuario, quiero que mis plugins y mi tema de zsh funcionen igual que siempr
 Como usuario, quiero que la integración sea automática sin tocar mi `.zshrc`.
 - **CA**: la inyección usa `ZDOTDIR` y restaura el valor original.
 - **CA**: los archivos del usuario se cargan una sola vez.
-- **CA**: uTrr no modifica ningún archivo del usuario.
+- **CA**: Bamboo no modifica ningún archivo del usuario.
 
 ### H10.3 Directorio heredado
 Como usuario, quiero que las nuevas pestañas y ventanas abran en el directorio actual.
@@ -34,7 +34,7 @@ Como usuario, quiero saltar entre prompts y seleccionar la salida del último co
 ### H10.6 Control de la integración
 Como usuario, quiero poder desactivar la integración o cargarla manualmente.
 - **CA**: `shell-integration = none` desactiva la inyección.
-- **CA**: `source "$UTRR_RESOURCES/shell-integration/zsh/utrr.zsh"` activa los hooks a mano.
+- **CA**: `source "$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh"` activa los hooks a mano.
 
 ## Control de memoria
 - Los datos de integración (cwd, estado) son cadenas cortas por sesión; sin historial adicional.

@@ -4,19 +4,19 @@ Enlaces: [spec](spec.md), [H8.7](../H8.7-many-tabs/diseno.md) (`TabStrip` en cel
 
 ## Dónde se engancha
 ```
-utrr-ui      StripBar { width, cell, scale }; StripOptions { min_width, scroll }   R1 a R6
+bamboo-ui      StripBar { width, cell, scale }; StripOptions { min_width, scroll }   R1 a R6
              TabStrip { tabs: Vec<TabPlace>, width, new_tab, scroll, max_scroll,
                         count, active }; TabPlace { index, x, natural, visible,
                         stack }; hit → Tab | Close | ScrollLeft | ScrollRight | NewTab
              front_to_back(); scroll_showing(index)
-utrr-input   Keybinds::trigger_for(&Action); Trigger::symbols()                   R12
-utrr-render  grid/tab_bar.rs: BarInstance (40 B), bar.wgsl, dos pipelines        R7 a R11
+bamboo-input   Keybinds::trigger_for(&Action); Trigger::symbols()                   R12
+bamboo-render  grid/tab_bar.rs: BarInstance (40 B), bar.wgsl, dos pipelines        R7 a R11
              (fondo sin mezcla, resto con mezcla premultiplicada); set_tab_hover,
              set_tab_shortcuts, set_tab_strip(StripOptions)
-utrr-app     BarScroll (animación); hover; Hit::Close → close_tab_at(index)       R13 a R15
+bamboo-app     BarScroll (animación); hover; Hit::Close → close_tab_at(index)       R13 a R15
 ```
 
-## Disposición (`utrr-ui`)
+## Disposición (`bamboo-ui`)
 Todo en píxeles, con `pt = scale`:
 - `margin = 6 pt`; `new_tab = [width − margin − (alto − 2 × 2 pt) − 2 pt, width − margin)` (el círculo del alto de las pestañas y su hueco); la zona de las pestañas es `[margin, new_tab.start)`, de ancho `T`.
 - `w = max(T / n, min_width × cell)`: sin máximo, las pestañas llenan la barra. Desborda si `n × w > T`; entonces `max_scroll = n × w − T` y `scroll` se limita a `[0, max_scroll]`.

@@ -42,4 +42,4 @@ Hoy `line_feed`, `reverse_index`, `insert_lines` y `delete_lines` llaman a `grid
 - **Reiniciar la región con cada redimensionado preservándola cuando sea posible**: ninguna aplicación espera que sobreviva; xterm la reinicia.
 
 ## Pruebas
-Los tests son de `utrr-term`, con una pantalla de pocas filas para leer el resultado como texto (el ayudante `text(&terminal, row)` ya existe). `scripts/regions.sh` es la comprobación manual: dibuja cabecera y pie, desplaza el cuerpo, y recorre DECOM, DECAWM y el cursor guardado imprimiendo en cada paso lo que debería verse.
+Los tests son de `bamboo-term`, con una pantalla de pocas filas para leer el resultado como texto (el ayudante `text(&terminal, row)` ya existe). `scripts/regions.sh` es la comprobación manual: dibuja cabecera y pie, desplaza el cuerpo, y recorre DECOM, DECAWM y el cursor guardado imprimiendo en cada paso lo que debería verse.

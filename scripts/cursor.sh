@@ -1,6 +1,6 @@
 #!/bin/sh
 # Cycles through the cursor styles that DECSCUSR (CSI Ps SP q) can ask for. Run it
-# inside uTrr and watch the cursor at the end of each line.
+# inside Bamboo and watch the cursor at the end of each line.
 #   scripts/cursor.sh [seconds per style, default 3]
 
 pause=${1:-3}

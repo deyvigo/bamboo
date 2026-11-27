@@ -8,7 +8,7 @@ Historia: [incremento-04-config.md](../../historias/incremento-04-config.md#h45-
 
 ## Alcance
 Dos claves nuevas del `.conf` dan transparencia y desenfoque al fondo de la ventana:
-- `background-opacity` (0 a 1): cuánto se ve del fondo. Con 1, uTrr se ve exactamente igual que hoy.
+- `background-opacity` (0 a 1): cuánto se ve del fondo. Con 1, Bamboo se ve exactamente igual que hoy.
 - `background-blur` (`false`, `true` o un entero de 0 a 100): desenfoque de lo que hay detrás de la ventana, con los mismos valores que en Ghostty. Solo se nota si la opacidad es menor que 1.
 
 La barra de título y los botones de la ventana se estilan igual que el fondo (R15). El texto no se vuelve transparente: la historia pide que la legibilidad no sufra. Las dos claves se aplican en caliente (H4.2) y se pueden fijar en un tema (H4.4).
@@ -19,7 +19,7 @@ La barra de título y los botones de la ventana se estilan igual que el fondo (R
 | Hacer también translúcidas las celdas con fondo explícito (`background-opacity-cells` en Ghostty) | No se hace; decisión 1 |
 | Una acción para alternar la opacidad con un atajo (`toggle_background_opacity`) | Incremento 7, con los atajos |
 | Materiales del sistema (`NSVisualEffectView`, el modo claro y oscuro de macOS) y los valores `macos-glass-regular` y `macos-glass-clear` de Ghostty (macOS 26+) | No se hace |
-| Transparencia y desenfoque fuera de macOS | uTrr solo tiene macOS |
+| Transparencia y desenfoque fuera de macOS | Bamboo solo tiene macOS |
 | Opacidad distinta con la ventana sin foco | No se hace |
 
 ## Requisitos
@@ -27,7 +27,7 @@ La barra de título y los botones de la ventana se estilan igual que el fondo (R
 **Claves**
 - **R1** `background-opacity`: número de 0 a 1, defecto `1`. `0.8` deja pasar el 20 % de lo que hay detrás. Un valor fuera de rango, no numérico o `NaN` se avisa (``expects a number from 0 to 1``) y la clave queda en su defecto, como `font-size`.
 - **R2** `background-blur`: `false`, `true` o un entero de 0 a 100, defecto `false`. `false` y `0` son sin desenfoque, `true` es la intensidad 20 y un entero es esa intensidad. Cualquier otro valor (un negativo, más de 100, un decimal o un texto) se avisa (``expects true, false or a whole number from 0 to 100``) y la clave queda en su defecto. Los valores `macos-glass-*` de Ghostty no se admiten (fuera de alcance).
-- **R3** Las dos claves están en la tabla de claves: salen en `utrr +show-config`, en la plantilla de `--default` (con «se aplica al guardar») y se pueden poner en un tema o en un archivo incluido. Dejan de estar en la lista de claves ignoradas sin aviso.
+- **R3** Las dos claves están en la tabla de claves: salen en `bamboo +show-config`, en la plantilla de `--default` (con «se aplica al guardar») y se pueden poner en un tema o en un archivo incluido. Dejan de estar en la lista de claves ignoradas sin aviso.
 
 **Qué se vuelve transparente**
 - **R4** La opacidad se aplica solo al **fondo por defecto**: las celdas cuyo fondo no cambió ningún programa, el margen del `window-padding-*` y el resto de la ventana. Con la pantalla invertida (DECSCNM, `?5`), el fondo por defecto es el color de texto y también se aplica.
@@ -40,7 +40,7 @@ La barra de título y los botones de la ventana se estilan igual que el fondo (R
 
 **Aplicación y recarga**
 - **R9** Las claves se aplican al arrancar y en la recarga (H4.2): cambiar la opacidad reconstruye las filas y el color de limpieza, sin tocar el atlas de glifos; pasar de 1 a menos de 1 (o al revés) cambia la transparencia de la ventana y el modo de la superficie sin reiniciar. Cambiar el desenfoque solo cambia el desenfoque.
-- **R10** El desenfoque lo hace el sistema detrás de la ventana, con el radio de `background-blur`; uTrr no desenfoca nada por su cuenta. Con `0` se quita. Si el sistema no lo admite, no pasa nada y se registra un aviso.
+- **R10** El desenfoque lo hace el sistema detrás de la ventana, con el radio de `background-blur`; Bamboo no desenfoca nada por su cuenta. Con `0` se quita. Si el sistema no lo admite, no pasa nada y se registra un aviso.
 - **R11** Cambiar `font-size`, el padding, los colores o el cursor con transparencia activa sigue funcionando como en H4.2.
 
 **Rendimiento y memoria**
@@ -49,12 +49,12 @@ La barra de título y los botones de la ventana se estilan igual que el fondo (R
 
 **Documentación**
 - **R15** La barra de título y los botones de la ventana cuentan como parte del fondo: la barra es transparente y muestra el color de `background` con la opacidad de `background-opacity`, y el desenfoque también la cubre. Cambiar `background` u opacidad en caliente la cambia a la vez que el contenido. El título sigue siendo visible (lleva el aviso de errores de H4.3). Con la pantalla invertida (`?5`) la barra sigue el `background` de la configuración, no el invertido.
-- **R14** `configuracion.md` documenta las dos claves, qué se vuelve transparente y qué no (R4, R5), que el desenfoque solo se ve con transparencia, y el límite de macOS. `docs/ejemplos/utrr.conf` sigue leyéndose sin avisos.
+- **R14** `configuracion.md` documenta las dos claves, qué se vuelve transparente y qué no (R4, R5), que el desenfoque solo se ve con transparencia, y el límite de macOS. `docs/ejemplos/bamboo.conf` sigue leyéndose sin avisos.
 
 ## Criterios de aceptación y verificación
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
-| Las claves se validan y salen en la plantilla | R1–R3 | Tests de `utrr-config`: los límites (0 y 1, 0 y 100), `true` y `false` del desenfoque, los valores fuera de rango o mal escritos con su mensaje, el defecto, `+show-config` y la plantilla; el ejemplo sigue sin avisos | Pasa (tests de `utrr-config`, incluidos `true` y `false`) |
+| Las claves se validan y salen en la plantilla | R1–R3 | Tests de `bamboo-config`: los límites (0 y 1, 0 y 100), `true` y `false` del desenfoque, los valores fuera de rango o mal escritos con su mensaje, el defecto, `+show-config` y la plantilla; el ejemplo sigue sin avisos | Pasa (tests de `bamboo-config`, incluidos `true` y `false`) |
 | Solo el fondo por defecto es translúcido | R4, R5, R6 | Tests de píxeles del renderer con la GPU real: una celda vacía y el margen tienen la opacidad pedida; un píxel de texto con cobertura total es opaco y del color del texto; una celda con `41`, `48;5;N` o en vídeo inverso es opaca; el cursor es opaco; el borde del texto queda entre las dos | Pasa (tests de píxeles con la GPU: fondo, margen, texto sin halo, fondos de color, inverso y cursor) |
 | Con la pantalla invertida | R4 | Test: con `?5` el fondo por defecto (ahora el color del texto) tiene la opacidad pedida | Pasa |
 | `OSC 11` no cambia | R7 | Test: la respuesta con opacidad menor que 1 es la de siempre | Pasa (la opacidad no entra en el color que recibe `Terminal`; test en `settings.rs`) |

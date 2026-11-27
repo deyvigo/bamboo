@@ -1,16 +1,16 @@
 # Configuración
 
-uTrr se configura con un archivo de texto `.conf`.
+Bamboo se configura con un archivo de texto `.conf`.
 
 ## Ubicación
 
 En orden de prioridad:
 
-1. `$UTRR_CONFIG`
-2. `$XDG_CONFIG_HOME/utrr/utrr.conf`
-3. `~/.config/utrr/utrr.conf`
+1. `$BAMBOO_CONFIG`
+2. `$XDG_CONFIG_HOME/bamboo/bamboo.conf`
+3. `~/.config/bamboo/bamboo.conf`
 
-Se usa el primero que exista. Si `$UTRR_CONFIG` apunta a un archivo que no existe se avisa y se siguen buscando los demás. Sin archivo, uTrr arranca con los valores por defecto.
+Se usa el primero que exista. Si `$BAMBOO_CONFIG` apunta a un archivo que no existe se avisa y se siguen buscando los demás. Sin archivo, Bamboo arranca con los valores por defecto.
 
 ### Qué se aplica hoy
 
@@ -24,7 +24,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 - `clave =` (vacío) restablece el valor por defecto.
 - `include = ruta.conf` carga otro archivo en ese punto (ver [Temas e include](#temas-e-include)).
 - Los errores **no abortan** el arranque: la línea inválida se avisa con su número (ver [Errores](#errores)) y el resto del archivo se aplica.
-- Las claves de esta página que uTrr aún no aplica se ignoran sin aviso.
+- Las claves de esta página que Bamboo aún no aplica se ignoran sin aviso.
 - **Recarga en caliente** al guardar el archivo y, desde fuera, con `SIGUSR2`. La acción `reload_config` y su atajo llegan con el incremento 7.
 
 ## Referencia de claves
@@ -33,7 +33,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
-| `font-family` | texto (repetible) | fuente monoespaciada del sistema | Familia principal, buscada por nombre en las fuentes del sistema y del usuario (sin distinguir mayúsculas ni espacios). Las siguientes son de respaldo: se consultan en orden para los caracteres que la anterior no tiene y, si ninguna lo tiene, el sistema da una (CJK, emoji, símbolos). Una familia que no existe se salta y se avisa por su nombre en el log, y en el título de la ventana solo si iba antes de la fuente que se usó (`uTrr: font family not found: X`); si ninguna existe se usa la del sistema. Cambiarlas se aplica al guardar |
+| `font-family` | texto (repetible) | fuente monoespaciada del sistema | Familia principal, buscada por nombre en las fuentes del sistema y del usuario (sin distinguir mayúsculas ni espacios). Las siguientes son de respaldo: se consultan en orden para los caracteres que la anterior no tiene y, si ninguna lo tiene, el sistema da una (CJK, emoji, símbolos). Una familia que no existe se salta y se avisa por su nombre en el log, y en el título de la ventana solo si iba antes de la fuente que se usó (`Bamboo: font family not found: X`); si ninguna existe se usa la del sistema. Cambiarlas se aplica al guardar |
 | `font-size` | número | `14` | Tamaño en puntos |
 | `font-weight` | nombre o entero de 1 a 1000 | `regular` | Peso del texto normal. Nombres: `thin` 100, `extralight` 200, `light` 300, `regular` 400, `medium` 500, `semibold` 600, `bold` 700, `extrabold` 800, `black` 900. Una fuente variable (eje `wght`) se dibuja con ese peso; una estática usa la cara de la familia de peso más cercano (en un empate, la más pesada). Se aplica al guardar |
 | `font-weight-bold` | nombre o entero de 1 a 1000 | `bold` | Peso del texto en negrita, con los mismos valores. Si la familia no tiene una cara más pesada y no es variable, la negrita se ve como el texto normal (no hay negrita sintética). Se aplica al guardar |
@@ -124,44 +124,44 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 
 | Comando | Función |
 |---|---|
-| `utrr +show-config [--default]` | Imprime la configuración efectiva, o una plantilla comentada con los defaults |
-| `utrr +validate-config [RUTA]` | Valida el archivo en uso, o `RUTA`, e informa de cada error como `RUTA:LÍNEA: mensaje`. Código 0 sin errores, 1 con errores y 2 si se usa mal |
-| `utrr +list-fonts` | Lista las familias disponibles |
-| `utrr +list-actions` | Lista las acciones asignables a atajos, con lo que hacen |
-| `utrr +list-keybinds [--default]` | Lista los atajos activos (los de por defecto con las líneas `keybind` del archivo), o solo los de por defecto. Ver [atajos.md](atajos.md#listar-acciones-y-atajos) |
+| `bamboo +show-config [--default]` | Imprime la configuración efectiva, o una plantilla comentada con los defaults |
+| `bamboo +validate-config [RUTA]` | Valida el archivo en uso, o `RUTA`, e informa de cada error como `RUTA:LÍNEA: mensaje`. Código 0 sin errores, 1 con errores y 2 si se usa mal |
+| `bamboo +list-fonts` | Lista las familias disponibles |
+| `bamboo +list-actions` | Lista las acciones asignables a atajos, con lo que hacen |
+| `bamboo +list-keybinds [--default]` | Lista los atajos activos (los de por defecto con las líneas `keybind` del archivo), o solo los de por defecto. Ver [atajos.md](atajos.md#listar-acciones-y-atajos) |
 
 ## Aplicación de cambios
 
-Al recargar se compara la configuración nueva con la anterior y solo se actualiza lo que cambió. El atlas de glifos solo se regenera si cambia `font-size`; los colores, la paleta, el padding y el cursor no lo tocan. Un ejemplo completo está en [ejemplos/utrr.conf](ejemplos/utrr.conf).
+Al recargar se compara la configuración nueva con la anterior y solo se actualiza lo que cambió. El atlas de glifos solo se regenera si cambia `font-size`; los colores, la paleta, el padding y el cursor no lo tocan. Un ejemplo completo está en [ejemplos/bamboo.conf](ejemplos/bamboo.conf).
 
 ## Recarga en caliente
 
-Con uTrr abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 60 ms (se esperan 50 ms sin cambios nuevos para agrupar los eventos de un guardado).
+Con Bamboo abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 60 ms (se esperan 50 ms sin cambios nuevos para agrupar los eventos de un guardado).
 
-- **Qué se aplica:** todas las claves que uTrr aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `scrollback-lines`, `scrollback-limit`, `selection-background` y `paste-warn-lines`). Ninguna necesita reinicio. `utrr +show-config --default` indica en cada clave si se aplica al guardar.
+- **Qué se aplica:** todas las claves que Bamboo aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `scrollback-lines`, `scrollback-limit`, `selection-background` y `paste-warn-lines`). Ninguna necesita reinicio. `bamboo +show-config --default` indica en cada clave si se aplica al guardar.
 - **La ventana no cambia de tamaño:** con otra fuente o padding, la cuadrícula gana o pierde filas y columnas, como al cambiar de pantalla.
 - **El cursor:** `cursor-style` y `cursor-blink` son el estilo por defecto. Si un programa cambió el cursor con `DECSCUSR` (por ejemplo, `vim`), se respeta hasta que pida el valor por defecto.
 - **Los errores no paran la recarga:** una línea inválida se registra con su número y el resto se aplica. Una clave que desaparece del archivo vuelve a su valor por defecto.
 - **Si el archivo no se puede leer o desaparece** (un editor que guarda escribiendo un archivo nuevo y renombrándolo lo hace un instante, o se borró), se conserva la configuración que había y se registra un aviso.
-- **Qué ubicaciones se vigilan:** el directorio de cada una de las tres del [orden de búsqueda](#ubicación) que exista al arrancar, y solo cuentan los archivos con esos nombres. Funciona con editores que guardan de forma atómica y crear el archivo con uTrr abierto cuenta.
-- **Limitación:** si un directorio no existía al arrancar (por ejemplo `~/.config/utrr/`), no se vigila hasta reiniciar. Mientras tanto se puede recargar con `SIGUSR2`.
-- **Recarga a mano:** `kill -USR2 $(pgrep -x utrr)` recarga al momento, sin esperar los 50 ms. Sirve cuando la vigilancia no llega.
+- **Qué ubicaciones se vigilan:** el directorio de cada una de las tres del [orden de búsqueda](#ubicación) que exista al arrancar, y solo cuentan los archivos con esos nombres. Funciona con editores que guardan de forma atómica y crear el archivo con Bamboo abierto cuenta.
+- **Limitación:** si un directorio no existía al arrancar (por ejemplo `~/.config/bamboo/`), no se vigila hasta reiniciar. Mientras tanto se puede recargar con `SIGUSR2`.
+- **Recarga a mano:** `kill -USR2 $(pgrep -x bamboo)` recarga al momento, sin esperar los 50 ms. Sirve cuando la vigilancia no llega.
 
 ## Errores
 
 Una línea con un error se salta y el resto del archivo se aplica, al arrancar y al recargar. Desde [H9.1](specs/H9.1-window-list/spec.md) la ventana no dibuja su título (la barra de pestañas ocupa su sitio), así que el error se ve de dos maneras:
 
 - **En el registro**, con `RUTA:LÍNEA`.
-- **Con `utrr +validate-config`**, que no abre ventana: cada error sale por la salida de errores como `RUTA:LÍNEA: mensaje` y el veredicto (`RUTA: valid` o `RUTA: 2 errors`) por la salida estándar. Sirve en scripts: el código de salida es 0 sin errores y 1 con ellos.
+- **Con `bamboo +validate-config`**, que no abre ventana: cada error sale por la salida de errores como `RUTA:LÍNEA: mensaje` y el veredicto (`RUTA: valid` o `RUTA: 2 errors`) por la salida estándar. Sirve en scripts: el código de salida es 0 sin errores y 1 con ellos.
 
-Cada mensaje dice qué clave falla y qué acepta, con el mismo texto de la plantilla (`utrr +show-config --default`):
+Cada mensaje dice qué clave falla y qué acepta, con el mismo texto de la plantilla (`bamboo +show-config --default`):
 
 ```
-/home/yo/.config/utrr/utrr.conf:3: `font-size` expects a number from 4 to 128, found `big`
-/home/yo/.config/utrr/utrr.conf:7: `cursor-style` expects block, bar or underline, found `line`
+/home/yo/.config/bamboo/bamboo.conf:3: `font-size` expects a number from 4 to 128, found `big`
+/home/yo/.config/bamboo/bamboo.conf:7: `cursor-style` expects block, bar or underline, found `line`
 ```
 
-Una clave que se parece a una real propone la correcta (``unknown key `font-sze`; did you mean `font-size`?``) y una línea con `:` en lugar de `=` lo dice. Las claves de esta página que uTrr aún no aplica (como `shell`) no avisan, tampoco en `+validate-config`.
+Una clave que se parece a una real propone la correcta (``unknown key `font-sze`; did you mean `font-size`?``) y una línea con `:` en lugar de `=` lo dice. Las claves de esta página que Bamboo aún no aplica (como `shell`) no avisan, tampoco en `+validate-config`.
 
 ## Temas e include
 
@@ -183,7 +183,7 @@ foreground = #ffffff       # y esto gana a lo que dijera colores.conf
 
 ### `theme`
 
-`theme = nombre` elige un tema que viene con uTrr:
+`theme = nombre` elige un tema que viene con Bamboo:
 
 | Tema | Fondo | Texto |
 |---|---|---|
@@ -192,10 +192,10 @@ foreground = #ffffff       # y esto gana a lo que dijera colores.conf
 | `gruvbox-dark` | `#282828` | `#ebdbb2` |
 | `solarized-dark` | `#002b36` | `#839496` |
 
-Cada tema fija `background`, `foreground`, `cursor-color` y las 16 primeras entradas de `palette`. `tokyo-night` es el aspecto de uTrr sin configuración.
+Cada tema fija `background`, `foreground`, `cursor-color` y las 16 primeras entradas de `palette`. `tokyo-night` es el aspecto de Bamboo sin configuración.
 
 - **El tema es la base del archivo.** Se aplica antes que las demás líneas del archivo donde aparece, esté donde esté la línea `theme`. Lo que escribes tú (`background = …`) gana siempre, vaya antes o después de él. Si `theme` aparece varias veces, vale la última; `theme =` sin valor lo quita.
-- **Un nombre o una ruta.** Si el valor contiene `/`, empieza por `~` o termina en `.conf` es una ruta (relativa al archivo, como un `include`); si no, es el nombre de un tema de uTrr. Un nombre desconocido avisa con la lista de los que hay y propone el que se parece (`unknown theme `tokio-night`; did you mean `tokyo-night`?`).
+- **Un nombre o una ruta.** Si el valor contiene `/`, empieza por `~` o termina en `.conf` es una ruta (relativa al archivo, como un `include`); si no, es el nombre de un tema de Bamboo. Un nombre desconocido avisa con la lista de los que hay y propone el que se parece (`unknown theme `tokio-night`; did you mean `tokyo-night`?`).
 - **Un tema propio** es un archivo `.conf` normal con esas mismas claves: [ejemplos/tema.conf](ejemplos/tema.conf). Se usa con `theme = ~/temas/mio.conf`.
 - **Un tema no puede elegir otro tema**, pero sí usar `include`.
 - No hay una carpeta de temas del usuario: un tema propio se da por ruta.
@@ -213,15 +213,15 @@ background-blur = 30
 - las celdas con un fondo que eligió un programa (la barra de estado de `vim`, la selección de `htop`, `\e[41m`, `\e[48;5;N m` y `\e[48;2;R;G;B m`);
 - las celdas en vídeo inverso y el cursor.
 
-La opacidad es la misma en toda la ventana: el velo lo pone el color de la ventana, que cubre la barra y el contenido, y uTrr no añade otro encima. Con `0.8` se ve el 80 % del fondo en las dos partes y no hay corte entre ellas (antes de H4.7 el contenido llevaba dos velos y se veía como 0,96; quien quiera aquel aspecto solo tiene que subir un poco el valor).
+La opacidad es la misma en toda la ventana: el velo lo pone el color de la ventana, que cubre la barra y el contenido, y Bamboo no añade otro encima. Con `0.8` se ve el 80 % del fondo en las dos partes y no hay corte entre ellas (antes de H4.7 el contenido llevaba dos velos y se veía como 0,96; quien quiera aquel aspecto solo tiene que subir un poco el valor).
 
 La **barra de título** y los botones de la ventana forman parte del fondo: la barra es transparente y toma el color de `background` y la opacidad, y el desenfoque la cubre. Desde [H9.1](specs/H9.1-window-list/spec.md) el contenido se dibuja también debajo (la barra de pestañas ocupa su sitio) y el texto del título no se ve. Con la pantalla invertida (`CSI ? 5 h`) la barra sigue el `background` de la configuración y el fondo por defecto pasa a ser el color del texto, y es ese el que se vuelve translúcido (mientras dure, el contenido puede verse más opaco que la barra).
 
 - **Con `background-opacity = 1`** (el defecto) la ventana es opaca, igual que sin esta clave, y no cuesta nada. La ventana solo se vuelve transparente con una opacidad menor que 1, y cruzar el 1 se aplica en caliente.
-- **`background-blur`** lo dibuja el sistema, no uTrr, y solo se ve si el fondo deja pasar algo: con `background-opacity = 1` no se nota. Acepta `true` (intensidad 20), `false` o `0` (sin desenfoque) y un entero hasta 100. Intensidades altas pueden dar un renderizado extraño y gastar más de la GPU del sistema; Ghostty avisa de lo mismo.
+- **`background-blur`** lo dibuja el sistema, no Bamboo, y solo se ve si el fondo deja pasar algo: con `background-opacity = 1` no se nota. Acepta `true` (intensidad 20), `false` o `0` (sin desenfoque) y un entero hasta 100. Intensidades altas pueden dar un renderizado extraño y gastar más de la GPU del sistema; Ghostty avisa de lo mismo.
 - **`OSC 11`** sigue respondiendo el color de `background` tal cual: los programas deciden si el fondo es claro u oscuro por el color, y la opacidad no es parte de él.
 - Ambas se pueden poner en un tema o en un archivo incluido, y se aplican al guardar.
-- uTrr no admite todavía los valores `macos-glass-regular` y `macos-glass-clear` que acepta `background-blur` en Ghostty.
+- Bamboo no admite todavía los valores `macos-glass-regular` y `macos-glass-clear` que acepta `background-blur` en Ghostty.
 
 ## Estilo del parpadeo
 
@@ -231,7 +231,7 @@ cursor-blink-style = expand
 
 - **`blink`** (el defecto) enciende y apaga el cursor cada 530 ms.
 - **`expand`** hace que, en cada cambio de fase, el cursor se encoja hasta desaparecer desde su centro y vuelva a crecer, en una transición suave de 150 ms. Con el bloque y la barra se anima el alto; con el subrayado, el ancho. El resto de la fase el cursor queda quieto.
-- **Qué cuesta `expand`:** mientras el cursor parpadea con la ventana con foco, uTrr dibuja unos 17 frames por segundo durante las transiciones. Medido en reposo: ≈ 3 % de un núcleo, frente a ≈ 0,3 % de `blink`. La memoria no cambia. Sin foco, con el cursor oculto o fijo, el coste es cero.
+- **Qué cuesta `expand`:** mientras el cursor parpadea con la ventana con foco, Bamboo dibuja unos 17 frames por segundo durante las transiciones. Medido en reposo: ≈ 3 % de un núcleo, frente a ≈ 0,3 % de `blink`. La memoria no cambia. Sin foco, con el cursor oculto o fijo, el coste es cero.
 - **Sin parpadeo no se anima nada:** con `cursor-blink = false`, o con un cursor fijo que pide un programa (`DECSCUSR`), el estilo no tiene efecto. El estilo solo se elige aquí: un programa cambia la forma y si parpadea, no el estilo.
 - **Al guardar el archivo** el cursor vuelve a tamaño completo y el parpadeo se reinicia con el estilo nuevo.
 

@@ -1,6 +1,6 @@
 # Tareas H0.3
 
-- [x] Probar `cargo nextest run --workspace` en local, incluidos los tests de `utrr-pty` y de dibujado (R1, R8). 186/186 y `utrr-pty` 8/8 sin fallos
+- [x] Probar `cargo nextest run --workspace` en local, incluidos los tests de `bamboo-pty` y de dibujado (R1, R8). 186/186 y `bamboo-pty` 8/8 sin fallos
 - [x] `.config/nextest.toml` con el perfil `ci` y el informe JUnit (R1)
 - [x] `ci.yml`: ejecutar con nextest, `cargo test --doc`, subir el artefacto (R1–R4)
 - [x] `ci.yml`: job `report` con permisos mínimos y publicación en la PR (R5–R7)

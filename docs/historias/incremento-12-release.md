@@ -1,6 +1,6 @@
 # Incremento 12 — Rendimiento, memoria y distribución (v0.1)
 
-**Demo**: instalar `uTrr.app`, abrir 50 pestañas y verificar el presupuesto de RAM.
+**Demo**: instalar `Bamboo.app`, abrir 50 pestañas y verificar el presupuesto de RAM.
 
 **Depende de**: incrementos 0–11.
 
@@ -9,26 +9,26 @@
 ### H12.1 Latencia
 Como usuario, quiero baja latencia de tecleo.
 - **CA**: menos de 10 ms desde la entrada hasta el frame en hardware moderno.
-- **CA**: `utrr-bench` mide y registra la latencia.
+- **CA**: `bamboo-bench` mide y registra la latencia.
 
 ### H12.2 Presupuesto de memoria
-Como usuario, quiero que uTrr cumpla el presupuesto de memoria completo.
+Como usuario, quiero que Bamboo cumpla el presupuesto de memoria completo.
 - **CA**: se cumplen todos los objetivos de [memoria.md](../memoria.md).
-- **CA**: `utrr-bench` se ejecuta en la CI y una regresión de RSS superior al 10 % la falla.
+- **CA**: `bamboo-bench` se ejecuta en la CI y una regresión de RSS superior al 10 % la falla.
 - **CA**: sin fugas en `dhat` ni en Instruments (Leaks).
 - **CA**: decisión documentada sobre el asignador (`mimalloc` o sistema).
 
 ### H12.3 Instalación
-Como usuario, quiero instalar uTrr como aplicación.
-- **CA**: `uTrr.app` firmada, con terminfo incluido y scripts de integración dentro del paquete.
+Como usuario, quiero instalar Bamboo como aplicación.
+- **CA**: `Bamboo.app` firmada, con terminfo incluido y scripts de integración dentro del paquete.
 
 ### H12.4 Diagnóstico
 Como usuario, quiero logs de diagnóstico.
-- **CA**: `UTRR_LOG=debug` activa los logs con `tracing`.
+- **CA**: `BAMBOO_LOG=debug` activa los logs con `tracing`.
 
 ### H12.5 Comportamiento de ventana en macOS
 Como usuario de macOS, quiero que cerrar la ventana se comporte como en el resto de aplicaciones del sistema.
-- **CA**: la X roja cierra la ventana y uTrr sigue ejecutándose, con su icono en el Dock; `cmd+q` termina el proceso.
+- **CA**: la X roja cierra la ventana y Bamboo sigue ejecutándose, con su icono en el Dock; `cmd+q` termina el proceso.
 - **CA**: hacer clic en el icono del Dock sin ventanas abiertas crea una ventana nueva.
 - **CA**: sin ventanas, se liberan la superficie y los recursos de GPU para mantener la memoria baja.
 - **CA**: opción `quit-after-last-window-closed` (por defecto `false` en macOS) para quien prefiera terminar al cerrar la última ventana.
