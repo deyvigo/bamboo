@@ -32,6 +32,8 @@ pub struct Session {
     pub title: String,
     /// The name given to its tab by hand, shown instead of the title.
     pub name: Option<String>,
+    /// The text last looked for in its terminal, shown again when the search opens.
+    pub search_text: String,
     /// The last folder of its directory, for the sidebar: `~`, `dev`. Empty until the
     /// system tells it.
     pub folder: String,
@@ -103,6 +105,7 @@ impl Session {
             title: shell.clone(),
             folder: String::new(),
             name: None,
+            search_text: String::new(),
             activity: false,
             left_at: None,
             shell,

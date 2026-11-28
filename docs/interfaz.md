@@ -26,6 +26,10 @@ Con `sidebar-position = right` la disposición se dibuja en espejo. Con la barra
 - Botón `+` para nueva pestaña.
 - Arrastrar para reordenar; doble clic para renombrar.
 
+## Búsqueda
+
+> **Hoy** ([H11.1](specs/H11.1-search/spec.md)): `cmd+f` abre una caja flotante en la esquina superior derecha del terminal, bajo la barra de pestañas y a 8 pt de los bordes, con el campo (unas 24 letras de la fuente de las barras) y el contador `posición/total` atenuado a su derecha. Tiene el color de la zona de pestañas, el borde de la pestaña activa y sus mismas esquinas; está por encima del texto pero no cambia las filas ni las columnas, y una barra lateral asomada la tapa. Las coincidencias que se ven tienen el fondo `search-background` y la actual `search-current-background`, con el texto en el color del fondo del terminal, por encima de la selección.
+
 ## Barra lateral de ventanas
 
 Cada entrada es una **ventana** (espacio de trabajo) que agrupa sus propias pestañas. Cambiar de entrada cambia el conjunto de pestañas mostrado arriba.

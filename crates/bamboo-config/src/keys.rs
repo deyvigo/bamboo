@@ -526,6 +526,39 @@ pub(crate) static KEYS: &[Key] = &[
         },
     },
     Key {
+        name: "search-background",
+        description: "The background of the matches of a search; their text takes the background color. Without it, it is color 3 of the palette.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# search-background = #e0af68",
+        apply: |config, value| {
+            config.search_background = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.search_background = None,
+        show: |config| match config.search_background {
+            Some(color) => vec![color.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
+        name: "search-current-background",
+        description: "The background of the current match of a search.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "search-current-background = #ff9e64",
+        apply: |config, value| {
+            config.search_current_background = color(value)?;
+            Ok(())
+        },
+        reset: |config| {
+            config.search_current_background = Config::default().search_current_background;
+        },
+        show: |config| vec![config.search_current_background.to_string()],
+    },
+    Key {
         name: "keybind",
         description: "Binds a shortcut to an action, or unbinds it. `clear` removes every shortcut so far, the defaults too. Repeat it for more; a later line wins.",
         reload: Reload::Live,

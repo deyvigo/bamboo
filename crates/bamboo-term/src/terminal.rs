@@ -3,6 +3,7 @@ use vte::{Params, Perform};
 
 mod directory;
 mod prompts;
+mod search;
 mod selection;
 mod unsupported;
 
@@ -250,6 +251,8 @@ pub struct Terminal {
     display_offset: usize,
     /// The text selected with the mouse, if any.
     selection: Option<selection::Selection>,
+    /// The text being looked for, with the current match (H11.1).
+    search: Option<search::Search>,
     /// The style given to the next characters, set by SGR.
     pen: Style,
     /// The interned index of `pen`, filled in the first time it is needed.
@@ -295,6 +298,7 @@ impl Terminal {
             history: History::new(DEFAULT_SCROLLBACK_LINES, DEFAULT_SCROLLBACK_LIMIT),
             display_offset: 0,
             selection: None,
+            search: None,
             pen: Style::default(),
             pen_index: Some(0),
             styles: StyleTable::new(),
@@ -581,6 +585,7 @@ impl Terminal {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.selection = None;
+        self.forget_search_match();
         if self.display_offset != 0 {
             self.display_offset = 0;
             self.damage_all();
@@ -670,6 +675,7 @@ impl Terminal {
             self.history.release_cache();
         }
         self.selection = None;
+        self.forget_search_match();
     }
 
     /// Re-wraps the normal screen, which is the active one or the one put aside, and the
@@ -1262,6 +1268,7 @@ impl Terminal {
         self.display_offset = 0;
         self.history.release_cache();
         self.selection = None;
+        self.forget_search_match();
         self.damage_all();
     }
 
@@ -1276,6 +1283,7 @@ impl Terminal {
         self.saved = inactive.saved;
         self.keyboard = inactive.keyboard;
         self.selection = None;
+        self.forget_search_match();
         self.reset_screen_modes();
         if restore_cursor {
             self.restore_cursor();

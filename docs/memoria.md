@@ -23,6 +23,7 @@ Una regresión de RSS superior al 10 % falla la integración continua.
 | Hipervínculos y grafemas compuestos | Tabla lateral indexada; solo ocupa memoria si se usan. |
 | Historial (scrollback) | Bloques de 128 filas que **crecen bajo demanda** (no se reserva `scrollback-lines` al inicio). Los blancos finales de cada fila no se guardan. Al llenarse, un bloque se comprime (bytes por planos + LZ4) y se descomprime al hacer scroll hasta él, con una caché de 2 bloques que se libera al volver al final. Dos topes: `scrollback-lines` (exacto) y `scrollback-limit` (bytes, por bloques). |
 | Pantalla alternativa | Se asigna al entrar en el modo y se libera al salir. |
+| Búsqueda | No guarda la lista de coincidencias: solo el texto, la actual y el total. Recorre el historial bloque a bloque con un único bloque descomprimido propio (128 filas), sin tocar la caché de la vista; los resaltados salen de las filas que se ven en cada frame. Contar en 10 000 filas × 200 columnas tarda unos 15 ms en `release` (test ignorado de H11.1). |
 | Atlas de glifos | Empieza pequeño y crece por páginas; LRU; atlas de color solo si hay emoji; sin copia en RAM tras subirlo a la GPU. |
 | Fuentes | Archivos mapeados con `mmap` en lugar de leídos a memoria; fuentes de fallback cargadas de forma perezosa; un único `FontCache` compartido por todas las pestañas. |
 | Caché de shaping | Acotada por número de entradas (LRU). |

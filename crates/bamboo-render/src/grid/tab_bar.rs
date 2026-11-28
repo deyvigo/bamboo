@@ -78,6 +78,105 @@ pub struct TabEdit {
     pub selected: bool,
 }
 
+/// The box of a search over the terminal (H11.1): its text being edited and the count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchBox {
+    pub text: String,
+    /// The cursor, in characters of the text.
+    pub cursor: usize,
+    /// All the text is selected: it shows selected and without a cursor.
+    pub selected: bool,
+    /// The position of the current match from 1 (0 without one) and the number of
+    /// matches; `None` shows no count, as for an empty text.
+    pub count: Option<(usize, usize)>,
+}
+
+/// How many cells of the text of the bar the field of the search box is wide.
+const SEARCH_FIELD_CELLS: f32 = 24.0;
+/// The room kept for the count, in cells of the text of the bar: `999/9999` fits.
+const SEARCH_COUNT_CELLS: f32 = 8.0;
+/// How far the box is from the right edge and from the tab bar, and how much room is
+/// around its text, in points.
+const SEARCH_MARGIN_PT: f32 = 8.0;
+const SEARCH_PAD_PT: f32 = 6.0;
+
+/// The shapes of the search box: a rounded card with its right edge at `right` and its
+/// top at `top`, kept right of `left`, with the field and the count. The card is `fill`
+/// (opaque, so the terminal does not show through the text).
+fn search_box_shapes(
+    search: &SearchBox,
+    (left, right, top): (f32, f32, f32),
+    text: (f32, f32),
+    colors: BarColors,
+    fill: u32,
+    scale: f32,
+    measure: &mut dyn Measure,
+) -> Vec<Shape> {
+    let pad = (SEARCH_PAD_PT * scale).round();
+    let gap = text.0;
+    let count = search
+        .count
+        .map(|(at, total)| format!("{at}/{total}"))
+        .unwrap_or_default();
+    let count_chars: Vec<char> = count.chars().collect();
+    let count_width = measure
+        .width(&count_chars, false, false)
+        .max(SEARCH_COUNT_CELLS * text.0)
+        .round();
+    let field = (SEARCH_FIELD_CELLS * text.0).round();
+    let width = (2.0 * pad + field + gap + count_width).min((right - left).max(0.0));
+    let x = (right - width).round();
+    let height = text.1 + 2.0 * pad;
+    if width <= 2.0 * pad {
+        return Vec::new();
+    }
+    let clip = Range::new(x, x + width);
+    let mut shapes = vec![Shape::Rect(RectShape {
+        rect: [x, top, width, height],
+        clip,
+        fill,
+        border: colors.border,
+        radius: (TAB_RADIUS_PT * scale).min(height / 2.0),
+    })];
+    let y = top + pad;
+    // The count at the right, and the field in what is left of the card.
+    let count_x = x + width - pad - count_width;
+    let field_room = (count_x - gap - (x + pad)).max(0.0);
+    field_shapes(
+        &mut shapes,
+        measure,
+        Field {
+            x: x + pad,
+            y,
+            run_y: Some(y),
+            cell: text,
+            colors,
+            clip: Range::new(x + pad, x + pad + field_room),
+            bold: false,
+        },
+        &search.text,
+        TabEdit {
+            index: 0,
+            cursor: search.cursor,
+            selected: search.selected,
+        },
+        field_room,
+    );
+    if !count_chars.is_empty() {
+        let used = measure.width(&count_chars, false, false);
+        shapes.push(Shape::Text(TextRun {
+            x: (x + width - pad - used).round(),
+            chars: count_chars,
+            fg: colors.dim,
+            clip,
+            big: false,
+            y: Some(y),
+            bold: false,
+        }));
+    }
+    shapes
+}
+
 /// What the bar shows.
 #[derive(Debug, Default)]
 pub(super) struct TabBar {
@@ -127,6 +226,8 @@ pub(super) struct TabBar {
     /// The button that folds and unfolds the sidebar is not drawn: the sidebar is hidden
     /// by the configuration and only peeks.
     no_sidebar_toggle: bool,
+    /// The box of a search, drawn over the terminal at its top right.
+    search: Option<SearchBox>,
     dirty: bool,
 }
 
@@ -1957,6 +2058,14 @@ impl GridRenderer {
         }
     }
 
+    /// Shows the box of a search over the terminal, or none with `None`.
+    pub fn set_search_box(&mut self, search: Option<SearchBox>) {
+        if self.tab_bar.search != search {
+            self.tab_bar.search = search;
+            self.tab_bar.dirty = true;
+        }
+    }
+
     /// Builds the instances of the bar into its buffer, which grows only when the bar
     /// needs more than it holds, and its uniform block.
     pub(super) fn write_tab_bar(&mut self, queue: &wgpu::Queue) {
@@ -2050,6 +2159,25 @@ impl GridRenderer {
         }
         let edge = size.scale.round().max(1.0);
         let drawn_width = self.sidebar_drawn_width() as f32;
+        if let Some(search) = &self.tab_bar.search {
+            // Over the terminal, under a sidebar that peeks.
+            let margin = (SEARCH_MARGIN_PT * size.scale).round();
+            let zone = palette::mix(self.settings.background, self.settings.foreground, BAR_TINT);
+            let shapes = search_box_shapes(
+                search,
+                (
+                    sidebar_width + margin,
+                    self.surface_size.0 as f32 - margin,
+                    size.height + margin,
+                ),
+                scene.text_cell,
+                colors,
+                pack_color(self.tab_bar.style.background.unwrap_or(zone)),
+                size.scale,
+                &mut bar_measure(&mut self.bar_font, &mut self.font, size),
+            );
+            scene.shapes.extend(shapes);
+        }
         if self.tab_bar.sidebar_overlay_pt.is_some() && drawn_width > 0.0 {
             // Peeking, the sidebar covers the terminal and the tab bar: nothing of them
             // shows through it, even in a translucent window.
@@ -2875,6 +3003,76 @@ mod tests {
             &mut CellMeasure::test(),
         );
         assert_eq!(done.drawn, end.drawn);
+    }
+
+    fn search_box(text: &str, count: Option<(usize, usize)>) -> Vec<Shape> {
+        let search = SearchBox {
+            text: text.to_owned(),
+            cursor: text.chars().count(),
+            selected: false,
+            count,
+        };
+        search_box_shapes(
+            &search,
+            (0.0, 1000.0, 40.0),
+            (9.0, 14.0),
+            COLORS,
+            0x1234_5678,
+            1.0,
+            &mut CellMeasure::test(),
+        )
+    }
+
+    #[test]
+    fn the_search_box_is_a_card_at_the_right_with_the_field_and_the_count() {
+        let shapes = search_box("needle", Some((3, 12)));
+        let Shape::Rect(card) = &shapes[0] else {
+            panic!("{shapes:?}")
+        };
+        // 6 of padding each side, 24 cells of field, a cell of gap, 8 of count.
+        let width = 12.0 + 24.0 * 9.0 + 9.0 + 8.0 * 9.0;
+        assert_eq!(card.rect, [1000.0 - width, 40.0, width, 26.0]);
+        assert_eq!(card.fill, 0x1234_5678);
+        assert_eq!(card.border, COLORS.border);
+        let texts: Vec<(f32, String)> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(run) => Some((run.x, run.chars.iter().collect())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts[0], (1000.0 - width + 6.0, "needle".to_owned()));
+        // The count ends at the padding.
+        assert_eq!(texts[1], (1000.0 - 6.0 - 4.0 * 9.0, "3/12".to_owned()));
+    }
+
+    #[test]
+    fn an_empty_search_shows_no_count_and_a_narrow_window_keeps_the_box_inside() {
+        let shapes = search_box("", None);
+        assert!(
+            !shapes.iter().any(|shape| matches!(shape, Shape::Text(_))),
+            "{shapes:?}"
+        );
+        let search = SearchBox {
+            text: "x".to_owned(),
+            cursor: 1,
+            selected: false,
+            count: Some((0, 0)),
+        };
+        let shapes = search_box_shapes(
+            &search,
+            (100.0, 250.0, 40.0),
+            (9.0, 14.0),
+            COLORS,
+            0,
+            1.0,
+            &mut CellMeasure::test(),
+        );
+        let Shape::Rect(card) = &shapes[0] else {
+            panic!()
+        };
+        assert_eq!(card.rect[0], 100.0);
+        assert_eq!(card.rect[2], 150.0);
     }
 
     /// The text a field shows and where its cursor is, in cells of 9 pixels, in `room`

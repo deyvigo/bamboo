@@ -88,6 +88,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H10.4 Actividad en la barra lateral | [H10.4-window-activity](H10.4-window-activity/spec.md) | Verificada |
 | H10.5 Navegación por prompts | [H10.5-prompt-navigation](H10.5-prompt-navigation/spec.md) | Verificada |
 | H10.6 Control de la integración | [H10.6-shell-integration-control](H10.6-shell-integration-control/spec.md) | Verificada |
+| H11.1 Búsqueda | [H11.1-search](H11.1-search/spec.md) | Verificada |
 
 ### Estados
 

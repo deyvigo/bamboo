@@ -288,6 +288,11 @@ impl Renderer {
         self.grid.set_tab_edit(edit);
     }
 
+    /// Shows the box of a search over the terminal, or none with `None`.
+    pub fn set_search_box(&mut self, search: Option<crate::SearchBox>) {
+        self.grid.set_search_box(search);
+    }
+
     /// The height of the tab bar in physical pixels, `0` without one. The grid starts
     /// below it.
     pub fn tab_bar_height(&self) -> u32 {
@@ -430,6 +435,12 @@ impl Renderer {
     /// frame; the glyph atlas is not touched.
     pub fn set_selection_color(&mut self, color: Rgb) {
         self.grid.set_selection_color(color);
+    }
+
+    /// Changes the backgrounds of the matches of a search and of the current one. Every
+    /// row is rebuilt on the next frame; the glyph atlas is not touched.
+    pub fn set_search_colors(&mut self, matches: Rgb, current: Rgb) {
+        self.grid.set_search_colors(matches, current);
     }
 
     /// Changes the opacity of the default background, from 0 to 1. Every row is rebuilt on
