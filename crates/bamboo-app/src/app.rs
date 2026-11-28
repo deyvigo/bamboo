@@ -462,7 +462,12 @@ impl Gui {
         let bar_size_changed = file_size != self.config_font_size;
         self.config_font_size = file_size;
         let changes = self.apply_settings(new);
-        if bar_size_changed || changes.font_family || changes.font_weight || changes.font_features {
+        if bar_size_changed
+            || changes.bar_font_family
+            || changes.font_family
+            || changes.font_weight
+            || changes.font_features
+        {
             self.reload_bar_font();
         }
         if changes.is_empty() {
@@ -2687,17 +2692,29 @@ fn load_font(
     Ok((font, missing_before_main(&settings.font_family, &missing)))
 }
 
-/// The font of the tab bar and the sidebar: the family, weights and features of the
-/// terminal, without its `line-height` and `letter-spacing`, and big enough that their
-/// text is [`BAR_TEXT_EXTRA_PT`] bigger than [`BAR_TEXT_SCALE`] of `font-size`. Its size
-/// comes from the configuration (`config_size_pt`), not from `cmd +` and `cmd -`. `None`
-/// if it cannot be loaded: the bars then use the font of the terminal.
+/// The font of the tab bar and the sidebar (`bar-font-family`): the font of the interface
+/// of the system, or the family named, big enough that their text is
+/// [`BAR_TEXT_EXTRA_PT`] bigger than [`BAR_TEXT_SCALE`] of `font-size`. Its size comes
+/// from the configuration (`config_size_pt`), not from `cmd +` and `cmd -`. A family that
+/// is not installed is logged and the system one is used; without either, the family,
+/// weights and features of the terminal, without its `line-height` and `letter-spacing`.
+/// `None` if not even that loads: the bars then use the font of the terminal.
 fn load_bar_font(
     settings: &Settings,
     config_size_pt: f32,
     scale_factor: f64,
 ) -> Option<(Font, f32)> {
     let size_pt = config_size_pt + BAR_TEXT_EXTRA_PT / BAR_TEXT_SCALE;
+    let named = settings.bar_font_family.as_deref().and_then(|family| {
+        let font = Font::load_family(family, size_pt, scale_factor);
+        if font.is_none() {
+            tracing::warn!(family, "bar font family not found; the system one is used");
+        }
+        font
+    });
+    if let Some(font) = named.or_else(|| Font::load_system_ui(size_pt, scale_factor)) {
+        return Some((font, size_pt));
+    }
     let bar = Settings {
         font_size_pt: size_pt,
         line_height: 1.0,

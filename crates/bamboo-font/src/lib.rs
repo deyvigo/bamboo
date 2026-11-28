@@ -5,6 +5,6 @@ mod lines;
 mod system;
 
 pub use font::{
-    CellGlyphs, CellMetrics, DEFAULT_FEATURES, FaceStyle, Feature, Font, FontError, Part,
-    ShapeHints, Weights, list_families,
+    CellGlyphs, CellMetrics, DEFAULT_FEATURES, FaceStyle, Feature, Font, FontError, LineGlyph,
+    Part, ShapeHints, Weights, list_families,
 };

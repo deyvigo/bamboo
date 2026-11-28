@@ -18,6 +18,12 @@ const CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/Courier.ttc",
 ];
 
+/// The font of the interface of the system, by its file: macOS.
+const UI_FILES: &[&str] = &["/System/Library/Fonts/SFNS.ttf"];
+/// The font of the interface by family, where there is no file of the system to take:
+/// common sans-serif ones of Linux.
+const UI_FAMILIES: &[&str] = &["Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans"];
+
 /// Where fonts are looked up by family name.
 const FONT_DIRS: &[&str] = &["/System/Library/Fonts", "/Library/Fonts"];
 /// How deep inside a font directory the search goes.
@@ -164,6 +170,15 @@ impl CellGlyphs {
     }
 }
 
+/// A glyph of a line of proportional text (the bars), placed by the advances of the
+/// glyphs before it rather than in a cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineGlyph {
+    pub glyph: CellGlyphs,
+    /// Where its origin is, in pixels from the start of the line.
+    pub x: f32,
+}
+
 /// One face of the family: the file it is in and its index inside it.
 #[derive(Clone)]
 struct Face {
@@ -306,6 +321,25 @@ impl FontSet {
         }
     }
 
+    /// Opens the face of `slot` for shaping, at its weight, if it is not yet: a bold
+    /// drawn from a variable font is shaped with the advances of that weight.
+    fn prepare_shaping(&mut self, slot: usize) {
+        if self.shaping[slot].is_some() {
+            return;
+        }
+        let face = &self.faces[slot];
+        let source: Arc<dyn AsRef<[u8]> + Send + Sync> = face.data.clone();
+        self.shaping[slot] = harfrust::font::Font::new(source, face.index as u32).map(|font| {
+            match self.wght[slot] {
+                Some(value) => font
+                    .instance_builder()
+                    .variations([("wght", value)])
+                    .build(),
+                None => font,
+            }
+        });
+    }
+
     /// The `wght` setting of `slot`, ready for the scaler.
     fn variation(&self, slot: usize) -> Option<(&'static str, f32)> {
         self.wght[slot].map(|value| ("wght", value))
@@ -391,6 +425,19 @@ impl Font {
             }
         }
         Err(FontError::NotFound(CANDIDATES.join(", ")))
+    }
+
+    /// Loads the proportional font of the interface of the system (SF Pro on macOS), or
+    /// `None` if there is none.
+    pub fn load_system_ui(size_pt: f32, scale_factor: f64) -> Option<Self> {
+        UI_FILES
+            .iter()
+            .find_map(|path| Self::open(Path::new(path), size_pt, scale_factor))
+            .or_else(|| {
+                UI_FAMILIES
+                    .iter()
+                    .find_map(|family| Self::load_family(family, size_pt, scale_factor))
+            })
     }
 
     /// Loads the font family called `family` from the system font directories and the
@@ -577,8 +624,10 @@ impl Font {
         let CellMetrics { width, height, .. } = self.metrics;
         out.clear();
         out.resize(width as usize * height as usize, 0);
+        let metrics = self.metrics;
         for part in cell.parts() {
-            self.blit(*part, style, out);
+            let x = i64::from(part.dx) * i64::from(width) + self.offset_x;
+            self.blit(*part, style, metrics, x, out);
         }
     }
 
@@ -600,20 +649,22 @@ impl Font {
         out.resize(width as usize * height as usize * 4, 0);
         for part in cell.parts() {
             if let Some(Slot::System(font)) = self.sets.get(usize::from(part.font)) {
-                let x = i64::from(part.dx) * i64::from(width);
-                font.draw_color(part.glyph, part.span, x, self.metrics, out);
+                let x = f64::from(part.dx) * f64::from(width);
+                let room = (x, f64::from(width) * f64::from(part.span.max(1)));
+                font.draw_color(part.glyph, room, self.metrics, out);
             }
         }
     }
 
-    /// Draws one glyph into the cell bitmap `out`, keeping the darker pixel where two
-    /// glyphs overlap.
-    fn blit(&mut self, part: Part, style: FaceStyle, out: &mut [u8]) {
+    /// Draws one glyph into `out`, a bitmap of the size of `metrics` with the baseline
+    /// where it says, with the origin of the glyph `x` pixels from its left. Keeps the
+    /// darker pixel where two glyphs overlap.
+    fn blit(&mut self, part: Part, style: FaceStyle, metrics: CellMetrics, x: i64, out: &mut [u8]) {
         let CellMetrics {
             width,
             height,
             baseline,
-        } = self.metrics;
+        } = metrics;
         let glyph = part.glyph;
         if part.font == lines::DRAWN_FONT {
             if let Some(ch) = char::from_u32(u32::from(glyph)) {
@@ -624,8 +675,7 @@ impl Font {
         let set = match self.sets.get(usize::from(part.font)) {
             Some(Slot::Open(set)) => set,
             Some(Slot::System(font)) => {
-                let x = i64::from(part.dx) * i64::from(width) + self.offset_x;
-                font.draw(glyph, x, self.metrics, out);
+                font.draw(glyph, x, metrics, out);
                 return;
             }
             _ => return,
@@ -648,8 +698,7 @@ impl Font {
         };
 
         let placement = image.placement;
-        let left =
-            i64::from(placement.left) + i64::from(part.dx) * i64::from(width) + self.offset_x;
+        let left = i64::from(placement.left) + x;
         let top = i64::from(baseline) - i64::from(placement.top);
         for row in 0..placement.height as usize {
             let y = top + row as i64;
@@ -665,6 +714,167 @@ impl Font {
                 *target = (*target).max(image.data[row * placement.width as usize + col]);
             }
         }
+    }
+
+    /// Shapes `chars` as a line of proportional text in `style`: each glyph where the
+    /// advances of the ones before it leave it, kerning included, with the same fallback
+    /// fonts as [`Font::shape`]. Spaces give no glyph, only their advance. Returns the
+    /// width of the line in pixels.
+    pub fn shape_line(
+        &mut self,
+        chars: &[char],
+        style: FaceStyle,
+        out: &mut Vec<LineGlyph>,
+    ) -> f32 {
+        out.clear();
+        if chars.is_empty() {
+            return 0.0;
+        }
+        self.assign_fonts(chars, style);
+        let assigned = std::mem::take(&mut self.assigned);
+        let features = std::mem::take(&mut self.features);
+        let mut pen = 0.0;
+        let mut start = 0;
+        while start < chars.len() {
+            let set = assigned[start];
+            let end = start
+                + assigned[start..]
+                    .iter()
+                    .take_while(|other| **other == set)
+                    .count();
+            pen = self.shape_line_run(
+                usize::from(set),
+                &chars[start..end],
+                style,
+                &features,
+                pen,
+                out,
+            );
+            start = end;
+        }
+        self.assigned = assigned;
+        self.features = features;
+        pen
+    }
+
+    /// Shapes a stretch of a line that the font `set` draws, from `pen`, and returns
+    /// where the pen ends.
+    fn shape_line_run(
+        &mut self,
+        set: usize,
+        chars: &[char],
+        style: FaceStyle,
+        features: &[harfrust::Feature],
+        mut pen: f32,
+        out: &mut Vec<LineGlyph>,
+    ) -> f32 {
+        let font = set as u8;
+        if let Some(Slot::System(system)) = self.sets.get(set) {
+            let span = u8::from(system.is_color());
+            for &ch in chars {
+                let glyph = system.glyph(ch);
+                if ch != ' ' && glyph != 0 {
+                    let mut cell = CellGlyphs::default();
+                    cell.push(Part {
+                        glyph,
+                        dx: 0,
+                        font,
+                        span,
+                    });
+                    out.push(LineGlyph {
+                        glyph: cell,
+                        x: pen,
+                    });
+                }
+                pen += system.advance(glyph) as f32;
+            }
+            return pen;
+        }
+        let slot = style.slot();
+        let Some(Slot::Open(fontset)) = self.sets.get_mut(set) else {
+            return pen;
+        };
+        fontset.prepare_shaping(slot);
+        let Some(hb_font) = &fontset.shaping[slot] else {
+            return pen;
+        };
+        let shaper = ShaperFont::new(hb_font);
+        let ratio = self.size_px / f32::from(hb_font.units_per_em().max(1));
+        self.buffer.clear();
+        for (index, ch) in chars.iter().enumerate() {
+            let ch = if *ch == '\0' { ' ' } else { *ch };
+            self.buffer.push(u32::from(ch), index as u32);
+        }
+        self.buffer.set_direction(Direction::LeftToRight);
+        self.buffer.guess_segment_properties();
+        self.buffer.set_direction(Direction::LeftToRight);
+        let options = harfrust::ShapeOptions::new().features(features);
+        if harfrust::shape(&shaper, &mut self.buffer, options).is_err() {
+            return pen;
+        }
+        let infos = self.buffer.glyph_infos();
+        let positions = self.buffer.glyph_positions();
+        for (info, position) in infos.iter().zip(positions) {
+            let blank = chars.get(info.cluster as usize) == Some(&' ');
+            if let (false, Ok(glyph)) = (blank, u16::try_from(info.glyph_id)) {
+                let mut cell = CellGlyphs::default();
+                cell.push(Part {
+                    glyph,
+                    dx: 0,
+                    font,
+                    span: 0,
+                });
+                out.push(LineGlyph {
+                    glyph: cell,
+                    x: pen + position.x_offset as f32 * ratio,
+                });
+            }
+            pen += position.x_advance as f32 * ratio;
+        }
+        pen
+    }
+
+    /// Rasterizes a glyph of a line ([`Font::shape_line`]) into `out` as coverage bytes
+    /// of the size of `slot`, with its baseline, and the origin of the glyph `x` pixels
+    /// from the left. The glyph is cut only by the edges of `slot`. `out` is resized
+    /// and overwritten.
+    pub fn rasterize_line_glyph(
+        &mut self,
+        glyph: &LineGlyph,
+        style: FaceStyle,
+        slot: CellMetrics,
+        x: i64,
+        out: &mut Vec<u8>,
+    ) {
+        out.clear();
+        out.resize(slot.width as usize * slot.height as usize, 0);
+        for part in glyph.glyph.parts() {
+            self.blit(*part, style, slot, x, out);
+        }
+    }
+
+    /// Rasterizes a glyph of a line in color, as [`Font::rasterize_line_glyph`] does,
+    /// into premultiplied RGBA: scaled down to fit its advance and the height of `slot`.
+    pub fn rasterize_line_color(
+        &mut self,
+        glyph: &LineGlyph,
+        slot: CellMetrics,
+        x: i64,
+        out: &mut Vec<u8>,
+    ) {
+        out.clear();
+        out.resize(slot.width as usize * slot.height as usize * 4, 0);
+        for part in glyph.glyph.parts() {
+            if let Some(Slot::System(font)) = self.sets.get(usize::from(part.font)) {
+                let room = (x as f64, font.advance(part.glyph));
+                font.draw_color(part.glyph, room, slot, out);
+            }
+        }
+    }
+
+    /// The size of the font in pixels: one em.
+    pub fn em(&self) -> f32 {
+        self.size_px
     }
 
     /// Shapes `chars`, one per cell, in `style` and says what each cell shows.
@@ -1101,11 +1311,7 @@ impl Font {
         let Some(Slot::Open(fontset)) = self.sets.get_mut(set) else {
             return;
         };
-        if fontset.shaping[slot].is_none() {
-            let face = &fontset.faces[slot];
-            let source: Arc<dyn AsRef<[u8]> + Send + Sync> = face.data.clone();
-            fontset.shaping[slot] = harfrust::font::Font::new(source, face.index as u32);
-        }
+        fontset.prepare_shaping(slot);
         let Some(hb_font) = &fontset.shaping[slot] else {
             return;
         };
@@ -1416,10 +1622,17 @@ fn cell_metrics(font: &FontRef, wght: Option<f32>, size_px: f32) -> CellMetrics 
         })
         .collect();
     let metrics = font.metrics(&coords).scale(size_px);
+    // A digit: in a monospace font every glyph is as wide, and in a proportional one the
+    // digits are the width of an average letter (and of each other).
+    let charmap = font.charmap();
+    let reference = match charmap.map('0') {
+        0 => charmap.map('M'),
+        glyph => glyph,
+    };
     let advance = font
         .glyph_metrics(&coords)
         .scale(size_px)
-        .advance_width(font.charmap().map('M'));
+        .advance_width(reference);
     let width = advance.round().max(1.0) as u32;
     let height = (metrics.ascent + metrics.descent + metrics.leading)
         .round()
@@ -2487,5 +2700,95 @@ mod tests {
         let mut font = font(2.0);
         let cells = shaped(&mut font, "a b\u{2800}\u{e0b8}");
         assert!(cells.iter().all(|cell| !drawn_part(cell)), "{cells:?}");
+    }
+
+    // --- Lines of proportional text (H8.10) ---
+
+    fn ui_font() -> Option<Font> {
+        let font = Font::load_system_ui(14.0, 2.0);
+        if font.is_none() {
+            eprintln!("skipped: no font of the interface");
+        }
+        font
+    }
+
+    fn line(font: &mut Font, text: &str) -> (Vec<LineGlyph>, f32) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let width = font.shape_line(&chars, FaceStyle::REGULAR, &mut out);
+        (out, width)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_font_of_the_interface_is_sf_pro_on_macos() {
+        let Some(font) = ui_font() else { return };
+        assert!(font.main().faces[0].path.ends_with("SFNS.ttf"));
+        // A variable font: its bold is a weight of its own.
+        assert!(font.has_face(BOLD));
+    }
+
+    #[test]
+    fn a_line_is_placed_by_the_advances_and_spaces_give_no_glyph() {
+        let Some(mut font) = ui_font() else { return };
+        let (narrow, narrow_width) = line(&mut font, "iiii");
+        let (wide, wide_width) = line(&mut font, "MMMM");
+        assert_eq!((narrow.len(), wide.len()), (4, 4));
+        assert!(
+            narrow_width < wide_width / 2.0,
+            "{narrow_width} {wide_width}"
+        );
+        assert_eq!(narrow[0].x, 0.0);
+        assert!(narrow.windows(2).all(|pair| pair[0].x < pair[1].x));
+        let (spaced, spaced_width) = line(&mut font, "a b");
+        assert_eq!(spaced.len(), 2);
+        assert!(spaced_width > line(&mut font, "ab").1);
+        assert_eq!(line(&mut font, "").1, 0.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bold_line_of_a_variable_font_takes_the_advances_of_its_weight() {
+        let Some(mut font) = ui_font() else { return };
+        let chars: Vec<char> = "Documents uTrr".chars().collect();
+        let mut out = Vec::new();
+        let regular = font.shape_line(&chars, FaceStyle::REGULAR, &mut out);
+        let bold = font.shape_line(&chars, BOLD, &mut out);
+        assert!(bold > regular + 2.0, "{regular} {bold}");
+    }
+
+    #[test]
+    fn a_monospace_line_advances_one_cell_per_char() {
+        let mut font = font(2.0);
+        let cell = font.cell_metrics().width as f32;
+        let (glyphs, width) = line(&mut font, "abc");
+        assert!((width - 3.0 * cell).abs() <= 3.0, "{width} {cell}");
+        assert!((glyphs[2].x - 2.0 * cell).abs() <= 2.0);
+    }
+
+    /// Whether any pixel of the first or last column of `bitmap`, `width` wide, has ink.
+    fn touches_the_sides(bitmap: &[u8], width: usize) -> bool {
+        bitmap
+            .chunks(width)
+            .any(|row| row[0] > 0 || row[width - 1] > 0)
+    }
+
+    #[test]
+    fn a_glyph_wider_than_a_cell_keeps_all_its_ink_in_a_slot_of_its_own() {
+        // Measured with Menlo: these symbols reach both sides of its cell.
+        let mut font = font(2.0);
+        let metrics = font.cell_metrics();
+        let slot = CellMetrics {
+            width: (2.0 * font.em()).ceil() as u32,
+            ..metrics
+        };
+        let pad = (font.em() / 2.0).round() as i64;
+        let mut bitmap = Vec::new();
+        for symbol in ['✳', '✻', '●'] {
+            let (glyphs, _) = line(&mut font, &symbol.to_string());
+            font.rasterize_line_glyph(&glyphs[0], FaceStyle::REGULAR, slot, pad, &mut bitmap);
+            assert!(bitmap.iter().any(|&value| value > 0), "{symbol}");
+            assert!(!touches_the_sides(&bitmap, slot.width as usize), "{symbol}");
+        }
     }
 }
