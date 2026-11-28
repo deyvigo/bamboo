@@ -30,6 +30,10 @@ Con `sidebar-position = right` la disposición se dibuja en espejo. Con la barra
 
 > **Hoy** ([H11.1](specs/H11.1-search/spec.md)): `cmd+f` abre una caja flotante en la esquina superior derecha del terminal, bajo la barra de pestañas y a 8 pt de los bordes, con el campo (unas 24 letras de la fuente de las barras) y el contador `posición/total` atenuado a su derecha. Tiene el color de la zona de pestañas, el borde de la pestaña activa y sus mismas esquinas; está por encima del texto pero no cambia las filas ni las columnas, y una barra lateral asomada la tapa. Las coincidencias que se ven tienen el fondo `search-background` y la actual `search-current-background`, con el texto en el color del fondo del terminal, por encima de la selección.
 
+## Enlaces
+
+> **Hoy** ([H11.2](specs/H11.2-links/spec.md)): mientras se mantiene `cmd`, el enlace bajo el puntero (una URL del texto o un hipervínculo `OSC 8`) se subraya entero, también la parte que siga en otra fila, con el color de su texto, y el puntero pasa a ser una mano. Sin `cmd` no se señala nada.
+
 ## Texto en composición
 
 > **Hoy** ([H11.5](specs/H11.5-ime-preedit/spec.md)): mientras el sistema compone texto (una tecla muerta, o una palabra del IME japonés), se dibuja en el cursor con la fuente del terminal, en el color del texto y subrayado, tapando las celdas que ocupa hasta que termina; el cursor va donde dice el sistema dentro de ella y lo que no cabe en la fila no se ve. En los campos de renombrar y de búsqueda se ve igual, insertada en el cursor del campo con una línea debajo.
