@@ -16,7 +16,7 @@ use bamboo_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding, tab_bar_height,
 };
-use bamboo_term::{SelectionMove, Terminal};
+use bamboo_term::{Link, SelectionMove, Terminal};
 use bamboo_ui::{
     Dock, EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, SidebarWidth,
     StripBar, StripOptions, TabStrip, Tabs, on_sidebar_edge,
@@ -43,6 +43,7 @@ use crate::closing;
 use crate::composing::{compose, preedit};
 use crate::dialog;
 use crate::directory::{self, Inherited, Places, is_dir};
+use crate::links;
 use crate::menu::{self, MenuChoice};
 use crate::notices::Notices;
 use crate::paste;
@@ -223,6 +224,10 @@ struct Gui {
     /// The input method is off while `cmd` is held, after a composition was cancelled
     /// for a shortcut: it comes back when `cmd` is released.
     ime_paused: bool,
+    /// The link under the pointer while `cmd` is held, underlined (H11.2).
+    link: Option<Link>,
+    /// The left button went down on a link: its release does nothing either.
+    link_press: bool,
     /// How far the row of tabs is scrolled when they do not all fit in the bar.
     bar_scroll: BarScroll,
     /// How far the column of entries of the sidebar is scrolled when they do not all fit.
@@ -463,6 +468,8 @@ impl Gui {
             preedit: None,
             ime_cell: None,
             ime_paused: false,
+            link: None,
+            link_press: false,
             bar_scroll: BarScroll::default(),
             sidebar_scroll: BarScroll::default(),
             sidebar_revealed: None,
@@ -792,6 +799,10 @@ impl Gui {
             terminal.cursor()
         };
         self.place_ime(cursor);
+        if self.modifiers.super_key() {
+            // The text under the pointer may have changed with the output.
+            self.update_link();
+        }
         self.window.pre_present_notify();
         if !self.renderer.present() {
             self.window.request_redraw();
@@ -2208,6 +2219,7 @@ impl Gui {
     fn cursor_left(&mut self) {
         self.pointer_inside = false;
         self.update_bar_hover();
+        self.update_link();
     }
 
     /// The pointer moved with a tab held: over another tab, the held one takes its place.
@@ -2424,6 +2436,54 @@ impl Gui {
             self.edit_search(EditKey::Text(text));
         } else {
             self.write_to_shell(text.as_bytes());
+        }
+    }
+
+    /// Finds the link under the pointer while `cmd` is held, and underlines it with the
+    /// pointer as a hand; without `cmd`, or off the terminal, there is none.
+    fn update_link(&mut self) {
+        let link = (self.modifiers.super_key()
+            && self.pointer_inside
+            && !self.on_sidebar()
+            && !self.on_tab_bar())
+        .then(|| self.cell_under_pointer())
+        .flatten()
+        .and_then(|(row, col)| lock(&self.terminal).link_at(row, col));
+        if link == self.link {
+            return;
+        }
+        self.renderer
+            .set_link_hover(link.as_ref().map_or(&[][..], |link| &link.cells));
+        if !self.on_edge {
+            self.window.set_cursor(if link.is_some() {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            });
+        }
+        self.link = link;
+        self.window.request_redraw();
+    }
+
+    /// Opens the link under the pointer, or shows its file in Finder.
+    fn open_link(&mut self) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        match links::target(&link.uri, &self.places.hostname) {
+            // Finder says nothing about a file that is not there: Bamboo does.
+            Some(links::Target::Reveal(path)) if !path.exists() => {
+                if let Some(duration) = self.settings.notice_duration {
+                    self.notices
+                        .flash("File not found", Instant::now(), duration);
+                    self.refresh_notice();
+                }
+            }
+            Some(target) => links::open(&target),
+            None => {
+                let scheme = link.uri.split(':').next().unwrap_or_default();
+                tracing::info!(scheme, "link not opened: its scheme is not allowed");
+            }
         }
     }
 
@@ -2864,6 +2924,7 @@ impl Gui {
             return;
         }
         self.update_bar_hover();
+        self.update_link();
         if self.bar_drag.is_some() {
             self.drag_tab();
             return;
@@ -2900,6 +2961,21 @@ impl Gui {
             winit::event::MouseButton::Right => MouseButton::Right,
             _ => return,
         };
+        // `cmd+click` on a link opens it, before the selection and the program (H11.2).
+        if button == MouseButton::Left {
+            match state {
+                ElementState::Pressed if self.link.is_some() => {
+                    self.open_link();
+                    self.link_press = true;
+                    return;
+                }
+                ElementState::Released if self.link_press => {
+                    self.link_press = false;
+                    return;
+                }
+                _ => {}
+            }
+        }
         // The edge of the sidebar takes the left button before what is on either side.
         if button == MouseButton::Left {
             match state {
@@ -3501,6 +3577,7 @@ impl ApplicationHandler<UserEvent> for App {
                 gui.right_option = modifiers.ralt_state() == ModifiersKeyState::Pressed;
                 gui.peek_modifiers();
                 gui.ime_modifiers();
+                gui.update_link();
             }
             WindowEvent::Focused(focused) => gui.set_focused(focused),
             // The repeats of the key that holds the sidebar open do nothing.
