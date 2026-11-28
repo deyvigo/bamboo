@@ -8,7 +8,7 @@ shell-integration/zsh/   .zshenv, bamboo.zsh                                  R1
 bamboo-shell             ZSHENV, BAMBOO_ZSH (include_str!)                    R1
                          resources_dir_with(env) -> Option<PathBuf>            R2
                          install(dir) -> io::Result<PathBuf>                  R2
-                         zsh_env(program, zdotdir, dir) -> Injection           R3, R4
+                         zsh_env(zdotdir, dir) -> Injection (H10.6: sin program) R3, R4
                          tests con el zsh real                                R5–R12
 bamboo-pty               SpawnOptions::env_remove: Vec<OsString>              R4
 bamboo-app               session.rs: install + zsh_env antes de Pty::spawn     R2–R4

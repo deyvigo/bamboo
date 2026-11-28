@@ -13,6 +13,7 @@ Bamboo lanza `zsh -l` (shell de login) y define:
 | `TERM_PROGRAM` | `bamboo` |
 | `TERM_PROGRAM_VERSION` | versión de Bamboo |
 | `LANG` | el heredado; `en_US.UTF-8` si no hay ninguno |
+| `BAMBOO_RESOURCES` | la carpeta de recursos de Bamboo (`$XDG_DATA_HOME/bamboo` o `~/.local/share/bamboo`), con cualquier shell y cualquier valor de `shell-integration`; no se define si Bamboo no puede escribir allí ([H10.6](specs/H10.6-shell-integration-control/spec.md)) |
 
 ## Compatibilidad necesaria para los plugins
 
@@ -36,9 +37,9 @@ Para ver qué secuencias ignora Bamboo, se arranca con `RUST_LOG=bamboo_term::un
 
 ## Inyección no intrusiva
 
-Cuando la shell es zsh (el nombre de su ejecutable es `zsh`), Bamboo carga su integración sin tocar los archivos del usuario ([H10.2](specs/H10.2-zsh-injection/spec.md)):
+Con `shell-integration = auto` (por defecto), cuando la shell es zsh (el nombre de su ejecutable es `zsh`), Bamboo carga su integración sin tocar los archivos del usuario ([H10.2](specs/H10.2-zsh-injection/spec.md)):
 
-1. Escribe los archivos de `shell-integration/zsh/` (`.zshenv` y `bamboo.zsh`, incluidos en el binario) en `$XDG_DATA_HOME/bamboo/shell-integration/zsh/`, o en `~/.local/share/bamboo/shell-integration/zsh/` si `XDG_DATA_HOME` no está. Solo los reescribe si faltan o han cambiado. Si no puede, zsh arranca sin integración y queda un aviso en el registro.
+1. Escribe, antes de cada sesión y con cualquier shell, los archivos de `shell-integration/zsh/` (`.zshenv` y `bamboo.zsh`, incluidos en el binario) en `$XDG_DATA_HOME/bamboo/shell-integration/zsh/`, o en `~/.local/share/bamboo/shell-integration/zsh/` si `XDG_DATA_HOME` no está. Solo los reescribe si faltan o han cambiado. Si no puede, zsh arranca sin integración y queda un aviso en el registro.
 2. Si el usuario tenía `ZDOTDIR`, guarda su valor en `BAMBOO_ZSH_ZDOTDIR` (aunque esté vacía), y apunta `ZDOTDIR` a esa carpeta.
 3. zsh lee el `.zshenv` de Bamboo, que devuelve `ZDOTDIR` a su valor (o la quita si no estaba), borra `BAMBOO_ZSH_ZDOTDIR` y carga el `.zshenv` del usuario. En shells interactivas carga después `bamboo.zsh`, que define `BAMBOO_SHELL_INTEGRATION` (sin exportar) y, más adelante, los hooks.
 4. zsh sigue por su cuenta con `.zprofile`, `.zshrc` y `.zlogin` del `ZDOTDIR` del usuario. Cada archivo se carga **intacto, una sola vez y en el orden de siempre**, y las zsh que se lancen dentro ya no ven la inyección. Bamboo nunca modifica los archivos del usuario.
@@ -83,8 +84,23 @@ Bamboo guarda el último directorio local de cada terminal; un `OSC 7` de otra m
 
 ## Modo manual
 
-Con `shell-integration = none`, la inyección se desactiva. Para activar solo los hooks, añadir al `.zshrc`:
+`shell-integration` decide si se inyecta ([H10.6](specs/H10.6-shell-integration-control/spec.md)):
+
+| Valor | Se inyecta |
+|---|---|
+| `auto` | Si el ejecutable de la shell se llama `zsh` |
+| `zsh` | Siempre, aunque el ejecutable se llame de otra forma (`zsh-5.9`, un enlace propio) |
+| `none` | Nunca: `ZDOTDIR` llega como estaba y zsh arranca como fuera de Bamboo |
+
+El cambio se aplica al guardar, a las sesiones que se abran después.
+
+Con `none`, los hooks se pueden cargar a mano añadiendo al `.zshrc`:
 
 ```zsh
-source "$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh"
+[[ -n $BAMBOO_RESOURCES ]] && source "$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh"
 ```
+
+La comprobación de `BAMBOO_RESOURCES` hace que el mismo `.zshrc` no dé error en otros terminales; dentro de Bamboo basta con `source "$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh"`. Cargado así, `bamboo.zsh` hace lo mismo que inyectado: `OSC 7` y `OSC 133` desde el primer prompt, sin escribir nada mientras se cargan los archivos de arranque.
+
+- Si la shell ya tiene la inyección, la línea no hace nada: `bamboo.zsh` sale si `BAMBOO_SHELL_INTEGRATION` está definida, así que los hooks no se duplican.
+- `BAMBOO_RESOURCES` está exportada, así que una zsh lanzada dentro de la sesión también carga los hooks con esa línea.

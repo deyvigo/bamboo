@@ -45,6 +45,18 @@ pub enum WorkingDirectory {
     Path(PathBuf),
 }
 
+/// Whether Bamboo injects its zsh integration into the shell of a new session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellIntegration {
+    /// Injected when the program of the shell is named `zsh`.
+    #[default]
+    Auto,
+    /// Injected whatever the name of the program.
+    Zsh,
+    /// Never injected; `bamboo.zsh` can still be loaded by hand.
+    None,
+}
+
 /// An OpenType feature turned on or off, such as `liga` or `-calt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Feature {
@@ -155,6 +167,7 @@ pub struct Config {
     /// [`TitleFormat`](bamboo_ui::TitleFormat).
     pub tab_title_format: String,
     pub working_directory: WorkingDirectory,
+    pub shell_integration: ShellIntegration,
 }
 
 /// The 16 ANSI colors: eight normal, then eight bright.
@@ -230,6 +243,7 @@ impl Default for Config {
             tab_bar_opacity: None,
             tab_title_format: bamboo_ui::DEFAULT_TITLE_FORMAT.to_string(),
             working_directory: WorkingDirectory::Inherit,
+            shell_integration: ShellIntegration::Auto,
         }
     }
 }

@@ -1862,6 +1862,49 @@ mod tests {
         assert!(!crate::keys::PENDING.contains(&"working-directory"));
     }
 
+    // --- shell-integration (H10.6: R1) ---
+
+    #[test]
+    fn the_shell_integration_takes_auto_zsh_or_none() {
+        use crate::ShellIntegration;
+        for (text, expected) in [
+            ("", ShellIntegration::Auto),
+            ("shell-integration = auto", ShellIntegration::Auto),
+            ("shell-integration = zsh", ShellIntegration::Zsh),
+            ("shell-integration = none", ShellIntegration::None),
+        ] {
+            let (config, warnings) = parse(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(config.shell_integration, expected, "{text}");
+        }
+        for wrong in ["off", "bash", "None", "false"] {
+            let text = format!("shell-integration = none\nshell-integration = {wrong}");
+            assert_eq!(
+                only_warning(&text),
+                format!("`shell-integration` expects auto, zsh or none, found `{wrong}`")
+            );
+            assert_eq!(parse(&text).0.shell_integration, ShellIntegration::None);
+        }
+        let (config, _) = parse("shell-integration = none\nshell-integration =\n");
+        assert_eq!(config.shell_integration, ShellIntegration::Auto);
+    }
+
+    #[test]
+    fn the_shell_integration_reads_back_and_is_in_the_template() {
+        for value in ["zsh", "none"] {
+            let (config, _) = parse(&format!("shell-integration = {value}\n"));
+            let text = effective(&config);
+            assert!(
+                text.contains(&format!("shell-integration = {value}\n")),
+                "{text}"
+            );
+            assert_eq!(parse(&text).0, config);
+        }
+        assert!(effective(&Config::default()).contains("shell-integration = auto\n"));
+        assert!(default_template().contains("\nshell-integration = auto\n"));
+        assert!(!crate::keys::PENDING.contains(&"shell-integration"));
+    }
+
     // --- tab-title-format (H8.4: R4) ---
 
     #[test]
