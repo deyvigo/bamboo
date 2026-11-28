@@ -234,6 +234,9 @@ struct Gui {
     pointer_inside: bool,
     /// Whether the system moves the window from the place of the title bar.
     movable: bool,
+    /// The room left for the buttons of the window, in points, as last given to the
+    /// renderer.
+    title_buttons: f32,
     clipboard: SystemClipboard,
 }
 
@@ -358,7 +361,8 @@ impl Gui {
         renderer.set_tab_bar_style(settings.tab_bar_style);
         renderer.set_sidebar(sidebar_pt);
         renderer.set_sidebar_toggle(settings.sidebar_visible);
-        renderer.set_title_buttons(title_buttons_pt(&window));
+        let title_buttons = title_buttons_pt(&window);
+        renderer.set_title_buttons(title_buttons);
         if let Some((font, size_pt)) = bar_font {
             renderer.set_bar_font(font, size_pt);
         }
@@ -452,6 +456,7 @@ impl Gui {
             bar_hover: None,
             pointer_inside: false,
             movable: true,
+            title_buttons,
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
@@ -1031,6 +1036,16 @@ impl Gui {
     }
 
     /// Reconfigures the surface and the grid from the window's current physical size.
+    /// Fits the bar again when the window is in or out of full screen after its last
+    /// resize: leaving full screen with its green button, winit tells it only once the
+    /// animation is over, after the window got its size, and the buttons would get no
+    /// room.
+    fn check_title_buttons(&mut self) {
+        if title_buttons_pt(&self.window) != self.title_buttons {
+            self.sync_size();
+        }
+    }
+
     /// Saves the size and the place of the window, unless it is in full screen, and the
     /// width of the sidebar, for the next time Bamboo opens.
     fn save_state(&self) {
@@ -1064,8 +1079,8 @@ impl Gui {
         self.renderer.resize(size.width, size.height);
         // Full screen has no buttons to leave room for, and the tab bar may have
         // changed height, which is the narrowest the sidebar gets.
-        self.renderer
-            .set_title_buttons(title_buttons_pt(&self.window));
+        self.title_buttons = title_buttons_pt(&self.window);
+        self.renderer.set_title_buttons(self.title_buttons);
         let min = self.renderer.tab_bar_height() as f32 / self.window.scale_factor() as f32;
         self.sidebar.set_limits(min, SIDEBAR_WIDTH_PT);
         let now = Instant::now();
@@ -3306,6 +3321,7 @@ impl ApplicationHandler<UserEvent> for App {
         if gui.config_debounce.due(Instant::now()) {
             gui.reload_config();
         }
+        gui.check_title_buttons();
         // Wake up only for the next blink or the end of a burst of changes to the
         // configuration file; with nothing pending, sleep until an event.
         let deadline = [
