@@ -136,6 +136,9 @@ pub struct Config {
     pub notice_duration: Duration,
     /// The narrowest a tab gets, in cells, before the bar scrolls.
     pub tab_min_width: u32,
+    /// The family of the text of the tab bar and the sidebar; `None` is the font of the
+    /// interface of the system (`bar-font-family = system`).
+    pub bar_font_family: Option<String>,
     /// How long the sidebar takes to fold or unfold; zero is at once.
     pub sidebar_animation: Duration,
     /// The line under a tab in the background that wrote something; `None` is the
@@ -219,6 +222,7 @@ impl Default for Config {
             keybind_sequence_timeout: Duration::from_millis(1000),
             notice_duration: Duration::from_millis(500),
             tab_min_width: bamboo_ui::TAB_MIN_WIDTH as u32,
+            bar_font_family: None,
             sidebar_animation: Duration::from_millis(150),
             tab_activity_color: None,
             tab_bar_background: None,

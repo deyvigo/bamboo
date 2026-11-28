@@ -167,6 +167,22 @@ impl GlyphAtlas {
         cell: &CellGlyphs,
         face: FaceStyle,
     ) -> Option<u32> {
+        self.slot_with(queue, cell, face, |out| {
+            font.rasterize_cell(cell, face, out)
+        })
+    }
+
+    /// The slot holding what `cell` shows in `face`, drawn by `rasterize` into a bitmap
+    /// of one slot the first time.
+    ///
+    /// Returns `None` when the atlas is full.
+    pub fn slot_with(
+        &mut self,
+        queue: &wgpu::Queue,
+        cell: &CellGlyphs,
+        face: FaceStyle,
+        rasterize: impl FnOnce(&mut Vec<u8>),
+    ) -> Option<u32> {
         if cell.is_blank() {
             return Some(BLANK_SLOT);
         }
@@ -175,7 +191,7 @@ impl GlyphAtlas {
         }
         let slot = self.slots.insert((*cell, face))?;
 
-        font.rasterize_cell(cell, face, &mut self.scratch);
+        rasterize(&mut self.scratch);
         let (x, y) = self.layout.origin(slot);
         let (width, height) = self.layout.cell;
         queue.write_texture(
@@ -297,6 +313,20 @@ impl ColorAtlas {
         cell: &CellGlyphs,
         scratch: &mut Vec<u8>,
     ) -> Option<u32> {
+        self.slot_with(queue, cell, scratch, |out| {
+            font.rasterize_color_cell(cell, out)
+        })
+    }
+
+    /// The slot holding what `cell` shows, drawn by `rasterize` into a bitmap of one slot
+    /// the first time, as [`ColorAtlas::slot_for`] does.
+    pub fn slot_with(
+        &mut self,
+        queue: &wgpu::Queue,
+        cell: &CellGlyphs,
+        scratch: &mut Vec<u8>,
+        rasterize: impl FnOnce(&mut Vec<u8>),
+    ) -> Option<u32> {
         let atlas = self.created.as_mut()?;
         // A color glyph looks the same in every face.
         let key = (*cell, FaceStyle::REGULAR);
@@ -304,7 +334,7 @@ impl ColorAtlas {
             return Some(slot);
         }
         let slot = atlas.slots.insert(key)?;
-        font.rasterize_color_cell(cell, scratch);
+        rasterize(scratch);
         let (x, y) = self.layout.origin(slot);
         let (width, height) = self.layout.cell;
         queue.write_texture(

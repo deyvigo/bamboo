@@ -572,6 +572,28 @@ pub(crate) static KEYS: &[Key] = &[
         show: |config| vec![duration_text(config.notice_duration)],
     },
     Key {
+        name: "bar-font-family",
+        description: "The font of the tab bar and the sidebar. `system` is the font of the interface of the system (SF Pro on macOS); a family is looked up as `font-family`.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "system or a family name",
+        template: "bar-font-family = system",
+        apply: |config, value| {
+            config.bar_font_family =
+                (!value.eq_ignore_ascii_case("system")).then(|| value.to_string());
+            Ok(())
+        },
+        reset: |config| config.bar_font_family = None,
+        show: |config| {
+            vec![
+                config
+                    .bar_font_family
+                    .clone()
+                    .unwrap_or_else(|| "system".to_string()),
+            ]
+        },
+    },
+    Key {
         name: "tab-min-width",
         description: "The narrowest a tab gets, in cells. With more tabs than fit, the bar shows arrows and scrolls.",
         reload: Reload::Live,

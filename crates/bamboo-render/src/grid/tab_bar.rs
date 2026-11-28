@@ -7,15 +7,14 @@
 
 use std::time::{Duration, Instant};
 
-use bamboo_font::{CellGlyphs, CellMetrics, FaceStyle, Font, ShapeHints};
+use bamboo_font::{CellMetrics, FaceStyle, Font, LineGlyph};
 use bamboo_ui::{
     BAR_INSET_PT, Range, STRIP_MARGIN_PT, Sidebar, SidebarBar, SidebarHit, StripBar, StripOptions,
     TabStrip,
 };
 
 use super::{
-    GridRenderer, activity_line_height, alpha_byte, fit_cells, pack_color, pack_color_alpha,
-    veil_alpha,
+    GridRenderer, activity_line_height, alpha_byte, pack_color, pack_color_alpha, veil_alpha,
 };
 use crate::Rgb;
 use crate::atlas::{BLANK_SLOT, COLOR_BIT, ColorAtlas, GlyphAtlas};
@@ -55,8 +54,9 @@ const SHORTCUT_GAP_CELLS: f32 = 0.4;
 /// points.
 const COMMAND_CELLS: f32 = 1.1;
 const COMMAND_STROKE_PT: f32 = 1.1;
-/// Below this many cells for the title, a tab does not show its shortcut.
-const MIN_TITLE_CELLS: usize = 4;
+/// Below room for this many cells of text for the title, a tab does not show its
+/// shortcut.
+const MIN_TITLE_CELLS: f32 = 4.0;
 /// Bytes of one instance of the bar: rectangle, clip, colors, radius, glyph and rows.
 pub(crate) const BAR_INSTANCE_SIZE: usize = 48;
 /// The rows of a shape not cut vertically: all of them.
@@ -128,32 +128,145 @@ pub(super) struct TabBar {
 }
 
 /// The font of the bars, at a size of its own, with the atlases of its glyphs.
+/// The text of the bars is proportional: each glyph goes where the advances leave it, in
+/// a slot of the atlas of its own as tall as the cell and [`SLOT_EMS`] wide, with its
+/// origin [`SLOT_PAD_EMS`] in, so a symbol wider than a cell keeps all its ink.
 pub(super) struct BarFont {
     font: Font,
     /// Its size in points, which the scale of the display turns into pixels.
     size_pt: f32,
+    /// The size of a slot of the atlases, and where the origin of a glyph is in it.
+    slot: CellMetrics,
+    pad: i64,
     atlas: GlyphAtlas,
     color_atlas: ColorAtlas,
 }
 
+/// The width of a slot of the atlas of the bars, in ems.
+const SLOT_EMS: f32 = 2.0;
+/// Where the origin of a glyph is in its slot, in ems from the left: room for the ink
+/// that goes left of it.
+const SLOT_PAD_EMS: f32 = 0.5;
+
 impl BarFont {
     fn new(device: &wgpu::Device, font: Font, size_pt: f32) -> Self {
-        let metrics = font.cell_metrics();
+        let (slot, pad) = Self::slot(&font);
         Self {
             font,
             size_pt,
-            atlas: GlyphAtlas::new(device, metrics),
-            color_atlas: ColorAtlas::new(device, metrics),
+            slot,
+            pad,
+            atlas: GlyphAtlas::new(device, slot),
+            color_atlas: ColorAtlas::new(device, slot),
         }
+    }
+
+    fn slot(font: &Font) -> (CellMetrics, i64) {
+        let em = font.em();
+        let slot = CellMetrics {
+            width: (em * SLOT_EMS).ceil().max(1.0) as u32,
+            ..font.cell_metrics()
+        };
+        (slot, (em * SLOT_PAD_EMS).round() as i64)
     }
 
     /// Rasterizes it again for another scale of the display, with empty atlases.
     pub(super) fn resize(&mut self, device: &wgpu::Device, scale_factor: f64) {
         self.font.set_size(self.size_pt, scale_factor);
-        let metrics = self.font.cell_metrics();
-        self.atlas = GlyphAtlas::new(device, metrics);
-        self.color_atlas = ColorAtlas::new(device, metrics);
+        (self.slot, self.pad) = Self::slot(&self.font);
+        self.atlas = GlyphAtlas::new(device, self.slot);
+        self.color_atlas = ColorAtlas::new(device, self.slot);
     }
+}
+
+/// Measures text as the bars draw it.
+pub(crate) trait Measure {
+    /// The width of `chars` in pixels, drawn at the size of the text of the bars, or at
+    /// the size of the shortcuts (`big`).
+    fn width(&mut self, chars: &[char], bold: bool, big: bool) -> f32;
+}
+
+/// Measures with a font: its line, scaled to the size the bars draw it at.
+struct FontMeasure<'a> {
+    font: &'a mut Font,
+    /// What the text and the shortcuts are against the font.
+    text_scale: f32,
+    big_scale: f32,
+    line: Vec<LineGlyph>,
+}
+
+impl Measure for FontMeasure<'_> {
+    fn width(&mut self, chars: &[char], bold: bool, big: bool) -> f32 {
+        let style = FaceStyle {
+            bold,
+            ..FaceStyle::REGULAR
+        };
+        let width = self.font.shape_line(chars, style, &mut self.line);
+        width * if big { self.big_scale } else { self.text_scale }
+    }
+}
+
+/// What measures the text of the bars: their font, or the one of the terminal when they
+/// have none.
+fn bar_measure<'a>(
+    bar_font: &'a mut Option<BarFont>,
+    font: &'a mut Font,
+    size: BarSize,
+) -> FontMeasure<'a> {
+    let font = match bar_font {
+        Some(bar) => &mut bar.font,
+        None => font,
+    };
+    FontMeasure {
+        font,
+        text_scale: text_cell(size.cell).1 / size.cell.1,
+        big_scale: 1.0,
+        line: Vec::new(),
+    }
+}
+
+/// `text` without what takes no room (controls, zero-width marks), cut with `…` to fit
+/// `room` pixels, and its width. `None` when not even `…` fits.
+fn fit_text(
+    measure: &mut dyn Measure,
+    text: &str,
+    room: f32,
+    bold: bool,
+    big: bool,
+) -> Option<(Vec<char>, f32)> {
+    use unicode_width::UnicodeWidthChar;
+    let chars: Vec<char> = text
+        .chars()
+        .filter(|ch| matches!(ch.width(), Some(1..=2)))
+        .collect();
+    if chars.is_empty() || room <= 0.0 {
+        return None;
+    }
+    let width = measure.width(&chars, bold, big);
+    if width <= room {
+        return Some((chars, width));
+    }
+    // The longest start that fits with `…`: what fits is a start of what fits.
+    let cut = |count: usize| -> Vec<char> {
+        let mut cut: Vec<char> = chars[..count].to_vec();
+        while cut.last() == Some(&' ') {
+            cut.pop();
+        }
+        cut.push('…');
+        cut
+    };
+    let (mut fits, mut too_long) = (0, chars.len());
+    while too_long - fits > 1 {
+        let middle = (fits + too_long) / 2;
+        if measure.width(&cut(middle), bold, big) <= room {
+            fits = middle;
+        } else {
+            too_long = middle;
+        }
+    }
+    let shown = cut(fits);
+    let width = measure.width(&shown, bold, big);
+    (width <= room).then_some((shown, width))
 }
 
 /// What the entry of a window shows in the sidebar.
@@ -437,9 +550,8 @@ pub(crate) struct RectShape {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextRun {
     pub x: f32,
+    /// The text, laid out by the advances of its glyphs from `x`.
     pub chars: Vec<char>,
-    /// The cells of `chars` that start a wide character.
-    pub wide: Vec<usize>,
     pub fg: u32,
     pub clip: Range,
     /// Drawn at the size of the terminal (the shortcut and the `+`) instead of the
@@ -608,42 +720,6 @@ fn intersect(a: Range, b: Range) -> Range {
     }
 }
 
-/// The part of a text being edited that fits in `room` cells with its cursor: the
-/// characters shown with their widths, and the cell of the cursor among them. The text
-/// shows from its start when the cursor fits; otherwise from the first character that
-/// leaves the cursor in. The cursor at the end takes a cell of its own.
-pub(crate) fn edit_view(text: &str, cursor: usize, room: usize) -> (Vec<(char, usize)>, usize) {
-    use unicode_width::UnicodeWidthChar;
-    let chars: Vec<(char, usize)> = text
-        .chars()
-        .map(|ch| (ch, ch.width().unwrap_or(1).clamp(1, 2)))
-        .collect();
-    let cursor = cursor.min(chars.len());
-    let cursor_width = chars.get(cursor).map_or(1, |(_, width)| *width);
-    let mut start = 0;
-    let cells = |start: usize| -> usize {
-        chars[start..cursor]
-            .iter()
-            .map(|(_, width)| width)
-            .sum::<usize>()
-            + cursor_width
-    };
-    while start < cursor && cells(start) > room {
-        start += 1;
-    }
-    let mut shown = Vec::new();
-    let mut used = 0;
-    for &(ch, width) in &chars[start..] {
-        if used + width > room {
-            break;
-        }
-        shown.push((ch, width));
-        used += width;
-    }
-    let cursor_cell = chars[start..cursor].iter().map(|(_, width)| width).sum();
-    (shown, cursor_cell)
-}
-
 /// The cells of `text` in at most `room` cells, cut with `…`, without the blanks around
 /// it. `None` when nothing fits.
 /// Where the tabs are in a bar `height` tall and how tall they are: [`BAR_INSET_PT`] in
@@ -734,6 +810,7 @@ fn glide_entries(
 /// The sizes the sidebar is drawn with, in pixels.
 #[derive(Clone, Copy, Debug)]
 struct SidebarMetrics {
+    colors: BarColors,
     /// The cell of the text of the bar.
     text: (f32, f32),
     /// The width of the lines of the `+`.
@@ -809,10 +886,11 @@ fn sidebar_shapes(
     active: usize,
     hover: Option<SidebarHit>,
     edit: Option<TabEdit>,
-    colors: BarColors,
     metrics: SidebarMetrics,
+    measure: &mut dyn Measure,
 ) -> Vec<Shape> {
     let SidebarMetrics {
+        colors,
         text,
         stroke,
         size,
@@ -904,12 +982,10 @@ fn sidebar_shapes(
             .next()
             .map(|first| first.to_uppercase().collect())
             .unwrap_or_default();
-        if let Some((chars, wide)) = title_cells(&letter, 2) {
-            let width = chars.len() as f32 * text.0;
+        if let Some((chars, width)) = fit_text(measure, &letter, icon.width, true, false) {
             shapes.push(Shape::Text(TextRun {
                 x: (icon.x + (icon.width - width) / 2.0).round(),
                 chars,
-                wide,
                 fg: faded(pack_color(icon_letter_color(entry.icon)), fade),
                 clip: icon_clip,
                 big: false,
@@ -917,17 +993,16 @@ fn sidebar_shapes(
                 bold: true,
             }));
         }
-        // The folder, after the icon, in bold.
+        // The folder, after the icon: in bold in the active entry.
         let text_x = icon.x + icon.width + pad;
-        let room = ((rect.x + rect.width - pad - text_x) / text.0)
-            .floor()
-            .max(0.0) as usize;
+        let room = (rect.x + rect.width - pad - text_x).max(0.0);
         let clip = Range::new(rect.x, rect.x + rect.width);
         let fg = faded(if is_active { colors.text } else { colors.dim }, fade);
         let y = (rect.y + (rect.height - text.1) / 2.0).round();
         if let Some(edit) = edit.filter(|edit| edit.index == index) {
             field_shapes(
                 &mut shapes,
+                measure,
                 Field {
                     x: text_x,
                     y,
@@ -935,22 +1010,21 @@ fn sidebar_shapes(
                     cell: text,
                     colors,
                     clip,
-                    bold: true,
+                    bold: is_active,
                 },
                 &entry.label,
                 edit,
                 room,
             );
-        } else if let Some((chars, wide)) = title_cells(&entry.label, room) {
+        } else if let Some((chars, _)) = fit_text(measure, &entry.label, room, is_active, false) {
             shapes.push(Shape::Text(TextRun {
                 x: text_x.round(),
                 chars,
-                wide,
                 fg,
                 clip,
                 big: false,
                 y: Some(y),
-                bold: true,
+                bold: is_active,
             }));
         }
     }
@@ -979,14 +1053,11 @@ fn sidebar_shapes(
             stroke,
         });
         let text_x = slot.x + slot.width + pad;
-        let room = ((button.x + button.width - pad - text_x) / text.0)
-            .floor()
-            .max(0.0) as usize;
-        if let Some((chars, wide)) = title_cells(NEW_WINDOW_LABEL, room) {
+        let room = (button.x + button.width - pad - text_x).max(0.0);
+        if let Some((chars, _)) = fit_text(measure, NEW_WINDOW_LABEL, room, false, false) {
             shapes.push(Shape::Text(TextRun {
                 x: text_x.round(),
                 chars,
-                wide,
                 fg: colors.dim,
                 clip,
                 big: false,
@@ -996,33 +1067,6 @@ fn sidebar_shapes(
         }
     }
     shapes
-}
-
-fn title_cells(text: &str, room: usize) -> Option<(Vec<char>, Vec<usize>)> {
-    let (mut chars, wide) = fit_cells(text, room + 2)?;
-    chars.pop();
-    chars.remove(0);
-    if chars.is_empty() {
-        return None;
-    }
-    Some((chars, wide.into_iter().map(|cell| cell - 1).collect()))
-}
-
-/// The cells of a text that is all of width one or two.
-fn plain_cells(text: &str) -> (Vec<char>, Vec<usize>) {
-    use unicode_width::UnicodeWidthChar;
-    let mut chars = Vec::new();
-    let mut wide = Vec::new();
-    for ch in text.chars() {
-        if ch.width() == Some(2) {
-            wide.push(chars.len());
-            chars.push(ch);
-            chars.push(' ');
-        } else {
-            chars.push(ch);
-        }
-    }
-    (chars, wide)
 }
 
 /// Where things go inside the tabs.
@@ -1060,7 +1104,7 @@ enum Piece {
     Gap(f32),
     /// The `⌘`, drawn as a shape of this side.
     Command(f32),
-    /// Another modifier, a glyph in two cells.
+    /// Another modifier, a glyph.
     Modifier(char, f32),
 }
 
@@ -1087,18 +1131,22 @@ fn shortcut_parts(text: &str) -> (String, String) {
 impl TabFrame<'_> {
     /// The pixels a shortcut takes: its cells, and the gap between the modifiers and the
     /// key.
-    fn shortcut_width(&self, text: &str) -> f32 {
-        self.shortcut_pieces(text).iter().map(Piece::width).sum()
+    fn shortcut_width(&self, measure: &mut dyn Measure, text: &str) -> f32 {
+        self.shortcut_pieces(measure, text)
+            .iter()
+            .map(Piece::width)
+            .sum()
     }
 
     /// What a shortcut draws, from right to left: its key, a gap, and its modifiers, at
     /// the size of the text of the terminal.
-    fn shortcut_pieces(&self, text: &str) -> Vec<Piece> {
+    fn shortcut_pieces(&self, measure: &mut dyn Measure, text: &str) -> Vec<Piece> {
         let (mods, key) = shortcut_parts(text);
         let cell = self.cell.0;
         let mut pieces = Vec::new();
         if !key.is_empty() {
-            let width = plain_cells(&key).0.len() as f32 * cell;
+            let chars: Vec<char> = key.chars().collect();
+            let width = measure.width(&chars, false, true);
             pieces.push(Piece::Key(key, width));
             if !mods.is_empty() {
                 pieces.push(Piece::Gap((cell * SHORTCUT_GAP_CELLS).round()));
@@ -1108,7 +1156,7 @@ impl TabFrame<'_> {
             pieces.push(if ch == '⌘' {
                 Piece::Command((cell * COMMAND_CELLS).round())
             } else {
-                Piece::Modifier(ch, 2.0 * cell)
+                Piece::Modifier(ch, measure.width(&[ch], false, true))
             });
         }
         pieces
@@ -1118,7 +1166,15 @@ impl TabFrame<'_> {
     /// tab laid out `width` wide from `x`, cut to `clip`. The title is centered in the
     /// tab: it keeps the same room on both sides, the larger of what the `×` and the
     /// shortcut need.
-    fn content(&self, shapes: &mut Vec<Shape>, x: f32, width: f32, text: TabText<'_>, clip: Range) {
+    fn content(
+        &self,
+        shapes: &mut Vec<Shape>,
+        measure: &mut dyn Measure,
+        x: f32,
+        width: f32,
+        text: TabText<'_>,
+        clip: Range,
+    ) {
         let TabText {
             label,
             shortcut,
@@ -1133,21 +1189,19 @@ impl TabFrame<'_> {
         let close = self.cell.0;
         let padding = self.strip.padding();
         // Half a cell of air between the title and what is beside it.
-        let room = |side: f32| -> usize {
-            ((width - 2.0 * (padding + side.max(close) + cell / 2.0)) / cell)
-                .floor()
-                .max(0.0) as usize
+        let room = |side: f32| -> f32 {
+            (width - 2.0 * (padding + side.max(close) + cell / 2.0)).max(0.0)
         };
-        let (shortcut, title_room) = match shortcut.map(|text| (text, self.shortcut_width(text))) {
-            Some((text, side)) if room(side) >= MIN_TITLE_CELLS => (Some(text), room(side)),
+        let shortcut = shortcut.map(|text| (text, self.shortcut_width(measure, text)));
+        let (shortcut, title_room) = match shortcut {
+            Some((text, side)) if room(side) >= MIN_TITLE_CELLS * cell => (Some(text), room(side)),
             _ => (None, room(close)),
         };
-        let side = (width - title_room as f32 * cell) / 2.0;
-        let run = |x: f32, (chars, wide): (Vec<char>, Vec<usize>), fg, big| {
+        let side = (width - title_room) / 2.0;
+        let run = |x: f32, chars: Vec<char>, fg, big| {
             Shape::Text(TextRun {
                 x: x.round(),
                 chars,
-                wide,
                 fg: faded(fg, fade),
                 clip,
                 big,
@@ -1165,24 +1219,26 @@ impl TabFrame<'_> {
                 clip,
                 bold: false,
             };
-            field_shapes(shapes, field, label, edit, title_room);
-        } else if let Some(cells) = title_cells(label, title_room) {
-            let start = x + (width - cells.0.len() as f32 * cell) / 2.0;
+            field_shapes(shapes, measure, field, label, edit, title_room);
+        } else if let Some((chars, title_width)) =
+            fit_text(measure, label, title_room, false, false)
+        {
+            let start = x + (width - title_width) / 2.0;
             let fg = if active {
                 self.colors.text
             } else {
                 self.colors.dim
             };
-            shapes.push(run(start, cells, fg, false));
+            shapes.push(run(start, chars, fg, false));
         }
         if let Some(text) = shortcut {
             let color = faded(self.colors.dim, fade);
             let mut right = x + width - padding;
-            for piece in self.shortcut_pieces(text) {
+            for piece in self.shortcut_pieces(measure, text) {
                 right -= piece.width();
                 match piece {
                     Piece::Key(key, _) => {
-                        shapes.push(run(right, plain_cells(&key), self.colors.dim, true));
+                        shapes.push(run(right, key.chars().collect(), self.colors.dim, true));
                     }
                     Piece::Gap(_) => {}
                     Piece::Command(side) => {
@@ -1196,10 +1252,7 @@ impl TabFrame<'_> {
                         });
                     }
                     Piece::Modifier(ch, _) => {
-                        // Two cells, half a cell in: the font of the system that draws
-                        // them makes them wider than a cell.
-                        let cells = (vec![ch, ' '], vec![0]);
-                        shapes.push(run(right + self.cell.0 / 2.0, cells, self.colors.dim, true));
+                        shapes.push(run(right, vec![ch], self.colors.dim, true));
                     }
                 }
             }
@@ -1246,9 +1299,19 @@ struct Field {
     bold: bool,
 }
 
-/// A name being edited at `field`, in `room` cells: its text, and its cursor or its
-/// selection. The tabs and the entries of the sidebar draw it alike.
-fn field_shapes(shapes: &mut Vec<Shape>, field: Field, text: &str, edit: TabEdit, room: usize) {
+/// A name being edited at `field`, in `room` pixels: its text, and its cursor (a block
+/// over the character it is on, which shows inverted, or after the end) or its
+/// selection. The text shows from its start when the cursor fits; otherwise from the
+/// first character that leaves the cursor in. The tabs and the entries of the sidebar
+/// draw it alike.
+fn field_shapes(
+    shapes: &mut Vec<Shape>,
+    measure: &mut dyn Measure,
+    field: Field,
+    text: &str,
+    edit: TabEdit,
+    room: f32,
+) {
     let Field {
         x,
         y,
@@ -1259,32 +1322,39 @@ fn field_shapes(shapes: &mut Vec<Shape>, field: Field, text: &str, edit: TabEdit
         bold,
     } = field;
     let x = x.round();
-    let (shown, cursor_cell) = edit_view(text, edit.cursor, room);
-    let mut chars = Vec::new();
-    let mut wide = Vec::new();
-    for &(ch, width) in &shown {
-        if width == 2 {
-            wide.push(chars.len());
-        }
-        chars.push(ch);
-        if width == 2 {
-            chars.push(' ');
-        }
+    let chars: Vec<char> = text.chars().collect();
+    let cursor = edit.cursor.min(chars.len());
+    // Where each character starts, and the end.
+    let starts: Vec<f32> = (0..=chars.len())
+        .map(|count| measure.width(&chars[..count], bold, false))
+        .collect();
+    let cursor_width = if cursor < chars.len() {
+        starts[cursor + 1] - starts[cursor]
+    } else {
+        cell
+    };
+    let mut first = 0;
+    while first < cursor && starts[cursor] + cursor_width - starts[first] > room {
+        first += 1;
     }
-    let rect = |from: usize, cells: usize, fill| {
+    let mut end = first;
+    while end < chars.len() && starts[end + 1] - starts[first] <= room {
+        end += 1;
+    }
+    let at = |index: usize| x + starts[index] - starts[first];
+    let rect = |from: f32, width: f32, fill| {
         Shape::Rect(RectShape {
-            rect: [x + from as f32 * cell, y, cells as f32 * cell, height],
+            rect: [from, y, width, height],
             clip,
             fill,
             border: 0,
             radius: 0.0,
         })
     };
-    let run = |from: usize, chars: Vec<char>, wide: Vec<usize>, fg| {
+    let run = |from: f32, chars: Vec<char>, fg| {
         Shape::Text(TextRun {
-            x: x + from as f32 * cell,
+            x: from,
             chars,
-            wide,
             fg,
             clip,
             big: false,
@@ -1292,31 +1362,21 @@ fn field_shapes(shapes: &mut Vec<Shape>, field: Field, text: &str, edit: TabEdit
             bold,
         })
     };
+    let shown = chars[first..end].to_vec();
     if edit.selected {
-        if !chars.is_empty() {
-            shapes.push(rect(0, chars.len(), colors.dim));
-            shapes.push(run(0, chars, wide, colors.inverse));
+        if !shown.is_empty() {
+            shapes.push(rect(x, at(end) - x, colors.dim));
+            shapes.push(run(x, shown, colors.inverse));
         }
         return;
     }
-    let cursor_width = if wide.contains(&cursor_cell) { 2 } else { 1 };
-    let under = chars.get(cursor_cell).copied().filter(|ch| *ch != ' ');
-    if under.is_some() {
-        // The character under the cursor is drawn apart, inverted.
-        chars[cursor_cell] = ' ';
-        wide.retain(|cell| *cell != cursor_cell);
+    if shown.iter().any(|ch| *ch != ' ') {
+        shapes.push(run(x, shown, colors.text));
     }
-    shapes.push(rect(cursor_cell, cursor_width, colors.text));
-    if chars.iter().any(|ch| *ch != ' ') {
-        shapes.push(run(0, chars, wide, colors.text));
-    }
-    if let Some(ch) = under {
-        let (chars, wide) = if cursor_width == 2 {
-            (vec![ch, ' '], vec![0])
-        } else {
-            (vec![ch], Vec::new())
-        };
-        shapes.push(run(cursor_cell, chars, wide, colors.inverse));
+    // The cursor over the text, and the character under it again, inverted.
+    shapes.push(rect(at(cursor), cursor_width, colors.text));
+    if let Some(&ch) = chars.get(cursor).filter(|ch| **ch != ' ' && cursor < end) {
+        shapes.push(run(at(cursor), vec![ch], colors.inverse));
     }
 }
 
@@ -1352,6 +1412,7 @@ pub(crate) fn bar_scene(
     options: StripOptions,
     colors: BarColors,
     from: Option<(&[Drawn], f32)>,
+    measure: &mut dyn Measure,
 ) -> BarScene {
     let strip = TabStrip::layout(
         content.labels.len(),
@@ -1462,7 +1523,7 @@ pub(crate) fn bar_scene(
             fade,
         };
         let x = tab.x + (tab.width - tab.content_width) / 2.0;
-        frame.content(shapes, x, tab.content_width, text, clip);
+        frame.content(shapes, measure, x, tab.content_width, text, clip);
     }
     let activity_height = activity_line_height(f64::from(scale)).min(size.height as u32) as f32;
     for tab in &drawn {
@@ -1669,28 +1730,29 @@ impl GridRenderer {
     }
 
     /// The atlas slot of a glyph of the bars, or a blank one when the atlas is full.
-    fn bar_glyph_slot(
-        &mut self,
-        queue: &wgpu::Queue,
-        glyphs: &CellGlyphs,
-        style: FaceStyle,
-    ) -> u32 {
+    fn bar_glyph_slot(&mut self, queue: &wgpu::Queue, glyph: &LineGlyph, style: FaceStyle) -> u32 {
         let Some(bar) = &mut self.bar_font else {
             return self
-                .glyph_slot(queue, glyphs, style, true)
+                .glyph_slot(queue, &glyph.glyph, style, true)
                 .unwrap_or(BLANK_SLOT);
         };
-        if bar.font.is_color(glyphs) {
+        let (slot, pad) = (bar.slot, bar.pad);
+        let font = &mut bar.font;
+        if font.is_color(&glyph.glyph) {
             if bar.color_atlas.ensure(&self.device) {
                 // The shader reads the atlas that now exists instead of the 1×1 texture.
                 self.bar_gpu.bind_group = None;
             }
             bar.color_atlas
-                .slot_for(queue, &mut bar.font, glyphs, &mut self.color_scratch)
+                .slot_with(queue, &glyph.glyph, &mut self.color_scratch, |out| {
+                    font.rasterize_line_color(glyph, slot, pad, out);
+                })
                 .map_or(BLANK_SLOT, |slot| slot | COLOR_BIT)
         } else {
             bar.atlas
-                .slot_for(queue, &mut bar.font, glyphs, style)
+                .slot_with(queue, &glyph.glyph, style, |out| {
+                    font.rasterize_line_glyph(glyph, style, slot, pad, out);
+                })
                 .unwrap_or(BLANK_SLOT)
         }
     }
@@ -1938,7 +2000,14 @@ impl GridRenderer {
             .as_ref()
             .zip(progress)
             .map(|((from, _), progress)| (from.as_slice(), progress));
-        let mut scene = bar_scene(&content, size, self.tab_bar.strip, colors, from);
+        let mut scene = bar_scene(
+            &content,
+            size,
+            self.tab_bar.strip,
+            colors,
+            from,
+            &mut bar_measure(&mut self.bar_font, &mut self.font, size),
+        );
         if progress.is_some_and(|progress| progress >= 1.0) {
             self.tab_bar.transition = None;
         }
@@ -1987,8 +2056,8 @@ impl GridRenderer {
             self.tab_bar.sidebar_active,
             self.tab_bar.sidebar_hover,
             self.tab_bar.sidebar_edit,
-            colors,
             SidebarMetrics {
+                colors,
                 text: scene.text_cell,
                 stroke: (CLOSE_STROKE_PT * size.scale).max(1.0),
                 size: (drawn_width, self.surface_size.1 as f32),
@@ -2003,6 +2072,7 @@ impl GridRenderer {
                     content.activity_color,
                 ),
             },
+            &mut bar_measure(&mut self.bar_font, &mut self.font, size),
         ));
         if let Some(rect) = toggle {
             scene
@@ -2033,7 +2103,7 @@ impl GridRenderer {
             rows: ALL_ROWS,
         }
         .write(&mut bytes);
-        let mut glyphs = Vec::new();
+        let mut line: Vec<LineGlyph> = Vec::new();
         let mut rows = ALL_ROWS;
         for shape in &scene.shapes {
             match shape {
@@ -2096,43 +2166,45 @@ impl GridRenderer {
                 }
                 .write(&mut bytes),
                 Shape::Text(run) => {
-                    let hints = ShapeHints {
-                        wide: &run.wide,
-                        ..ShapeHints::default()
-                    };
-                    let font = match &mut self.bar_font {
-                        Some(bar) => &mut bar.font,
-                        None => &mut self.font,
-                    };
                     let style = FaceStyle {
                         bold: run.bold,
                         ..FaceStyle::REGULAR
                     };
-                    font.shape(&run.chars, style, hints, &mut glyphs);
-                    glyphs.resize(run.chars.len(), CellGlyphs::default());
-                    for (offset, (&ch, cell)) in run.chars.iter().zip(&glyphs).enumerate() {
-                        let (width, height, y) = if run.big {
-                            (size.cell.0, size.cell.1, scene.big_y)
-                        } else {
-                            (scene.text_cell.0, scene.text_cell.1, scene.text_y)
-                        };
-                        let y = run.y.unwrap_or(y);
-                        let x = run.x + offset as f32 * width;
-                        if ch == ' ' || x + width <= run.clip.start || x >= run.clip.end {
+                    let (height, y) = if run.big {
+                        (size.cell.1, scene.big_y)
+                    } else {
+                        (scene.text_cell.1, scene.text_y)
+                    };
+                    let y = run.y.unwrap_or(y);
+                    let font = match &mut self.bar_font {
+                        Some(bar) => &mut bar.font,
+                        None => &mut self.font,
+                    };
+                    font.shape_line(&run.chars, style, &mut line);
+                    // The slot of a glyph, and where the origin of the glyph is in it.
+                    let (slot, pad) = match &self.bar_font {
+                        Some(bar) => (bar.slot, bar.pad as f32),
+                        None => (self.font.cell_metrics(), 0.0),
+                    };
+                    let scale = height / slot.height as f32;
+                    let (width, tall) = (slot.width as f32 * scale, slot.height as f32 * scale);
+                    for glyph in &line {
+                        let x = run.x + (glyph.x - pad) * scale;
+                        if x + width <= run.clip.start || x >= run.clip.end {
                             continue;
                         }
                         // A full atlas leaves the glyph blank: the bar never empties it.
-                        let glyph = self.bar_glyph_slot(queue, cell, style);
-                        if glyph == BLANK_SLOT {
+                        let slot = self.bar_glyph_slot(queue, glyph, style);
+                        if slot == BLANK_SLOT {
                             continue;
                         }
                         BarInstance {
-                            rect: [x, y, width, height],
+                            rect: [x, y, width, tall],
                             clip: run.clip,
                             color: run.fg,
                             border: 0,
                             radius: 0.0,
-                            glyph,
+                            glyph: slot,
                             rows,
                         }
                         .write(&mut bytes);
@@ -2164,7 +2236,11 @@ impl GridRenderer {
             0,
             &bar_uniform_bytes(BarUniforms {
                 surface: (self.surface_size.0 as f32, self.surface_size.1 as f32),
-                cell: size.cell,
+                // What the shader reads a glyph from: one slot of the atlas.
+                cell: match &self.bar_font {
+                    Some(bar) => (bar.slot.width as f32, bar.slot.height as f32),
+                    None => size.cell,
+                },
                 hole,
                 zone: scene.zone.0,
                 slots_per_row: self
@@ -2317,6 +2393,7 @@ mod tests {
 
     /// A sidebar 200 wide in a window 600 tall, text cells of 9 × 14.
     const TEST_METRICS: SidebarMetrics = SidebarMetrics {
+        colors: COLORS,
         text: (9.0, 14.0),
         stroke: 1.3,
         size: (200.0, 600.0),
@@ -2324,6 +2401,38 @@ mod tests {
         line_top: 0.0,
         activity: (2.0, ACTIVITY),
     };
+
+    /// Measures as a monospace font with cells of 9 pixels for the text (as [`SIZE`]
+    /// and [`TEST_METRICS`] give) and of 10 for the shortcuts: a wide character takes two.
+    struct CellMeasure {
+        text: f32,
+        big: f32,
+    }
+
+    impl CellMeasure {
+        fn test() -> Self {
+            Self {
+                text: 9.0,
+                big: 10.0,
+            }
+        }
+
+        /// As a monospace font of the cells of `size`.
+        fn of(size: BarSize) -> Self {
+            Self {
+                text: text_cell(size.cell).0,
+                big: size.cell.0,
+            }
+        }
+    }
+
+    impl Measure for CellMeasure {
+        fn width(&mut self, chars: &[char], _bold: bool, big: bool) -> f32 {
+            use unicode_width::UnicodeWidthChar;
+            let cells: usize = chars.iter().map(|ch| ch.width().unwrap_or(0)).sum();
+            cells as f32 * if big { self.big } else { self.text }
+        }
+    }
 
     /// A bar 1000 pixels wide and 36 tall, cells of 10 × 16 at a scale of 1.
     const SIZE: BarSize = BarSize {
@@ -2388,6 +2497,7 @@ mod tests {
                 },
                 COLORS,
                 None,
+                &mut CellMeasure::of(size),
             )
         }
     }
@@ -2486,6 +2596,71 @@ mod tests {
         );
     }
 
+    /// A proportional font: `i` and `l` 3 pixels wide, `…` 6, the rest 9.
+    struct Proportional;
+
+    impl Measure for Proportional {
+        fn width(&mut self, chars: &[char], _bold: bool, _big: bool) -> f32 {
+            chars
+                .iter()
+                .map(|ch| match ch {
+                    'i' | 'l' => 3.0,
+                    '…' => 6.0,
+                    _ => 9.0,
+                })
+                .sum()
+        }
+    }
+
+    #[test]
+    fn a_title_is_cut_with_an_ellipsis_after_the_last_char_that_fits() {
+        let fit = |text: &str, room: f32| {
+            fit_text(&mut Proportional, text, room, false, false)
+                .map(|(chars, width)| (chars.into_iter().collect::<String>(), width))
+        };
+        assert_eq!(fit("fill", 18.0), Some(("fill".into(), 18.0)));
+        // `fil…` is 21 wide and `fill…` 24: only the first fits in 22, and `fills` (27) not.
+        assert_eq!(fit("fills", 22.0), Some(("fil…".into(), 21.0)));
+        assert_eq!(
+            fit("a b", 16.0),
+            Some(("a…".into(), 15.0)),
+            "no space before …"
+        );
+        assert_eq!(fit("abc", 6.0), Some(("…".into(), 6.0)));
+        assert_eq!(fit("abc", 5.0), None);
+        assert_eq!(fit("", 50.0), None);
+        assert_eq!(fit("\u{7}", 50.0), None, "nothing that takes room");
+    }
+
+    #[test]
+    fn a_title_is_centered_by_its_own_width() {
+        let bar = Bar::new(&["iii", "mmm"], 0);
+        let scene = bar_scene(
+            &BarContent {
+                labels: &bar.labels,
+                active: 0,
+                edit: None,
+                hover: None,
+                shortcuts: &bar.shortcuts,
+                activity: &[],
+                activity_color: ACTIVITY,
+                ids: &[],
+            },
+            SIZE,
+            StripOptions {
+                min_width: 12,
+                scroll: 0.0,
+            },
+            COLORS,
+            None,
+            &mut Proportional,
+        );
+        let start = |label: &str| text_of(&scene, label).unwrap().0;
+        // Both tabs are as wide; `iii` (9) starts 9 further in than `mmm` (27).
+        let tab = scene.drawn[1].x - scene.drawn[0].x;
+        assert_eq!(start("mmm") - tab - start("iii"), -9.0);
+    }
+
     #[test]
     fn a_narrow_tab_drops_its_shortcut_before_its_title() {
         // 30 tabs at the minimum of 12 cells: 120 − 2 × (12 + 25) leaves 5 cells for the
@@ -2577,9 +2752,10 @@ mod tests {
             cursor: 1,
             selected: false,
         });
+        // The whole text, then the cursor over the `p` and the `p` again, inverted.
         let scene = bar.scene();
         assert_eq!(text_of(&scene, "p"), Some((57.0, COLORS.inverse)));
-        assert_eq!(text_of(&scene, "a i"), Some((48.0, COLORS.text)));
+        assert_eq!(text_of(&scene, "api"), Some((48.0, COLORS.text)));
     }
 
     #[test]
@@ -2668,39 +2844,95 @@ mod tests {
             min_width: 12,
             scroll: 0.0,
         };
-        let half = bar_scene(&content, SIZE, options, COLORS, Some((&from, 0.5)));
+        let half = bar_scene(
+            &content,
+            SIZE,
+            options,
+            COLORS,
+            Some((&from, 0.5)),
+            &mut CellMeasure::test(),
+        );
         assert_eq!(half.drawn.len(), 3, "t9 is closing, tab 1 is new");
         assert_eq!(half.drawn[0].index, None);
-        let done = bar_scene(&content, SIZE, options, COLORS, Some((&from, 1.0)));
+        let done = bar_scene(
+            &content,
+            SIZE,
+            options,
+            COLORS,
+            Some((&from, 1.0)),
+            &mut CellMeasure::test(),
+        );
         assert_eq!(done.drawn, end.drawn);
+    }
+
+    /// The text a field shows and where its cursor is, in cells of 9 pixels, in `room`
+    /// cells.
+    fn field_view(text: &str, cursor: usize, room: usize) -> (String, f32) {
+        let mut shapes = Vec::new();
+        let field = Field {
+            x: 0.0,
+            y: 0.0,
+            run_y: None,
+            cell: (9.0, 14.0),
+            colors: COLORS,
+            clip: Range::new(-1.0e9, 1.0e9),
+            bold: false,
+        };
+        let edit = TabEdit {
+            index: 0,
+            cursor,
+            selected: false,
+        };
+        let room = room as f32 * 9.0;
+        field_shapes(
+            &mut shapes,
+            &mut CellMeasure::test(),
+            field,
+            text,
+            edit,
+            room,
+        );
+        let shown = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(run) if run.fg == COLORS.text => Some(run.chars.iter().collect()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let cursor = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(rect) if rect.fill == COLORS.text => Some(rect.rect[0] / 9.0),
+                _ => None,
+            })
+            .unwrap();
+        (shown, cursor)
     }
 
     #[test]
     fn the_view_of_a_field_starts_at_the_start_while_the_cursor_fits() {
-        let (shown, cursor) = edit_view("api", 3, 21);
-        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "api");
-        assert_eq!(cursor, 3);
-        let (shown, cursor) = edit_view("abcdef", 0, 3);
-        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "abc");
-        assert_eq!(cursor, 0);
+        assert_eq!(field_view("api", 3, 21), ("api".to_owned(), 3.0));
+        assert_eq!(field_view("abcdef", 0, 3), ("abc".to_owned(), 0.0));
     }
 
     #[test]
     fn the_view_of_a_field_moves_to_keep_the_cursor_in() {
         // Five cells: the cursor at the end needs one, so the last four characters.
-        let (shown, cursor) = edit_view("abcdefgh", 8, 5);
-        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "efgh");
-        assert_eq!(cursor, 4);
-        let (shown, cursor) = edit_view("abcdefgh", 6, 5);
-        assert_eq!(shown.iter().map(|(ch, _)| *ch).collect::<String>(), "cdefg");
-        assert_eq!(cursor, 4, "on the g");
+        assert_eq!(field_view("abcdefgh", 8, 5), ("efgh".to_owned(), 4.0));
+        assert_eq!(
+            field_view("abcdefgh", 6, 5),
+            ("cdefg".to_owned(), 4.0),
+            "on the g"
+        );
     }
 
     #[test]
-    fn a_wide_character_takes_two_cells_of_the_view() {
-        let (shown, cursor) = edit_view("漢字x", 2, 3);
-        assert_eq!(shown, [('字', 2), ('x', 1)]);
-        assert_eq!(cursor, 2, "on the x");
+    fn a_wide_character_takes_its_width_in_the_view() {
+        assert_eq!(
+            field_view("漢字x", 2, 3),
+            ("字x".to_owned(), 2.0),
+            "on the x"
+        );
     }
 
     #[test]
@@ -2766,7 +2998,15 @@ mod tests {
         // of its 26; the ones before it show nothing.
         let (sidebar, entries) = crowded_sidebar(350.0);
         assert_eq!(sidebar.places[11].visible, Range::new(70.0, 80.0));
-        let shapes = sidebar_shapes(&sidebar, &entries, 29, None, None, COLORS, TEST_METRICS);
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries,
+            29,
+            None,
+            None,
+            TEST_METRICS,
+            &mut CellMeasure::test(),
+        );
         let runs = runs_with_rows(&shapes);
         let run = |label: &str| runs.iter().find(|(text, _, _)| text == label).cloned();
         assert!((0..11).all(|index| run(&format!("w{index}")).is_none()));
@@ -2805,7 +3045,15 @@ mod tests {
         // Scrolled by 354, entry 11 shows 6 of its 26: less than 9, half of its icon.
         let (sidebar, entries) = crowded_sidebar(354.0);
         assert_eq!(sidebar.places[11].visible, Range::new(70.0, 76.0));
-        let shapes = sidebar_shapes(&sidebar, &entries, 29, None, None, COLORS, TEST_METRICS);
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries,
+            29,
+            None,
+            None,
+            TEST_METRICS,
+            &mut CellMeasure::test(),
+        );
         let runs = runs_with_rows(&shapes);
         assert!(runs.iter().all(|(text, _, _)| text != "w11"));
         // Its card is there, cut to the 6 rows.
@@ -2822,29 +3070,39 @@ mod tests {
     }
 
     #[test]
-    fn the_name_being_edited_in_the_sidebar_is_bold() {
+    fn the_name_being_edited_in_the_sidebar_is_bold_only_in_the_active_entry() {
         let (sidebar, entries) = crowded_sidebar(0.0);
-        let edit = TabEdit {
-            index: 2,
-            cursor: 0,
-            selected: true,
+        let field_bold = |index: usize| {
+            let edit = TabEdit {
+                index,
+                cursor: 0,
+                selected: true,
+            };
+            let shapes = sidebar_shapes(
+                &sidebar,
+                &entries,
+                29,
+                None,
+                Some(edit),
+                TEST_METRICS,
+                &mut CellMeasure::test(),
+            );
+            let name = format!("w{index}");
+            shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text(run)
+                        if run.chars.iter().collect::<String>() == name
+                            && run.fg == COLORS.inverse =>
+                    {
+                        Some(run.bold)
+                    }
+                    _ => None,
+                })
+                .unwrap()
         };
-        let shapes = sidebar_shapes(
-            &sidebar,
-            &entries,
-            29,
-            None,
-            Some(edit),
-            COLORS,
-            TEST_METRICS,
-        );
-        let field = shapes.iter().find_map(|shape| match shape {
-            Shape::Text(run) if run.chars.iter().collect::<String>() == "w2" => Some(run),
-            _ => None,
-        });
-        let field = field.unwrap();
-        assert_eq!(field.fg, COLORS.inverse, "selected");
-        assert!(field.bold);
+        assert!(field_bold(29), "the active one");
+        assert!(!field_bold(2));
     }
 
     /// The lines of activity in `shapes`, with the rows each is cut to.
@@ -2865,7 +3123,15 @@ mod tests {
     fn a_marked_entry_has_a_line_over_the_edge_as_tall_as_its_card() {
         let (sidebar, mut entries) = crowded_sidebar(0.0);
         let shapes = |entries: &[SidebarEntry]| {
-            sidebar_shapes(&sidebar, entries, 29, None, None, COLORS, TEST_METRICS)
+            sidebar_shapes(
+                &sidebar,
+                entries,
+                29,
+                None,
+                None,
+                TEST_METRICS,
+                &mut CellMeasure::test(),
+            )
         };
         assert!(
             activity_lines(&shapes(&entries)).is_empty(),
@@ -2899,7 +3165,15 @@ mod tests {
             })
             .expect("an entry partly shown");
         entries[stacked].activity = true;
-        let shapes = sidebar_shapes(&sidebar, &entries, 29, None, None, COLORS, TEST_METRICS);
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries,
+            29,
+            None,
+            None,
+            TEST_METRICS,
+            &mut CellMeasure::test(),
+        );
         let lines = activity_lines(&shapes);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].1, Some(sidebar.places[stacked].visible));
@@ -2937,8 +3211,8 @@ mod tests {
             0,
             Some(SidebarHit::Entry(1)),
             None,
-            COLORS,
             TEST_METRICS,
+            &mut CellMeasure::test(),
         );
         let scene = BarScene {
             shapes,
@@ -3041,11 +3315,11 @@ mod tests {
             0,
             None,
             None,
-            COLORS,
             SidebarMetrics {
                 size: (36.0, 600.0),
                 ..TEST_METRICS
             },
+            &mut CellMeasure::test(),
         );
         assert!(
             !shapes.iter().any(|shape| matches!(shape, Shape::Text(_))),
@@ -3083,7 +3357,15 @@ mod tests {
             icon: SIDEBAR_ICON_COLORS[0],
             activity: false,
         }];
-        let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries,
+            0,
+            None,
+            None,
+            TEST_METRICS,
+            &mut CellMeasure::test(),
+        );
         // The letter first, then the name: from 32 to 196 − 6 = 190, 158 / 9 = 17 cells,
         // the last one an ellipsis.
         let name = shapes
@@ -3131,8 +3413,8 @@ mod tests {
                 0,
                 None,
                 Some(edit),
-                COLORS,
                 TEST_METRICS,
+                &mut CellMeasure::test(),
             )
         };
         // The second entry (from 92) is edited with the cursor after `we`: the text from
@@ -3157,7 +3439,7 @@ mod tests {
             })
             .collect();
         assert!(
-            runs.contains(&("we ".into(), 32.0, Some(y), COLORS.text)),
+            runs.contains(&("web".into(), 32.0, Some(y), COLORS.text)),
             "{runs:?}"
         );
         assert!(
@@ -3165,7 +3447,7 @@ mod tests {
             "{runs:?}"
         );
         assert!(
-            !runs.iter().any(|(text, ..)| text == "web"),
+            runs.iter().filter(|(text, ..)| text == "web").count() == 1,
             "the label is not drawn as well"
         );
         // All selected: the text on the dim color, inverted, and no cursor.
@@ -3188,7 +3470,7 @@ mod tests {
     #[test]
     fn the_letter_of_the_icon_is_the_first_one_of_the_label_in_bold() {
         let sidebar = Sidebar::layout(
-            1,
+            2,
             0,
             SidebarBar {
                 width: 200.0,
@@ -3199,12 +3481,27 @@ mod tests {
             },
             0.0,
         );
-        let entries = [SidebarEntry {
-            label: "servidor".into(),
-            icon: SIDEBAR_ICON_COLORS[5],
-            activity: false,
-        }];
-        let shapes = sidebar_shapes(&sidebar, &entries, 0, None, None, COLORS, TEST_METRICS);
+        let entries = [
+            SidebarEntry {
+                label: "servidor".into(),
+                icon: SIDEBAR_ICON_COLORS[5],
+                activity: false,
+            },
+            SidebarEntry {
+                label: "notas".into(),
+                icon: SIDEBAR_ICON_COLORS[2],
+                activity: false,
+            },
+        ];
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries,
+            0,
+            None,
+            None,
+            TEST_METRICS,
+            &mut CellMeasure::test(),
+        );
         let texts: Vec<(String, bool)> = shapes
             .iter()
             .filter_map(|shape| match shape {
@@ -3212,10 +3509,14 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // The letter of the icon and the name are bold; `New Space` is not a name.
+        // The letters of the icons are bold, and the name of the active entry; the
+        // other names and `New Space` are not. The active entry is drawn last, over the
+        // rest.
         assert_eq!(
             texts,
             [
+                ("N".to_string(), true),
+                ("notas".to_string(), false),
                 ("S".to_string(), true),
                 ("servidor".to_string(), true),
                 ("New Space".to_string(), false),

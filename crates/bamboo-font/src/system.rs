@@ -35,11 +35,14 @@ mod other {
         pub fn ink(&self, _glyph: u16) -> Option<(f64, f64)> {
             None
         }
+        pub fn advance(&self, _glyph: u16) -> f64 {
+            0.0
+        }
         pub fn is_color(&self) -> bool {
             false
         }
         pub fn draw(&self, _: u16, _: i64, _: CellMetrics, _: &mut [u8]) {}
-        pub fn draw_color(&self, _: u16, _: u8, _: i64, _: CellMetrics, _: &mut [u8]) {}
+        pub fn draw_color(&self, _: u16, _: (f64, f64), _: CellMetrics, _: &mut [u8]) {}
     }
 }
 
@@ -138,6 +141,20 @@ mod mac {
             self.bounds(glyph).map(|(left, _, width, _)| (left, width))
         }
 
+        /// How far `glyph` moves the pen, in pixels.
+        pub fn advance(&self, glyph: u16) -> f64 {
+            let mut glyph = glyph;
+            // SAFETY: one glyph, and no array of advances to fill.
+            unsafe {
+                self.font.advances_for_glyphs(
+                    CTFontOrientation::Horizontal,
+                    NonNull::from(&mut glyph),
+                    std::ptr::null_mut(),
+                    1,
+                )
+            }
+        }
+
         /// The box of the ink of `glyph` in pixels from its origin: left, bottom (above the
         /// baseline), width and height; `None` if it has none.
         fn bounds(&self, glyph: u16) -> Option<(f64, f64, f64, f64)> {
@@ -163,11 +180,10 @@ mod mac {
         /// Draws the color glyph `glyph` over `out`, a `width × height` bitmap of
         /// premultiplied RGBA with the first row on top.
         ///
-        /// The glyph is scaled down, keeping its proportions, to fit `span` cells of that
-        /// width and one of that height, and centered in them. Its own cell starts `x`
-        /// pixels from the left of `out` and the baseline is `baseline` pixels from the
-        /// top.
-        pub fn draw_color(&self, glyph: u16, span: u8, x: i64, cell: CellMetrics, out: &mut [u8]) {
+        /// The glyph is scaled down, keeping its proportions, to fit a box of the height
+        /// of `out` that starts `room.0` pixels from its left and is `room.1` wide, and
+        /// centered in it. The baseline is `baseline` pixels from the top.
+        pub fn draw_color(&self, glyph: u16, room: (f64, f64), cell: CellMetrics, out: &mut [u8]) {
             let CellMetrics {
                 width,
                 height,
@@ -177,12 +193,12 @@ mod mac {
                 return;
             };
             let (w, h) = (width as usize, height as usize);
-            let box_width = f64::from(width) * f64::from(span.max(1));
+            let (x, box_width) = room;
             let box_height = f64::from(height);
             let scale = (box_width / ink_width)
                 .min(box_height / ink_height)
                 .min(1.0);
-            let origin_x = x as f64 + (box_width - ink_width * scale) / 2.0 - left * scale;
+            let origin_x = x + (box_width - ink_width * scale) / 2.0 - left * scale;
             // From the bottom of the bitmap. The glyph stays on the baseline unless that
             // pushes it out of the cell.
             let base = box_height - f64::from(baseline);
@@ -327,7 +343,12 @@ mod tests {
         let Some((font, glyph)) = emoji() else { return };
         let (width, height) = (4u32, 40u32);
         let mut scaled = vec![0u8; (width * height * 4) as usize];
-        font.draw_color(glyph, 2, 0, cell(width, height), &mut scaled);
+        font.draw_color(
+            glyph,
+            (0.0, f64::from(2 * width)),
+            cell(width, height),
+            &mut scaled,
+        );
         // 8 pixels of box for a glyph that is 33 wide: it is about 8 rows tall, not the
         // 28 it would be unscaled and cut.
         let rows = rows_with_ink(&scaled, width as usize);
@@ -339,7 +360,12 @@ mod tests {
         let Some((font, glyph)) = emoji() else { return };
         let (width, height) = (40u32, 40u32);
         let mut out = vec![0u8; (width * height * 4) as usize];
-        font.draw_color(glyph, 2, 0, cell(width, height), &mut out);
+        font.draw_color(
+            glyph,
+            (0.0, f64::from(2 * width)),
+            cell(width, height),
+            &mut out,
+        );
         assert!(rows_with_ink(&out, width as usize) >= 24);
     }
 }

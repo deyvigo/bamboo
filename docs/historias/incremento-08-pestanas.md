@@ -50,6 +50,12 @@ Como usuario, quiero una barra de pestañas cuidada: pestañas redondeadas, cada
 Como usuario, quiero configurar el estilo de la barra de pestañas.
 - **CA**: `tab-bar-height` y `tab-show-close-button` desde el `.conf`, con recarga en caliente. (El color de la zona, el del borde y su opacidad ya los da [H8.8](../specs/H8.8-tab-bar-style/spec.md).)
 
+### H8.10 Fuente de las barras
+Como usuario, quiero que la barra de pestañas y la barra lateral usen una fuente de interfaz, como Ghostty, distinta de la del terminal, y poder elegirla.
+- **CA**: por defecto, las pestañas y la barra lateral usan la fuente del sistema (proporcional), no la del terminal.
+- **CA**: `bar-font-family` en el `.conf` elige otra, con recarga en caliente.
+- **CA**: los iconos que ponen los programas en el título (`✳`, `●`) no se cortan.
+
 ## Control de memoria
 - Las pestañas inactivas no mantienen buffers de render ni instancias GPU; solo su grid.
 - Cada pestaña adicional ≤ 2 MB.

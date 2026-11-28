@@ -254,6 +254,22 @@ mod tests {
         assert_eq!(config.font_family, ["B"]);
     }
 
+    #[test]
+    fn the_font_of_the_bars_is_the_system_one_unless_a_family_is_named() {
+        assert_eq!(Config::default().bar_font_family, None);
+        let (config, warnings) = parse("bar-font-family = Inter\n");
+        assert!(warnings.is_empty());
+        assert_eq!(config.bar_font_family.as_deref(), Some("Inter"));
+        for system in [
+            "bar-font-family = Inter\nbar-font-family = SYSTEM\n",
+            "bar-font-family = Inter\nbar-font-family =\n",
+        ] {
+            let (config, warnings) = parse(system);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(config.bar_font_family, None, "{system}");
+        }
+    }
+
     // --- values (R7–R11) ---
 
     #[test]

@@ -16,7 +16,7 @@ Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre ses
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `paste-warn-lines` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -78,6 +78,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
 | `tab-bar-height` | entero | `32` | Altura de la barra (aún no se aplica: es fija en 32, [H8.1](specs/H8.1-open-tabs/spec.md)) |
+| `bar-font-family` | texto | `system` | Fuente de la barra de pestañas y de la barra lateral. `system` es la de la interfaz del sistema (SF Pro en macOS; en Linux, la primera de Cantarell, Ubuntu, Noto Sans y DejaVu Sans); otro valor es una familia, buscada como `font-family`. Si no existe se avisa en el log y se usa la del sistema. El texto de las barras se coloca por el ancho de cada letra; el tamaño sigue al de `font-size`. Cambiarla se aplica al guardar ([H8.10](specs/H8.10-bar-font/spec.md)) |
 | `tab-min-width` | entero | `12` | Lo más estrecha que se hace una pestaña, en celdas (de 4 a 24); con más pestañas de las que caben, la barra se desplaza y las que salen se apilan en los bordes ([H8.7](specs/H8.7-many-tabs/spec.md), [H8.8](specs/H8.8-tab-bar-style/spec.md)) |
 | `tab-bar-background` | color | un tono del fondo hacia el texto (8 %) | Zona de pestañas, la píldora de arriba de la ventana ([H8.8](specs/H8.8-tab-bar-style/spec.md)) |
 | `tab-bar-border` | color | el texto al 40 % sobre el fondo | Borde de la pestaña activa y aro de la `×` bajo el puntero ([H8.8](specs/H8.8-tab-bar-style/spec.md)) |

@@ -19,6 +19,9 @@ pub struct Settings {
     /// The font families in order of preference: the first is the main font and the rest
     /// are looked up for the characters it lacks. Empty is the system's monospace font.
     pub font_family: Vec<String>,
+    /// The family of the tab bar and the sidebar; `None` is the font of the interface of
+    /// the system.
+    pub bar_font_family: Option<String>,
     /// The OpenType features text is shaped with.
     pub font_features: Vec<Feature>,
     /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
@@ -188,6 +191,7 @@ pub struct Changes {
     /// The weight of normal or bold text.
     pub font_weight: bool,
     pub font_family: bool,
+    pub bar_font_family: bool,
     pub font_features: bool,
     pub ligatures_cursor: bool,
     /// The size of the history.
@@ -243,6 +247,7 @@ impl Settings {
                 || self.letter_spacing_pt != new.letter_spacing_pt,
             font_weight: self.font_weights != new.font_weights,
             font_family: self.font_family != new.font_family,
+            bar_font_family: self.bar_font_family != new.bar_font_family,
             font_features: self.font_features != new.font_features,
             ligatures_cursor: self.break_ligatures_at_cursor != new.break_ligatures_at_cursor,
             scrollback: self.scrollback_lines != new.scrollback_lines
@@ -268,6 +273,7 @@ impl Settings {
         }
         Self {
             font_family: config.font_family.clone(),
+            bar_font_family: config.bar_font_family.clone(),
             font_features: config
                 .font_features
                 .iter()
@@ -795,6 +801,13 @@ mod tests {
                     ..Changes::default()
                 },
             ),
+            (
+                "bar-font-family = Inter\n",
+                Changes {
+                    bar_font_family: true,
+                    ..Changes::default()
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(base.diff(&settings(text)), expected, "{text}");
@@ -816,6 +829,7 @@ mod tests {
                 font_metrics: false,
                 font_weight: false,
                 font_family: false,
+                bar_font_family: false,
                 font_features: false,
                 ligatures_cursor: false,
                 scrollback: false,
