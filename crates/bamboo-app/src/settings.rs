@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bamboo_config::{
-    BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, ShellIntegration,
-    Warning, WorkingDirectory,
+    BlinkStyle as ConfigBlinkStyle, Config, CursorShape, LigaturesCursor, SaveState,
+    ShellIntegration, Warning, WorkingDirectory,
 };
 use bamboo_font::{Feature, Weights};
 use bamboo_input::{Keybinds, Platform};
@@ -82,6 +82,9 @@ pub struct Settings {
     /// Where the shell of a new tab starts; read when one opens, so a change needs no
     /// action.
     pub working_directory: WorkingDirectory,
+    /// Whether the windows and tabs are saved when Bamboo closes and opened again
+    /// (`window-save-state`); read when it closes and when it opens.
+    pub save_state: SaveState,
     /// Whether a new session gets the zsh integration; read when one opens.
     pub shell_integration: ShellIntegration,
 }
@@ -345,6 +348,7 @@ impl Settings {
             sidebar_animation: config.sidebar_animation,
             sidebar_visible: config.sidebar_visible,
             working_directory: config.working_directory.clone(),
+            save_state: config.save_state,
             shell_integration: config.shell_integration,
         }
     }

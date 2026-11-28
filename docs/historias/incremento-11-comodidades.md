@@ -18,7 +18,7 @@ Como usuario, quiero que las URLs sean clicables.
 
 ### H11.3 Restaurar estado
 Como usuario, quiero que al reabrir Bamboo se restauren mis ventanas y pestañas.
-- **CA**: con `window-save-state = always` se restauran ventanas, pestañas, directorios, visibilidad, lado y ancho de la barra lateral.
+- **CA**: con `window-save-state = always` se restauran ventanas, pestañas, directorios, visibilidad, lado y ancho de la barra lateral. (El ancho y si está replegada se recuerdan siempre desde H9.6; la visibilidad es `sidebar-visible` y el lado aún no existe: ver la [spec](../specs/H11.3-restore-state/spec.md).)
 - **CA**: con `never` no se guarda nada.
 
 ### H11.4 Notificaciones

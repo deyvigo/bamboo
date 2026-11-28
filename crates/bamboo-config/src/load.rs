@@ -1862,6 +1862,25 @@ mod tests {
 
     // --- working-directory (H10.3: R5) ---
 
+    // --- window-save-state (H11.3: R1) ---
+
+    #[test]
+    fn saving_the_windows_is_off_unless_the_file_says_always() {
+        assert_eq!(Config::default().save_state, crate::SaveState::Never);
+        let (config, warnings) = parse("window-save-state = always\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.save_state, crate::SaveState::Always);
+        assert!(effective(&config).contains("window-save-state = always\n"));
+        assert_eq!(
+            only_warning("window-save-state = sometimes"),
+            "`window-save-state` expects always or never, found `sometimes`"
+        );
+        let (config, _) = parse("window-save-state = always\nwindow-save-state =\n");
+        assert_eq!(config.save_state, crate::SaveState::Never);
+        assert!(default_template().contains("\nwindow-save-state = never\n"));
+        assert!(!crate::keys::PENDING.contains(&"window-save-state"));
+    }
+
     #[test]
     fn the_working_directory_takes_inherit_home_or_a_path() {
         use crate::WorkingDirectory;

@@ -39,6 +39,9 @@ pub struct Session {
     pub folder: String,
     /// It wrote something while in the background: its tab has the line of activity.
     pub activity: bool,
+    /// It was opened again in the background when Bamboo opened (H11.3) and has not
+    /// been shown yet: its shell starting is not activity.
+    pub restored: bool,
     /// When its tab last stopped being the active one.
     pub left_at: Option<Instant>,
     /// When its title is to be made again, after it wrote output.
@@ -107,6 +110,7 @@ impl Session {
             name: None,
             search_text: String::new(),
             activity: false,
+            restored: false,
             left_at: None,
             shell,
             title_due: None,

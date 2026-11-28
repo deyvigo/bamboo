@@ -53,6 +53,7 @@ use crate::pointer::{self, MULTI_CLICK, Pointer, Selector};
 use crate::renaming::{RenameInput, RenameTarget, Renaming, rename_input};
 use crate::searching::{SearchField, SearchInput, search_input};
 use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
+use crate::session_state::{self, SavedSession, SavedTab, SavedWindow};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
     window_title_with_fonts,
@@ -393,8 +394,21 @@ impl Gui {
 
         let cell = renderer.cell_metrics();
         let places = Places::current();
+        // With `window-save-state = always`, the windows and tabs of last time (H11.3):
+        // the first shell is the one of the tab that was active.
+        let restored = (settings.save_state == bamboo_config::SaveState::Always)
+            .then(session_state::load)
+            .flatten();
+        let restored_dir = restored
+            .as_ref()
+            .and_then(|session| session.windows.get(session.active_window))
+            .and_then(|window| window.tabs.get(window.active_tab))
+            .and_then(|tab| tab.dir.clone())
+            .filter(|dir| is_dir(dir));
         // The first tab has no tab to inherit from.
-        let cwd = directory::choose(&settings.working_directory, None, &places.env(), &is_dir);
+        let cwd = restored_dir.or_else(|| {
+            directory::choose(&settings.working_directory, None, &places.env(), &is_dir)
+        });
         let first = Session::spawn(
             0,
             settings,
@@ -485,6 +499,9 @@ impl Gui {
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
+        if let Some(session) = restored {
+            gui.restore_session(session);
+        }
         gui.refresh_sidebar();
         gui.set_movable(false);
         Ok(gui)
@@ -1104,6 +1121,125 @@ impl Gui {
             sidebar_width: Some(self.sidebar.expanded()),
             sidebar_folded: Some(self.sidebar.folded()),
         });
+        self.save_session();
+    }
+
+    /// With `window-save-state = always`, saves the windows and their tabs for the next
+    /// time Bamboo opens; otherwise, or with no tab left, removes what was saved (H11.3).
+    fn save_session(&self) {
+        if self.settings.save_state != bamboo_config::SaveState::Always || self.tabs.is_empty() {
+            session_state::remove();
+            return;
+        }
+        let active = self.windows.active_index();
+        let windows = (0..self.windows.len())
+            .filter_map(|index| {
+                let slot = self.windows.get(index)?;
+                // The tabs of the window shown are in `tabs`, not in its slot.
+                let tabs = if index == active {
+                    &self.tabs
+                } else {
+                    &slot.tabs
+                };
+                Some(SavedWindow {
+                    name: slot.name.clone(),
+                    icon: SIDEBAR_ICON_COLORS
+                        .iter()
+                        .position(|color| *color == slot.icon)
+                        .unwrap_or(0),
+                    active_tab: tabs.active_index(),
+                    tabs: tabs
+                        .iter()
+                        .map(|session| SavedTab {
+                            dir: self.session_directory(session),
+                            name: session.name.clone(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        session_state::save(&SavedSession {
+            windows,
+            active_window: active,
+        });
+    }
+
+    /// The folder a tab is in: the last one its shell said with `OSC 7`, if it is on
+    /// this machine, or the one the system gives of its shell.
+    fn session_directory(&self, session: &Session) -> Option<PathBuf> {
+        let osc = session.terminal.lock().current_directory().cloned();
+        osc.filter(|dir| directory::is_local(&dir.host, &self.places.hostname))
+            .map(|dir| dir.path)
+            .or_else(|| session.pty.cwd())
+    }
+
+    /// Opens again the windows and tabs saved when Bamboo last closed. The shell already
+    /// started goes to the tab that was active; the others start in their folders, or
+    /// where `working-directory` says when a folder is gone. A tab whose shell does not
+    /// start is left out, and a window left without tabs too.
+    fn restore_session(&mut self, saved: SavedSession) {
+        let mut first = self.tabs.remove(0);
+        let mut windows: Tabs<WindowSlot> = Tabs::default();
+        let mut active_window = 0;
+        for (window_index, window) in saved.windows.into_iter().enumerate() {
+            let id = self.next_window;
+            self.next_window += 1;
+            let mut slot = WindowSlot::new(id, None);
+            slot.icon = SIDEBAR_ICON_COLORS[window.icon % SIDEBAR_ICON_COLORS.len()];
+            slot.name = window.name;
+            let mut active_tab = 0;
+            for (tab_index, tab) in window.tabs.into_iter().enumerate() {
+                let was_active =
+                    window_index == saved.active_window && tab_index == window.active_tab;
+                let started = if was_active { first.take() } else { None };
+                let session = match started {
+                    Some(session) => Some(session),
+                    None => {
+                        let cwd = tab.dir.filter(|dir| is_dir(dir)).or_else(|| {
+                            directory::choose(
+                                &self.settings.working_directory,
+                                None,
+                                &self.places.env(),
+                                &is_dir,
+                            )
+                        });
+                        self.spawn_session_in(cwd)
+                    }
+                };
+                let Some(mut session) = session else {
+                    continue;
+                };
+                session.name = tab.name;
+                // Shown when its window is opened; until then its prompt is not news.
+                session.restored = true;
+                let index = slot.tabs.push(session);
+                if tab_index == window.active_tab {
+                    active_tab = index;
+                }
+            }
+            if slot.tabs.is_empty() {
+                continue;
+            }
+            slot.tabs.activate(active_tab);
+            let index = windows.push(slot);
+            if window_index == saved.active_window {
+                active_window = index;
+            }
+        }
+        if windows.is_empty() {
+            // Nothing could be opened: the window opens as it does without a session.
+            if let Some(first) = first {
+                self.tabs = Tabs::new(first);
+            }
+            return;
+        }
+        windows.activate(active_window);
+        self.tabs = windows
+            .active_mut()
+            .map(|slot| std::mem::take(&mut slot.tabs))
+            .unwrap_or_default();
+        self.windows = windows;
+        self.enter_window();
     }
 
     fn sync_size(&mut self) {
@@ -1250,7 +1386,11 @@ impl Gui {
         let mut marked = false;
         if let Some(session) = self.tabs.get_mut(index) {
             session.title_due.get_or_insert(now + TITLE_DELAY);
-            if !active && !session.activity && activity::marks(now, session.left_at) {
+            if !active
+                && !session.activity
+                && !session.restored
+                && activity::marks(now, session.left_at)
+            {
                 session.activity = true;
                 marked = true;
             }
@@ -1281,7 +1421,7 @@ impl Gui {
                 session.output_pending.store(false, Ordering::Release);
                 session.flush_replies();
                 session.title_due.get_or_insert(now + TITLE_DELAY);
-                if !session.activity && activity::marks(now, session.left_at) {
+                if !session.activity && !session.restored && activity::marks(now, session.left_at) {
                     session.activity = true;
                     marked = true;
                 }
@@ -1390,9 +1530,14 @@ impl Gui {
     /// Starts a shell for a new tab, at the size of the grid: in the directory of the
     /// active tab when `inherit`, as `working-directory` says. `None` if it cannot start.
     fn spawn_session(&mut self, inherit: bool) -> Option<Session> {
+        let cwd = self.start_directory(inherit);
+        self.spawn_session_in(cwd)
+    }
+
+    /// Starts a shell in `cwd` (`None` is where Bamboo runs) for a new tab.
+    fn spawn_session_in(&mut self, cwd: Option<PathBuf>) -> Option<Session> {
         let id = self.next_session;
         self.next_session += 1;
-        let cwd = self.start_directory(inherit);
         let cell = self.renderer.cell_metrics();
         match Session::spawn(
             id,
@@ -1623,6 +1768,7 @@ impl Gui {
         };
         session.resize(grid);
         session.activity = false;
+        session.restored = false;
         self.terminal = Arc::clone(&session.terminal);
         self.sync.reset();
         if self.focused {

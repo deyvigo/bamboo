@@ -19,6 +19,7 @@ mod pointer;
 mod renaming;
 mod searching;
 mod session;
+mod session_state;
 mod settings;
 mod shared;
 mod state;
