@@ -21,12 +21,13 @@ use bamboo_ui::{
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
     event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     keyboard::{
         Key as WinitKey, KeyLocation, ModifiersKeyState, ModifiersState, NamedKey, PhysicalKey,
     },
+    monitor::MonitorHandle,
     platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
     window::{CursorIcon, Fullscreen, Window, WindowId},
 };
@@ -43,6 +44,7 @@ use crate::menu::{self, MenuChoice};
 use crate::notices::Notices;
 use crate::paste;
 use crate::peek::Peek;
+use crate::placement::{self, Screen};
 use crate::pointer::{self, MULTI_CLICK, Pointer, Selector};
 use crate::renaming::{RenameInput, RenameTarget, Renaming, rename_input};
 use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
@@ -78,6 +80,19 @@ const TITLE_BUTTONS_PT: f32 = 78.0;
 /// Window size in logical pixels before the font is known; it is fitted to the initial
 /// grid right away.
 const PROVISIONAL_SIZE: LogicalSize<f64> = LogicalSize::new(960.0, 600.0);
+
+/// A screen in points, in the coordinates of the desktop.
+fn screen(monitor: MonitorHandle) -> Screen {
+    let scale = monitor.scale_factor();
+    let at = monitor.position().to_logical::<f32>(scale);
+    let size = monitor.size().to_logical::<f32>(scale);
+    Screen {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    }
+}
 
 /// How long the configuration file must stay unchanged before it is read again: one
 /// save makes several events.
@@ -232,7 +247,24 @@ impl Gui {
     ) -> anyhow::Result<Self> {
         let main_config = config_files.first().cloned();
         let title = window_title_with_fonts(&config_warnings, &[], main_config.as_deref());
-        let attributes = Window::default_attributes()
+        // The window opens as it was when Bamboo closed: with its size, and in its place
+        // if that is still on a screen (H9.6, H9.9).
+        let saved = state::load();
+        let size_pt = saved.window.map_or(PROVISIONAL_SIZE, |(width, height)| {
+            LogicalSize::new(f64::from(width), f64::from(height))
+        });
+        let place = saved.position.filter(|&position| {
+            let screens: Vec<Screen> = event_loop.available_monitors().map(screen).collect();
+            let shown = placement::visible(position, size_pt.width as f32, TAB_BAR_PT, &screens);
+            if !shown {
+                tracing::info!(
+                    ?position,
+                    "the saved place of the window is off the screens"
+                );
+            }
+            shown
+        });
+        let mut attributes = Window::default_attributes()
             .with_title(&title)
             .with_option_as_alt(winit_option_as_alt(OPTION_AS_META))
             .with_transparent(settings.transparent())
@@ -241,7 +273,10 @@ impl Gui {
             // and the buttons of the window sit over the top of the sidebar.
             .with_fullsize_content_view(true)
             .with_title_hidden(true)
-            .with_inner_size(PROVISIONAL_SIZE);
+            .with_inner_size(size_pt);
+        if let Some((x, y)) = place {
+            attributes = attributes.with_position(LogicalPosition::new(f64::from(x), f64::from(y)));
+        }
         let window = Arc::new(event_loop.create_window(attributes)?);
         let scale_factor = window.scale_factor();
 
@@ -254,7 +289,6 @@ impl Gui {
         let bar = tab_bar_height(TAB_BAR_PT, scale_factor, bar_cell);
         // The sidebar starts as it was when Bamboo closed; with nothing saved, folded:
         // as wide as the tab bar is tall.
-        let saved = state::load();
         let sidebar_width = SidebarWidth::restored(
             (bar as f64 / scale_factor) as f32,
             SIDEBAR_WIDTH_PT,
@@ -271,6 +305,11 @@ impl Gui {
             None => initial_window_size(&font, scale_factor, settings.padding_pt, (sidebar, bar)),
         };
         let size = window.request_inner_size(size).unwrap_or(size);
+        if let Some((x, y)) = place {
+            // Showing a new window, macOS moves it to fit in the screen: a window left a
+            // little over an edge goes back to that place, as a move does not fit it.
+            window.set_outer_position(LogicalPosition::new(f64::from(x), f64::from(y)));
+        }
         let (rows, cols) = grid_dimensions(
             (
                 size.width.saturating_sub(sidebar),
@@ -992,20 +1031,29 @@ impl Gui {
     }
 
     /// Reconfigures the surface and the grid from the window's current physical size.
-    /// Saves the size of the window, unless it is in full screen, and the width of the
-    /// sidebar, for the next time Bamboo opens.
+    /// Saves the size and the place of the window, unless it is in full screen, and the
+    /// width of the sidebar, for the next time Bamboo opens.
     fn save_state(&self) {
-        let window = if self.window.fullscreen().is_none() {
-            let size = self
+        let scale_factor = self.window.scale_factor();
+        let (window, position) = if self.window.fullscreen().is_none() {
+            let size = self.window.inner_size().to_logical::<f32>(scale_factor);
+            // The place the system gives, or the one there was when it gives none.
+            let position = self
                 .window
-                .inner_size()
-                .to_logical::<f32>(self.window.scale_factor());
-            Some((size.width, size.height))
+                .outer_position()
+                .ok()
+                .map_or(self.saved.position, |at| {
+                    let at = at.to_logical::<f32>(scale_factor);
+                    Some((at.x, at.y))
+                });
+            (Some((size.width, size.height)), position)
         } else {
-            self.saved.window
+            // In full screen, what was saved before stays (H9.6 R5, H9.9 R2).
+            (self.saved.window, self.saved.position)
         };
         state::save(&SavedState {
             window,
+            position,
             sidebar_width: Some(self.sidebar.expanded()),
             sidebar_folded: Some(self.sidebar.folded()),
         });

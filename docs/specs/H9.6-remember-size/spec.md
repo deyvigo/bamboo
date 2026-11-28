@@ -10,7 +10,7 @@ Al cerrar Bamboo se guardan el **tamaño de la ventana** y el **ancho de la barr
 ## Fuera de alcance
 | Qué | Dónde |
 |---|---|
-| Posición de la ventana y pantalla completa | No se hace, como decidió el usuario: la ventana se abre donde la pone macOS |
+| Posición de la ventana y pantalla completa | La posición llega con [H9.9](../H9.9-remember-position/spec.md), a petición del usuario; reabrir a pantalla completa sigue sin hacerse |
 | Ventanas de la barra lateral, pestañas, directorios, nombres; `window-save-state` | [H12](../../historias/incremento-12-release.md) |
 | Una clave de configuración para no guardar el tamaño | [H12](../../historias/incremento-12-release.md) (`window-save-state = never` lo cubrirá) |
 
