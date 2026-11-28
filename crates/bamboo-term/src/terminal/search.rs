@@ -61,15 +61,15 @@ pub(super) struct Search {
 
 /// The text of a logical line: each character with the cell it starts at.
 #[derive(Debug, Default)]
-struct LineText {
-    chars: Vec<(char, Point)>,
+pub(super) struct LineText {
+    pub(super) chars: Vec<(char, Point)>,
     /// The absolute line of its first and last row.
-    first: u64,
-    last: u64,
+    pub(super) first: u64,
+    pub(super) last: u64,
 }
 
 /// Reads the rows of a terminal for a search, a block of the history at a time.
-struct Reader<'a> {
+pub(super) struct Reader<'a> {
     terminal: &'a Terminal,
     /// `None` reads through the cache of the view, which holds what the view shows.
     blocks: Option<BlockReader>,
@@ -77,7 +77,7 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(terminal: &'a Terminal, outside_cache: bool) -> Self {
+    pub(super) fn new(terminal: &'a Terminal, outside_cache: bool) -> Self {
         Self {
             terminal,
             blocks: outside_cache.then(BlockReader::default),
@@ -115,7 +115,7 @@ impl<'a> Reader<'a> {
 
     /// The text of the logical line that has the absolute line `line`, folded as
     /// `pattern` wants.
-    fn line_text(&mut self, line: u64, exact: bool, text: &mut LineText) {
+    pub(super) fn line_text(&mut self, line: u64, exact: bool, text: &mut LineText) {
         let (first, _) = self.terminal.search_lines();
         let mut start = line;
         while start > first && self.wraps(start - 1) {

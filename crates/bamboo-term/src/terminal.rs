@@ -2,12 +2,14 @@ use unicode_width::UnicodeWidthChar;
 use vte::{Params, Perform};
 
 mod directory;
+mod links;
 mod prompts;
 mod search;
 mod selection;
 mod unsupported;
 
 pub use directory::CurrentDirectory;
+pub use links::Link;
 pub use selection::{SelectionKind, SelectionMove};
 
 use unsupported::Seq;
@@ -253,6 +255,8 @@ pub struct Terminal {
     selection: Option<selection::Selection>,
     /// The text being looked for, with the current match (H11.1).
     search: Option<search::Search>,
+    /// The destinations of the hyperlinks of the text (`OSC 8`, H11.2).
+    links: links::LinkTable,
     /// The style given to the next characters, set by SGR.
     pen: Style,
     /// The interned index of `pen`, filled in the first time it is needed.
@@ -299,6 +303,7 @@ impl Terminal {
             display_offset: 0,
             selection: None,
             search: None,
+            links: links::LinkTable::default(),
             pen: Style::default(),
             pen_index: Some(0),
             styles: StyleTable::new(),
@@ -911,7 +916,11 @@ impl Terminal {
         let saved = self.saved;
         self.origin_mode = saved.origin_mode;
         self.charsets = saved.charsets;
-        self.pen = saved.pen;
+        // The hyperlink is not part of what is saved: it goes on.
+        self.pen = Style {
+            link: self.pen.link,
+            ..saved.pen
+        };
         self.pen_index = None;
         self.move_cursor(saved.cursor.row, saved.cursor.col);
         // The wrap is only pending on the last column, which a resize may have moved.
@@ -1318,14 +1327,24 @@ impl Terminal {
     fn select_graphic_rendition(&mut self, params: &Params) {
         let before = self.pen;
         let mut iter = params.iter();
+        // A reset of the attributes keeps the hyperlink, which is not one (OSC 8).
+        let link = self.pen.link;
         if params.is_empty() {
-            self.pen = Style::default();
+            self.pen = Style {
+                link,
+                ..Style::default()
+            };
         }
         while let Some(values) = iter.next() {
             let code = values.first().copied().unwrap_or(0);
             let pen = &mut self.pen;
             match code {
-                0 => *pen = Style::default(),
+                0 => {
+                    *pen = Style {
+                        link,
+                        ..Style::default()
+                    };
+                }
                 1 => pen.attrs.set(Attrs::BOLD, true),
                 2 => pen.attrs.set(Attrs::DIM, true),
                 3 => pen.attrs.set(Attrs::ITALIC, true),
@@ -1852,6 +1871,10 @@ impl Perform for Terminal {
                 b"C" => self.mark_row(Cell::OUTPUT),
                 _ => {}
             }
+            return;
+        }
+        if let [b"8", link_params, uri @ ..] = params {
+            self.set_hyperlink(link_params, uri);
             return;
         }
         if let [b"7", url @ ..] = params {
@@ -5290,8 +5313,8 @@ mod tests {
 
     #[test]
     fn the_text_of_an_osc_is_never_logged() {
-        let logged = unsupported_in("\x1b]8;;file://host/home/secret\x07\x1b]52;c;c2VjcmV0\x07");
-        assert_eq!(logged, ["OSC 8", "OSC 52"]);
+        let logged = unsupported_in("\x1b]9;file://host/home/secret\x07\x1b]52;c;c2VjcmV0\x07");
+        assert_eq!(logged, ["OSC 9", "OSC 52"]);
     }
 
     #[test]

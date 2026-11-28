@@ -93,7 +93,7 @@ impl Terminal {
     }
 
     /// The column of the first half of the character at `col`.
-    fn char_start(&self, line: u64, col: usize) -> usize {
+    pub(super) fn char_start(&self, line: u64, col: usize) -> usize {
         if col > 0 && self.line_cell(line, col).flags & Cell::SPACER != 0 {
             col - 1
         } else {
