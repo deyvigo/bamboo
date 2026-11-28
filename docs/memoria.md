@@ -13,7 +13,11 @@ Medido como RSS en macOS con `footprint`:
 | 10 000 líneas × 200 columnas de historial | ≤ 8 MB por sesión |
 | Abrir y cerrar 100 pestañas | RSS final = inicial ±5 % |
 
-Una regresión de RSS superior al 10 % falla la integración continua.
+Una regresión de RSS superior al 10 % falla la integración continua: el job `memory` ejecuta `bamboo-bench memory --check crates/bamboo-bench/memory-baseline.txt` (sin ventana) y `scripts/leaks-check.sh` ([H12.2](specs/H12.2-memory-budget/spec.md)).
+
+**Excepciones aceptadas** (revisadas en H12.2):
+- **Ventana enfocada con el cursor parpadeando**: unos 82 MB frente a 40 MB sin foco. Son ~42 MB de memoria gráfica del controlador retenida mientras se presenta un frame cada 530 ms ([H2.2](specs/H2.2-cursor/spec.md)); la presentación `Immediate` de H12.1 no la cambia. El arreglo previsto es parpadear el cursor con Core Animation, sin frames de Metal ([H12.6](historias/incremento-12-release.md#h126-cursor-sin-frames-posterior-a-la-v01)).
+- **Abrir y cerrar pestañas**: el `footprint` queda unos MB por encima (+7,5 % sin foco tras 50 pestañas). No es una fuga (`leaks` y `dhat` dan 0, el heap vivo vuelve a su nivel): el asignador de macOS conserva sucias las regiones de `MALLOC_SMALL` del pico, las reutiliza al abrir pestañas de nuevo y no crece sin fin. `malloc_zone_pressure_relief` no devuelve nada en macOS 26.
 
 ## Técnicas por componente
 
@@ -30,7 +34,7 @@ Una regresión de RSS superior al 10 % falla la integración continua.
 | Pestañas inactivas | Sin buffers de render ni instancias GPU; solo conservan su grid. Los buffers de instancias se reutilizan entre frames. |
 | Lectura del PTY | Buffer fijo reutilizable de 64 KB por sesión; sin asignaciones nuevas por lectura. |
 | Hilos | Un hilo lector por PTY con pila de 256 KB; sin runtime async. |
-| Asignador | Comparar `mimalloc` con el del sistema usando `bamboo-bench`; elegir el de menor huella sostenida. |
+| Asignador | **El del sistema** (H12.2). `mimalloc` perdió en todo con `bamboo-bench memory --features mimalloc`: base 2,03 frente a 1,55 MB, 0,19 frente a 0,12 MB por sesión, y 31–36 frente a 21–22 MB tras abrir y cerrar 300 sesiones en un proceso, porque conserva los heaps de los hilos que terminan. |
 | Binario | `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`, `opt-level = 3`; features mínimas de `wgpu` (solo Metal en macOS). |
 
 ## Cómo medir
@@ -39,7 +43,9 @@ Una regresión de RSS superior al 10 % falla la integración continua.
 - `cargo bloat`: tamaño del binario por crate y función.
 - Instruments (Allocations / Leaks) en macOS.
 - `footprint <pid>`: RSS del proceso en ejecución.
-- `bamboo-bench`: abre N pestañas, vuelca M líneas, cierra todo y reporta el RSS en cada fase.
+- `bamboo-bench memory`: el `phys_footprint` sin ventana, cada fase en un proceso propio: base, 1 sesión, cada una de 50 sesiones más, 10 000 × 200 de historial, y abrir y cerrar 100 sesiones tres veces. Con `--check FILE` falla si una fase supera la base en más de un 10 %; `--write FILE` la escribe.
+- `scripts/leaks-check.sh`: cada fase del banco bajo `leaks --atExit`.
+- `scripts/script-fp.sh`: `footprint` de la app con y sin foco.
 
 ## Registro de RSS por incremento
 
@@ -57,12 +63,16 @@ Se completa al cerrar cada incremento.
 | 5 (H5.5) | Con `line-height = 1.5`, ventana enfocada y cursor parpadeando | ≤ 40 MB | 33 MB en la lectura baja y 77 MB en la alta (pico 124 MB); ver las notas |
 | 6 (H6.1) | Con historial (`scripts/scroll.sh`), ventana enfocada y cursor parpadeando | ≤ 40 MB | 36 MB en la lectura baja y 78 MB en la alta (pico 124 MB); ver las notas |
 | 6 (H6.3) | 10 000 líneas × 200 col | ≤ 8 MB de historial | 2,3 MB con letras aleatorias y 3,4 MB con caracteres de ancho doble aleatorios (`dhat`); `footprint` de la ventana real: 38 MB (lectura baja) y 82 MB (alta); ver las notas |
-| 8 | 100 pestañas abiertas y cerradas | ±5 % del inicial | — |
+| 8 | 100 pestañas abiertas y cerradas | ±5 % del inicial | Sin ventana (`bamboo-bench`): 1,67 → ~17 MB tras tres rondas de 100 sesiones, sin fugas; en la app, 50 pestañas: 40 → 43 MB sin foco (+7,5 %) y 82 → 85 MB con foco (+3,7 %). Excepción aceptada (H12.2) |
 | 9 (H9.4) | Varias pestañas y ventanas abiertas y luego cerradas hasta 1 pestaña y 1 ventana | ±5 % del inicial | En el mismo proceso: 75 → 79 MB con foco y 33 → 37 MB sin foco, todo de `MALLOC_SMALL` (11 → 14 MB); no crece en más ciclos y `leaks` no encuentra fugas nuevas; ver las notas |
 | 9 (H9.7) | 30 ventanas, desplazando la barra lateral y asomándola | sin crecimiento propio | 125 MB con foco y 48 MB sin foco (pico 125 MB); `MALLOC_SMALL` 14 MB e `IOSurface` 20 MB, como en H9.4 y H3.5; la diferencia con foco es memoria gráfica; ver las notas |
-| 12 | 50 pestañas en `Bamboo.app` | presupuesto completo | — |
+| 12 (H12.2) | Arranque, 1 pestaña (binario `release`) | ≤ 40 MB | 40 MB sin foco, 82 MB con foco (excepción del parpadeo) |
+| 12 (H12.2) | 50 pestañas (binario `release`) | ≤ 2 MB por pestaña | 46 MB sin foco y 88 MB con foco: 0,12 MB por pestaña; `bamboo-bench`: 0,12 MB por sesión |
+| 12 (H12.2) | 10 000 líneas × 200 col | ≤ 8 MB de historial | 5,3 MB (`bamboo-bench`, `phys_footprint`) |
+| 12 | 50 pestañas en `Bamboo.app` | presupuesto completo | Pendiente de H12.3 |
 
 **Notas de medición**
+- **Incremento 12 (H12.2)**: medido por el usuario con `scripts/script-fp.sh` en `release` (Apple M4, macOS 26.6.2), ventana grande (16 MB de `IOSurface`): arranque 40 / 82 MB (sin / con foco), 50 pestañas 46 / 88 MB, cerradas hasta 1 pestaña 43 / 85 MB; `MALLOC_SMALL` 11 → 15 → 14 MB. `leaks` da 288 fugas (14–18 KB) que no son de Bamboo: tres ciclos de `NSXPCConnection` que crea `AppIntents`/`LinkServices` (`LNProcessInstanceRegistryClient`) en un hilo del sistema al arrancar; siempre las mismas, antes y después de abrir pestañas. En el banco y en `dhat` (`lifecycle_memory.rs`) no hay fugas. Las fases del banco se ejecutan cada una en un proceso propio porque en el mismo proceso variaban hasta un 11 % al reutilizar la memoria liberada por la fase anterior.
 - **Incremento 9 (H9.7)**: asomar no reserva nada: es un segundo ancho de dibujo (`Option<f32>` en el renderer y un `SidebarWidth` en la aplicación mientras dura). El desplazamiento de la lista es un `f32` en el renderer y un `BarScroll` en la aplicación, como la barra de pestañas; la disposición de la barra lateral coloca ahora todas las entradas (antes solo las que cabían), con un `Vec` más de lugares por disposición. Cada instancia de la barra crece de 40 a 48 bytes por el recorte vertical. Medido por el usuario con `scripts/script-fp.sh` en `release`, con 30 ventanas abiertas, tras desplazar la lista y asomar la barra varias veces: **125 MB con foco y 48 MB sin foco** (pico 125 MB). El heap no crece: `MALLOC_SMALL` sigue en 14 MB e `IOSurface` en 20 MB, como en H3.5 (89 y 47 MB). Los 36 MB de más con foco son memoria gráfica propia (`Owned physical footprint (unmapped) (graphics)`, 76 MB), que sin foco baja a 2 MB: son los búferes del controlador mientras se dibujan frames, que varían entre lecturas (H2.2) y se liberan al dejar de animar. No se midió la misma sesión con una sola ventana para separar el coste de las 30 shells.
 - **Incremento 9 (H9.5)**: navegar entre ventanas con el teclado no añade estructuras: son 11 entradas más en la tabla de atajos por defecto (que sigue por debajo de 4 KiB, test de `heap_bytes`) y la ventana que se activa es la misma que con el clic. No se midió el `footprint`: no hay nada que crezca con el uso.
 - **Incremento 3 (H3.5)**: el protocolo de teclado de kitty guarda dos pilas fijas de 19 bytes (una por pantalla, la de la inactiva dentro de `Inactive`) y no reserva memoria dinámica; la codificación usa un `Vec` pequeño por tecla, como las teclas modificadas de antes. Medido por el usuario con `scripts/script-fp.sh` en `release`, con Claude Code abierto en la ventana (el protocolo activo): **89 MB con foco y 47 MB sin foco** (pico 126 MB). Frente a H9.4 (75 y 33 MB), la diferencia está en `IOSurface` (de 10 a 20 MB), que crece con el tamaño de la ventana (recordado desde H9.6); `MALLOC_SMALL` sigue en 14 MB, como en H9.4 tras usarlo. No hay un cambio atribuible a H3.5. No se midió en reposo en el mismo proceso.

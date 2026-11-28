@@ -9,6 +9,11 @@ publish.workspace = true
 bamboo-pty = { path = "../bamboo-pty" }
 bamboo-render = { path = "../bamboo-render" }
 bamboo-term = { path = "../bamboo-term" }
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+# Measures with mimalloc instead of the allocator of the system (H12.2).
+mimalloc = ["dep:mimalloc"]
 
 [lints]
 workspace = true

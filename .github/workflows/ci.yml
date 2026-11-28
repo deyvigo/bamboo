@@ -37,6 +37,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The memory of Bamboo without a window, against the baseline taken on the CI, and
+  # without leaks (H12.2).
+  memory:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p bamboo-bench
+      - run: target/release/bamboo-bench memory --check crates/bamboo-bench/memory-baseline.txt
+      - run: scripts/leaks-check.sh target/release/bamboo-bench
+        if: ${{ !cancelled() }}
+
   report:
     needs: check
     if: ${{ !cancelled() }}

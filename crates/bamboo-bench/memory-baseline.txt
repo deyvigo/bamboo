@@ -1,0 +1,6 @@
+# bamboo-bench memory: phys_footprint in MB, taken on the CI (H12.2).
+base = 1.55
+one-session = 1.67
+per-session = 0.12
+history = 5.30
+open-close = 16.86
