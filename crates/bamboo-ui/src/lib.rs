@@ -17,7 +17,7 @@ pub use sidebar::{
     EntryPlace, Rect, SIDEBAR_GAP_PT, SIDEBAR_MARGIN_PT, SIDEBAR_PADDING_PT, SIDEBAR_RADIUS_PT,
     SIDEBAR_WIDTH_PT, Sidebar, SidebarBar, SidebarHit,
 };
-pub use sidebar_width::{SIDEBAR_EDGE_GRAB_PT, SidebarWidth, on_sidebar_edge};
+pub use sidebar_width::{Dock, SIDEBAR_EDGE_GRAB_PT, SidebarWidth, on_sidebar_edge};
 pub use stack::End;
 pub use strip::{
     BAR_INSET_PT, Hit, NEW_TAB_GAP_PT, Range, STRIP_MARGIN_PT, Stack, StripBar, StripOptions,

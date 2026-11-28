@@ -124,6 +124,9 @@ pub(super) struct TabBar {
     /// The width the sidebar is drawn with over the terminal while it peeks, in points:
     /// `None` draws it with `sidebar_pt`, the width that moves the terminal aside.
     sidebar_overlay_pt: Option<f32>,
+    /// The button that folds and unfolds the sidebar is not drawn: the sidebar is hidden
+    /// by the configuration and only peeks.
+    no_sidebar_toggle: bool,
     dirty: bool,
 }
 
@@ -967,8 +970,9 @@ fn sidebar_shapes(
             continue;
         }
         // The icon: a rounded square of its color, with the first letter of the folder
-        // in the middle.
-        let icon_clip = Range::new(icon.x, icon.x + icon.width);
+        // in the middle. A sidebar narrower than the icon (peeking from nothing) cuts it
+        // at the edge of its card.
+        let icon_clip = Range::new(icon.x, (icon.x + icon.width).min(rect.x + rect.width));
         shapes.push(Shape::Rect(RectShape {
             rect: [icon.x, icon.y, icon.width, icon.height],
             clip: icon_clip,
@@ -1790,7 +1794,7 @@ impl GridRenderer {
     /// narrow for it next to the buttons of the window (or to its margin, without them).
     pub fn sidebar_toggle_rect(&self) -> Option<[f32; 4]> {
         let width = self.sidebar_drawn_width() as f32;
-        if width <= 0.0 {
+        if width <= 0.0 || self.tab_bar.no_sidebar_toggle {
             return None;
         }
         let scale = self.settings.scale_factor as f32;
@@ -1838,6 +1842,14 @@ impl GridRenderer {
     pub fn set_sidebar_overlay(&mut self, width_pt: Option<f32>) {
         if self.tab_bar.sidebar_overlay_pt != width_pt {
             self.tab_bar.sidebar_overlay_pt = width_pt;
+            self.tab_bar.dirty = true;
+        }
+    }
+
+    /// Whether the button that folds and unfolds the sidebar is drawn and takes clicks.
+    pub fn set_sidebar_toggle(&mut self, shown: bool) {
+        if self.tab_bar.no_sidebar_toggle == shown {
+            self.tab_bar.no_sidebar_toggle = !shown;
             self.tab_bar.dirty = true;
         }
     }
@@ -3103,6 +3115,83 @@ mod tests {
         };
         assert!(field_bold(29), "the active one");
         assert!(!field_bold(2));
+    }
+
+    #[test]
+    fn a_sidebar_of_no_width_draws_nothing() {
+        let sidebar = Sidebar::layout(
+            3,
+            0,
+            SidebarBar {
+                width: 0.0,
+                height: 600.0,
+                top: 40.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+            0.0,
+        );
+        let entries = crowded_sidebar(0.0).1;
+        let metrics = SidebarMetrics {
+            size: (0.0, 600.0),
+            ..TEST_METRICS
+        };
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries[..3],
+            0,
+            None,
+            None,
+            metrics,
+            &mut CellMeasure::test(),
+        );
+        assert!(
+            shapes
+                .iter()
+                .all(|shape| matches!(shape, Shape::Rows(None))),
+            "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn a_sidebar_narrower_than_its_icons_cuts_them_at_the_card() {
+        // Peeking from nothing, 20 wide: the cards are 12, the icons wider.
+        let width = 20.0;
+        let sidebar = Sidebar::layout(
+            3,
+            0,
+            SidebarBar {
+                width,
+                height: 600.0,
+                top: 40.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+            0.0,
+        );
+        let entries = crowded_sidebar(0.0).1;
+        let metrics = SidebarMetrics {
+            size: (width, 600.0),
+            ..TEST_METRICS
+        };
+        let shapes = sidebar_shapes(
+            &sidebar,
+            &entries[..3],
+            0,
+            None,
+            None,
+            metrics,
+            &mut CellMeasure::test(),
+        );
+        for shape in &shapes {
+            let clip = match shape {
+                Shape::Rect(rect) => rect.clip,
+                Shape::Text(run) => run.clip,
+                Shape::Plus { clip, .. } => *clip,
+                _ => continue,
+            };
+            assert!(clip.end <= width, "{shape:?}");
+        }
     }
 
     /// The lines of activity in `shapes`, with the rows each is cut to.

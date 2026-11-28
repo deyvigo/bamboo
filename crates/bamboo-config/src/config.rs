@@ -153,6 +153,8 @@ pub struct Config {
     pub bar_font_family: Option<String>,
     /// How long the sidebar takes to fold or unfold; zero is at once.
     pub sidebar_animation: Duration,
+    /// Whether the sidebar is shown; hidden, it only peeks.
+    pub sidebar_visible: bool,
     /// The line under a tab in the background that wrote something; `None` is the
     /// color 4 of the palette.
     pub tab_activity_color: Option<Color>,
@@ -237,6 +239,7 @@ impl Default for Config {
             tab_min_width: bamboo_ui::TAB_MIN_WIDTH as u32,
             bar_font_family: None,
             sidebar_animation: Duration::from_millis(150),
+            sidebar_visible: true,
             tab_activity_color: None,
             tab_bar_background: None,
             tab_bar_border: None,
