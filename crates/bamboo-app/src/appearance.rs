@@ -55,6 +55,22 @@ pub fn set_movable(window: &Window, movable: bool) {
     }
 }
 
+/// Makes the input method of `window` forget the text it is composing (a dead key): the
+/// next key starts afresh instead of combining with it.
+pub fn discard_marked_text(window: &Window) {
+    // SAFETY: on the main thread, where the event loop calls it; the context is the
+    // view's own and lives as long as it.
+    unsafe {
+        let Some(view) = ns_view(window) else {
+            return;
+        };
+        let context: *mut AnyObject = msg_send![view, inputContext];
+        if let Some(context) = context.as_ref() {
+            let _: () = msg_send![context, discardMarkedText];
+        }
+    }
+}
+
 /// As in [`ns_view`].
 unsafe fn ns_window(window: &Window) -> Option<&AnyObject> {
     // SAFETY: as the caller promises; `window` is a plain getter of the view.

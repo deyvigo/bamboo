@@ -26,5 +26,10 @@ Como usuario, quiero una notificación del sistema cuando termina un comando lar
 - **CA**: umbral de duración configurable.
 - **CA**: solo si la pestaña o la ventana no está en primer plano.
 
+### H11.5 Texto en composición
+Como usuario, quiero ver la tecla muerta (`´`, `~`, `¨`) y el texto que compone el IME mientras escribo, antes de que se convierta en el carácter final.
+- **CA**: al pulsar una tecla muerta se ve subrayada en la posición del cursor, y desaparece al componer el carácter.
+- **CA**: igual en los campos de renombrar y de búsqueda.
+
 ## Control de memoria
 - La búsqueda procesa el historial por bloques; el pico de memoria no supera el tamaño de un bloque descomprimido.

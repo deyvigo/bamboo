@@ -288,6 +288,12 @@ impl Renderer {
         self.grid.set_tab_edit(edit);
     }
 
+    /// Shows the text the input method is composing at the cursor, or takes it away
+    /// with `None`.
+    pub fn set_preedit(&mut self, preedit: Option<crate::Preedit>) {
+        self.grid.set_preedit(preedit);
+    }
+
     /// Shows the box of a search over the terminal, or none with `None`.
     pub fn set_search_box(&mut self, search: Option<crate::SearchBox>) {
         self.grid.set_search_box(search);

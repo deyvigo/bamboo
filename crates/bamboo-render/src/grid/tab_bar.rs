@@ -76,6 +76,9 @@ pub struct TabEdit {
     pub cursor: usize,
     /// All the text is selected: it shows selected and without a cursor.
     pub selected: bool,
+    /// The characters the input method is composing, as `(first, count)`: they are in
+    /// the text, underlined (H11.5).
+    pub composing: Option<(usize, usize)>,
 }
 
 /// The box of a search over the terminal (H11.1): its text being edited and the count.
@@ -89,6 +92,8 @@ pub struct SearchBox {
     /// The position of the current match from 1 (0 without one) and the number of
     /// matches; `None` shows no count, as for an empty text.
     pub count: Option<(usize, usize)>,
+    /// The characters the input method is composing, as in [`TabEdit::composing`].
+    pub composing: Option<(usize, usize)>,
 }
 
 /// How many cells of the text of the bar the field of the search box is wide.
@@ -159,6 +164,7 @@ fn search_box_shapes(
             index: 0,
             cursor: search.cursor,
             selected: search.selected,
+            composing: search.composing,
         },
         field_room,
     );
@@ -1468,6 +1474,19 @@ fn field_shapes(
         })
     };
     let shown = chars[first..end].to_vec();
+    if let Some((start, count)) = edit.composing {
+        // A line under what is being composed, cut to what shows of it.
+        let from = start.clamp(first, end);
+        let to = (start + count).clamp(first, end);
+        let thickness = (height / 16.0).round().max(1.0);
+        if to > from {
+            shapes.push(rect(at(from), at(to) - at(from), colors.text));
+            if let Some(Shape::Rect(line)) = shapes.last_mut() {
+                line.rect[1] = y + height - thickness;
+                line.rect[3] = thickness;
+            }
+        }
+    }
     if edit.selected {
         if !shown.is_empty() {
             shapes.push(rect(x, at(end) - x, colors.dim));
@@ -2877,6 +2896,7 @@ mod tests {
             index: 0,
             cursor: 3,
             selected: false,
+            composing: None,
         });
         let scene = bar.scene();
         // The field starts where the 44 cells of 9 of the title do: 6 + (479 − 396) / 2,
@@ -2891,6 +2911,7 @@ mod tests {
             index: 0,
             cursor: 1,
             selected: false,
+            composing: None,
         });
         // The whole text, then the cursor over the `p` and the `p` again, inverted.
         let scene = bar.scene();
@@ -2905,6 +2926,7 @@ mod tests {
             index: 0,
             cursor: 3,
             selected: true,
+            composing: None,
         });
         let scene = bar.scene();
         assert!(rects(&scene).iter().all(|rect| rect.fill != COLORS.text));
@@ -3011,6 +3033,7 @@ mod tests {
             cursor: text.chars().count(),
             selected: false,
             count,
+            composing: None,
         };
         search_box_shapes(
             &search,
@@ -3058,6 +3081,7 @@ mod tests {
             cursor: 1,
             selected: false,
             count: Some((0, 0)),
+            composing: None,
         };
         let shapes = search_box_shapes(
             &search,
@@ -3073,6 +3097,43 @@ mod tests {
         };
         assert_eq!(card.rect[0], 100.0);
         assert_eq!(card.rect[2], 150.0);
+    }
+
+    #[test]
+    fn a_field_underlines_what_is_being_composed() {
+        let mut shapes = Vec::new();
+        let field = Field {
+            x: 0.0,
+            y: 0.0,
+            run_y: None,
+            cell: (9.0, 16.0),
+            colors: COLORS,
+            clip: Range::new(-1.0e9, 1.0e9),
+            bold: false,
+        };
+        // `ab´c` with `´` being composed and the cursor after it.
+        let edit = TabEdit {
+            index: 0,
+            cursor: 3,
+            selected: false,
+            composing: Some((2, 1)),
+        };
+        field_shapes(
+            &mut shapes,
+            &mut CellMeasure::test(),
+            field,
+            "ab´c",
+            edit,
+            900.0,
+        );
+        let lines: Vec<[f32; 4]> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if rect.rect[3] == 1.0 => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [[18.0, 15.0, 9.0, 1.0]]);
     }
 
     /// The text a field shows and where its cursor is, in cells of 9 pixels, in `room`
@@ -3092,6 +3153,7 @@ mod tests {
             index: 0,
             cursor,
             selected: false,
+            composing: None,
         };
         let room = room as f32 * 9.0;
         field_shapes(
@@ -3287,6 +3349,7 @@ mod tests {
                 index,
                 cursor: 0,
                 selected: true,
+                composing: None,
             };
             let shapes = sidebar_shapes(
                 &sidebar,
@@ -3711,6 +3774,7 @@ mod tests {
             index: 1,
             cursor: 2,
             selected: false,
+            composing: None,
         });
         let y = 92.0 + (26.0_f32 - 14.0) / 2.0;
         let cursor = shapes.iter().find_map(|shape| match shape {
@@ -3742,6 +3806,7 @@ mod tests {
             index: 1,
             cursor: 3,
             selected: true,
+            composing: None,
         });
         let selection = shapes.iter().find_map(|shape| match shape {
             Shape::Rect(rect) if rect.fill == COLORS.dim => Some(rect.rect),
