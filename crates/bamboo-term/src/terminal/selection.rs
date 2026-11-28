@@ -26,15 +26,15 @@ pub enum SelectionKind {
 /// A cell of the history followed by the screen: the absolute line and the column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Point {
-    line: u64,
-    col: usize,
+    pub(super) line: u64,
+    pub(super) col: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Selection {
-    kind: SelectionKind,
-    anchor: Point,
-    extent: Point,
+    pub(super) kind: SelectionKind,
+    pub(super) anchor: Point,
+    pub(super) extent: Point,
 }
 
 /// What a character is for the purpose of finding a word.
@@ -121,7 +121,7 @@ impl Terminal {
     }
 
     /// The column of the last half of the character at `col`.
-    fn char_end(&self, line: u64, col: usize) -> usize {
+    pub(super) fn char_end(&self, line: u64, col: usize) -> usize {
         if col + 1 < self.cols() && self.line_cell(line, col).flags & Cell::WIDE != 0 {
             col + 1
         } else {

@@ -16,7 +16,7 @@ Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre ses
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -53,6 +53,8 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `foreground` | color | claro | Texto |
 | `cursor-color` | color | = `foreground` | Cursor |
 | `selection-background` | color | `foreground` al 30 % sobre `background` | Fondo del texto seleccionado; el texto conserva su color |
+| `search-background` | color | color 3 de la paleta | Fondo de las coincidencias de una búsqueda (`cmd+f`); su texto toma el color de `background` |
+| `search-current-background` | color | `#ff9e64` | Fondo de la coincidencia actual de una búsqueda |
 | `palette` | `N=#rrggbb` (repetible) | paleta estándar | Colores 0–255 |
 | `background-opacity` | número de 0 a 1 | `1` | Cuánto se ve del fondo: `1` es opaco, `0.8` deja pasar el 20 % de lo de detrás y `0` es transparente. Ver [Transparencia](#transparencia) |
 | `background-blur` | `true`, `false` o un entero de 0 a 100 | `false` | Desenfoque de lo que hay detrás de la ventana: `true` es 20 y un entero es la intensidad. Solo se nota con `background-opacity` menor que 1 |
@@ -141,7 +143,7 @@ Al recargar se compara la configuración nueva con la anterior y solo se actuali
 
 Con Bamboo abierto, guardar el archivo aplica los cambios sin reiniciar, en unos 60 ms (se esperan 50 ms sin cambios nuevos para agrupar los eventos de un guardado).
 
-- **Qué se aplica:** todas las claves que Bamboo aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `scrollback-lines`, `scrollback-limit`, `selection-background` y `paste-warn-lines`). Ninguna necesita reinicio. `bamboo +show-config --default` indica en cada clave si se aplica al guardar.
+- **Qué se aplica:** todas las claves que Bamboo aplica hoy (`font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background` y `paste-warn-lines`). Ninguna necesita reinicio. `bamboo +show-config --default` indica en cada clave si se aplica al guardar.
 - **La ventana no cambia de tamaño:** con otra fuente o padding, la cuadrícula gana o pierde filas y columnas, como al cambiar de pantalla.
 - **El cursor:** `cursor-style` y `cursor-blink` son el estilo por defecto. Si un programa cambió el cursor con `DECSCUSR` (por ejemplo, `vim`), se respeta hasta que pida el valor por defecto.
 - **Los errores no paran la recarga:** una línea inválida se registra con su número y el resto se aplica. Una clave que desaparece del archivo vuelve a su valor por defecto.

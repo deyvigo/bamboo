@@ -15,6 +15,7 @@ mod peek;
 mod placement;
 mod pointer;
 mod renaming;
+mod searching;
 mod session;
 mod settings;
 mod shared;

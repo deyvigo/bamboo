@@ -1169,6 +1169,37 @@ mod tests {
         assert!(default_template().contains("\npaste-warn-lines = 2\n"));
     }
 
+    // --- search colors (H11.1: R13) ---
+
+    #[test]
+    fn the_search_colors_have_defaults_and_read_back() {
+        let config = Config::default();
+        assert_eq!(config.search_background(), config.palette[3]);
+        assert_eq!(config.search_current_background, Color::from_hex(0xff9e64));
+        let (config, warnings) =
+            parse("search-background = #112233\nsearch-current-background = #445566\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.search_background(), Color::from_hex(0x112233));
+        assert_eq!(config.search_current_background, Color::from_hex(0x445566));
+        let text = effective(&config);
+        assert!(text.contains("search-background = #112233\n"), "{text}");
+        assert!(
+            text.contains("search-current-background = #445566\n"),
+            "{text}"
+        );
+        assert_eq!(parse(&text).0, config);
+        assert_eq!(
+            only_warning("search-background = yellow"),
+            "`search-background` expects #rrggbb, found `yellow`"
+        );
+        let (config, _) =
+            parse("search-current-background = #445566\nsearch-current-background =\n");
+        assert_eq!(config.search_current_background, Color::from_hex(0xff9e64));
+        let template = default_template();
+        assert!(template.contains("# search-background = #e0af68\n"));
+        assert!(template.contains("\nsearch-current-background = #ff9e64\n"));
+    }
+
     #[test]
     fn the_selection_background_is_a_color_that_reads_back_and_is_not_pending() {
         let (config, warnings) = parse("selection-background = #33467c\n");

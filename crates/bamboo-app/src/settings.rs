@@ -50,6 +50,9 @@ pub struct Settings {
     pub notice_duration: Option<Duration>,
     /// The background of the selected cells (`selection-background`).
     pub selection: Rgb,
+    /// The backgrounds of the matches of a search and of the current one
+    /// (`search-background`, `search-current-background`).
+    pub search: (Rgb, Rgb),
     /// Horizontal and vertical window padding, in points.
     pub padding_pt: (f32, f32),
     pub background: Rgb,
@@ -245,6 +248,7 @@ impl Settings {
                 || self.foreground != new.foreground
                 || self.cursor != new.cursor
                 || self.selection != new.selection
+                || self.search != new.search
                 || self.tab_activity != new.tab_activity
                 || self.tab_bar_style != new.tab_bar_style
                 || self.palette != new.palette,
@@ -306,6 +310,10 @@ impl Settings {
             notice_duration: Some(config.notice_duration).filter(|duration| !duration.is_zero()),
             keybinds: Arc::new(keybinds_of(config)),
             selection: rgb(config.selection_background()),
+            search: (
+                rgb(config.search_background()),
+                rgb(config.search_current_background),
+            ),
             padding_pt: (config.padding.0 as f32, config.padding.1 as f32),
             background: rgb(config.background),
             foreground: rgb(config.foreground),

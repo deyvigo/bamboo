@@ -128,6 +128,10 @@ pub struct Config {
     pub cursor_color: Option<Color>,
     /// `None` is the foreground at 30 % over the background.
     pub selection_background: Option<Color>,
+    /// The background of the matches of a search; `None` is color 3 of the palette.
+    pub search_background: Option<Color>,
+    /// The background of the current match of a search.
+    pub search_current_background: Color,
     /// The 256-color palette: 16 ANSI colors, the 6×6×6 cube and 24 grays.
     pub palette: [Color; 256],
     /// Horizontal and vertical window padding, in points.
@@ -226,6 +230,8 @@ impl Default for Config {
             foreground: Color::from_hex(0xc0caf5),
             cursor_color: None,
             selection_background: None,
+            search_background: None,
+            search_current_background: Color::from_hex(0xff9e64),
             palette: default_palette(),
             padding: (8, 6),
             cursor_shape: CursorShape::Block,
@@ -261,6 +267,12 @@ impl Config {
     /// follows the theme.
     pub fn tab_activity_color(&self) -> Color {
         self.tab_activity_color.unwrap_or(self.palette[4])
+    }
+
+    /// The background of the matches of a search: the one set, or color 3 of the palette
+    /// (yellow).
+    pub fn search_background(&self) -> Color {
+        self.search_background.unwrap_or(self.palette[3])
     }
 
     /// The background of the selected cells: the one set, or the foreground at 30 % over

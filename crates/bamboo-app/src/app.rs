@@ -9,7 +9,9 @@ use bamboo_input::{
     Action, BindMods, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome,
     Sequencer, Trigger,
 };
-use bamboo_render::{BAR_TEXT_SCALE, Rgb, SIDEBAR_ICON_COLORS, SidebarEntry, TabEdit, TabHover};
+use bamboo_render::{
+    BAR_TEXT_SCALE, Rgb, SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TabEdit, TabHover,
+};
 use bamboo_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
     scaled_padding, tab_bar_height,
@@ -47,6 +49,7 @@ use crate::peek::Peek;
 use crate::placement::{self, Screen};
 use crate::pointer::{self, MULTI_CLICK, Pointer, Selector};
 use crate::renaming::{RenameInput, RenameTarget, Renaming, rename_input};
+use crate::searching::{SearchField, SearchInput, search_input};
 use crate::session::{Session, SessionId, SharedTerminal, color_bytes, pty_size};
 use crate::settings::{
     Changes, Settings, missing_before_main, size_after_reload, stepped_font_size,
@@ -209,6 +212,8 @@ struct Gui {
     bar_drag: Option<usize>,
     /// The name of a tab being edited in the bar.
     renaming: Option<Renaming>,
+    /// The search being typed over the terminal of the active tab.
+    search: Option<SearchField>,
     /// How far the row of tabs is scrolled when they do not all fit in the bar.
     bar_scroll: BarScroll,
     /// How far the column of entries of the sidebar is scrolled when they do not all fit.
@@ -445,6 +450,7 @@ impl Gui {
             last_bar_click: None,
             bar_drag: None,
             renaming: None,
+            search: None,
             bar_scroll: BarScroll::default(),
             sidebar_scroll: BarScroll::default(),
             sidebar_revealed: None,
@@ -674,6 +680,7 @@ impl Gui {
                 new.palette.clone(),
             );
             self.renderer.set_selection_color(new.selection);
+            self.renderer.set_search_colors(new.search.0, new.search.1);
             self.renderer.set_tab_activity_color(new.tab_activity);
             self.renderer.set_tab_bar_style(new.tab_bar_style);
             let colors = (color_bytes(new.foreground), color_bytes(new.background));
@@ -1454,6 +1461,7 @@ impl Gui {
     /// left, and the tabs go back to their window.
     fn leave_window(&mut self) {
         self.finish_rename();
+        self.close_search();
         self.bar_drag = None;
         if let Some(session) = self.tabs.active_mut() {
             session.left_at = Some(Instant::now());
@@ -1566,6 +1574,8 @@ impl Gui {
     /// (`?1004`).
     fn show_active_tab(&mut self, previous: Option<usize>) {
         self.cancel_sequence();
+        // The search belongs to the tab that was shown (H11.1 R2).
+        self.close_search();
         if let Some(session) = previous.and_then(|index| self.tabs.get_mut(index)) {
             session.left_at = Some(Instant::now());
         }
@@ -2335,6 +2345,109 @@ impl Gui {
         }
     }
 
+    /// Opens the search of the active tab with the text it last looked for, selected,
+    /// and looks for it again. With the field open, selects its text.
+    fn open_search(&mut self) {
+        if let Some(field) = self.search.as_mut() {
+            field.edit.key(EditKey::SelectAll);
+            self.refresh_search();
+            return;
+        }
+        let Some(session) = self.tabs.active() else {
+            return;
+        };
+        let field = SearchField {
+            session: session.id,
+            edit: LineEdit::new(&session.search_text),
+        };
+        let text = session.search_text.clone();
+        self.cancel_sequence();
+        self.search = Some(field);
+        lock(&self.terminal).search(&text);
+        self.refresh_search();
+    }
+
+    /// Ends the search, if one is open: the highlights go and the current match is
+    /// selected.
+    fn close_search(&mut self) {
+        if self.search.take().is_some() {
+            lock(&self.terminal).search_end(true);
+            self.refresh_search();
+        }
+    }
+
+    /// Gives the renderer the box of the search as it is now.
+    fn refresh_search(&mut self) {
+        let search = self.search.as_ref().map(|field| {
+            let text = field.edit.text().to_owned();
+            let count = (!text.is_empty())
+                .then(|| lock(&self.terminal).search_count())
+                .flatten();
+            SearchBox {
+                cursor: field.edit.cursor_chars(),
+                selected: field.edit.all_selected(),
+                text,
+                count,
+            }
+        });
+        self.renderer.set_search_box(search);
+        self.window.request_redraw();
+    }
+
+    /// A key while the search is open: it goes to the field, but for the shortcut of
+    /// `search`, which selects the text.
+    fn search_key(&mut self, event: &KeyEvent) {
+        let alternate = lock(&self.terminal).alternate_screen();
+        let is_search = trigger_of(event, self.key_modifiers())
+            .and_then(|trigger| self.settings.keybinds.get(&trigger, alternate))
+            == Some(&Action::Search);
+        if is_search {
+            self.open_search();
+            return;
+        }
+        let pasted;
+        let key = match search_input(event, self.modifiers) {
+            Some(SearchInput::Key(key)) => key,
+            Some(SearchInput::Paste) => {
+                pasted = clipboard::Clipboard::get(&mut self.clipboard).unwrap_or_default();
+                EditKey::Text(&pasted)
+            }
+            Some(SearchInput::Step { older }) => {
+                lock(&self.terminal).search_step(older);
+                self.refresh_search();
+                return;
+            }
+            Some(SearchInput::Close) => {
+                self.close_search();
+                return;
+            }
+            None => return,
+        };
+        self.edit_search(key);
+    }
+
+    /// Gives `key` to the field of the search; a new text is looked for at once.
+    fn edit_search(&mut self, key: EditKey<'_>) {
+        let Some(field) = self.search.as_mut() else {
+            return;
+        };
+        let before = field.edit.text().to_owned();
+        if field.edit.key(key) != EditOutcome::Editing {
+            return;
+        }
+        let text = field.edit.text().to_owned();
+        let id = field.session;
+        if text != before {
+            if let Some(index) = self.tabs.position(|session| session.id == id)
+                && let Some(session) = self.tabs.get_mut(index)
+            {
+                session.search_text.clone_from(&text);
+            }
+            lock(&self.terminal).search(&text);
+        }
+        self.refresh_search();
+    }
+
     fn key_modifiers(&self) -> Modifiers {
         Modifiers {
             shift: self.modifiers.shift_key(),
@@ -2348,6 +2461,10 @@ impl Gui {
     fn handle_key(&mut self, event: &KeyEvent) {
         if self.renaming.is_some() {
             self.rename_key(event);
+            return;
+        }
+        if self.search.is_some() {
+            self.search_key(event);
             return;
         }
         let mods = self.key_modifiers();
@@ -2540,7 +2657,8 @@ impl Gui {
                     self.window.request_redraw();
                 }
             }
-            Action::Search | Action::OpenConfig => {
+            Action::Search => self.open_search(),
+            Action::OpenConfig => {
                 tracing::debug!(?action, "action not implemented yet");
             }
             Action::ScrollUp
@@ -2703,6 +2821,10 @@ impl Gui {
         }
         let on_sidebar = self.on_sidebar();
         let on_bar = self.on_tab_bar();
+        if state == ElementState::Pressed && !on_sidebar && !on_bar {
+            // A click on the terminal ends a search.
+            self.close_search();
+        }
         if state == ElementState::Pressed && self.renaming.is_some() {
             // A press on the field leaves it as it is; anywhere else it keeps the name
             // and then does what it does.
@@ -3297,6 +3419,9 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseWheel { delta, .. } => gui.mouse_wheel(delta),
             WindowEvent::Ime(Ime::Commit(text)) if gui.renaming.is_some() => {
                 gui.edit_name(EditKey::Text(&text));
+            }
+            WindowEvent::Ime(Ime::Commit(text)) if gui.search.is_some() => {
+                gui.edit_search(EditKey::Text(&text));
             }
             WindowEvent::Ime(Ime::Commit(text)) => gui.write_to_shell(text.as_bytes()),
             WindowEvent::RedrawRequested => gui.redraw(),

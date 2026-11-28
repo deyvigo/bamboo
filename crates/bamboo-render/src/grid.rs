@@ -9,7 +9,8 @@ use crate::palette::{self, Palette};
 mod tab_bar;
 use tab_bar::{BarFont, BarGpu, TabBar};
 pub use tab_bar::{
-    SIDEBAR_ICON_COLORS, SidebarEntry, TEXT_SCALE as BAR_TEXT_SCALE, TabBarStyle, TabEdit, TabHover,
+    SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TEXT_SCALE as BAR_TEXT_SCALE, TabBarStyle,
+    TabEdit, TabHover,
 };
 
 /// Bytes of one cell instance: position, glyph slot, foreground, background and
@@ -335,6 +336,13 @@ pub(crate) struct GridRenderer {
     applied_selection: Vec<Option<(usize, usize)>>,
     /// The same, as the terminal has it now; reused from frame to frame.
     wanted_selection: Vec<Option<(usize, usize)>>,
+    /// The matches of a search in each row: the columns of each, both included, and
+    /// whether it is the current one, as the rows were last built. Empty without a search.
+    applied_search: Vec<Vec<(usize, usize, bool)>>,
+    /// The same, as the terminal has it now; reused from frame to frame.
+    wanted_search: Vec<Vec<(usize, usize, bool)>>,
+    /// The backgrounds of the matches of a search and of the current one.
+    search_colors: (Rgb, Rgb),
     /// Cells of the row being shaped that have a selection edge on their left.
     run_edges: Vec<usize>,
     /// The cells `(row, col)` where a ligature is broken in the rows as they were last
@@ -542,6 +550,9 @@ impl GridRenderer {
             external_breaks: Vec::new(),
             applied_selection: Vec::new(),
             wanted_selection: Vec::new(),
+            applied_search: Vec::new(),
+            wanted_search: Vec::new(),
+            search_colors: (Rgb::from_hex(0xe0af68), Rgb::from_hex(0xff9e64)),
             run_edges: Vec::new(),
             applied_breaks: Vec::new(),
             dirty_rows: Vec::with_capacity(settings.rows),
@@ -1008,6 +1019,7 @@ impl GridRenderer {
     fn prepare_cells(&mut self, queue: &wgpu::Queue, terminal: &mut Terminal) {
         self.collect_dirty_rows(terminal);
         self.collect_selection_rows(terminal);
+        self.collect_search_rows(terminal);
         self.collect_break_rows(terminal);
         let mut degrade = false;
         let mut index = 0;
@@ -1144,6 +1156,33 @@ impl GridRenderer {
         std::mem::swap(&mut self.applied_selection, &mut self.wanted_selection);
     }
 
+    /// Adds to the rows to rebuild the ones whose matches of a search changed, and takes
+    /// the new matches as the ones the rows are built with.
+    fn collect_search_rows(&mut self, terminal: &Terminal) {
+        terminal.fill_search_rows(&mut self.wanted_search);
+        if self.wanted_search.is_empty() && self.applied_search.is_empty() {
+            return;
+        }
+        let empty = Vec::new();
+        for row in 0..self.settings.rows {
+            let wanted = self.wanted_search.get(row).unwrap_or(&empty);
+            let applied = self.applied_search.get(row).unwrap_or(&empty);
+            if wanted != applied && !self.dirty_rows.contains(&row) {
+                self.dirty_rows.push(row);
+            }
+        }
+        std::mem::swap(&mut self.applied_search, &mut self.wanted_search);
+    }
+
+    /// Changes the backgrounds of the matches of a search and of the current one. Every
+    /// row is rebuilt on the next frame; the glyph atlas is not touched.
+    pub fn set_search_colors(&mut self, matches: Rgb, current: Rgb) {
+        if self.search_colors != (matches, current) {
+            self.search_colors = (matches, current);
+            self.force_all = true;
+        }
+    }
+
     /// Adds to the rows to rebuild the ones where a ligature was broken and is not any
     /// more, or is now. A cursor that only blinks changes nothing here.
     fn collect_break_rows(&mut self, terminal: &Terminal) {
@@ -1244,6 +1283,23 @@ impl GridRenderer {
             .is_some_and(|(first, last)| (first..=last).contains(&col));
         if selected {
             look.bg = settings.selection;
+            look.default_bg = false;
+        }
+        // A match of a search goes over the selection; its text takes the background
+        // color, to read over the bright highlight.
+        let found = self.applied_search.get(row).and_then(|ranges| {
+            ranges
+                .iter()
+                .find(|(first, last, _)| (*first..=*last).contains(&col))
+        });
+        if let Some((_, _, current)) = found {
+            look.bg = if *current {
+                self.search_colors.1
+            } else {
+                self.search_colors.0
+            };
+            look.fg = default_bg;
+            look.underline_color = look.fg;
             look.default_bg = false;
         }
         if cursor == Some(CursorDraw::Block) && !animated {
@@ -1365,6 +1421,18 @@ impl GridRenderer {
                             .filter(|edge| (start + 1..end).contains(edge))
                             .map(|edge| edge - start),
                     );
+                }
+                // And one that crosses the edge of a match of a search.
+                if let Some(ranges) = self.applied_search.get(row) {
+                    self.run_edges.extend(
+                        ranges
+                            .iter()
+                            .flat_map(|(first, last, _)| [*first, *last + 1])
+                            .filter(|edge| (start + 1..end).contains(edge))
+                            .map(|edge| edge - start),
+                    );
+                    self.run_edges.sort_unstable();
+                    self.run_edges.dedup();
                 }
                 let hints = ShapeHints {
                     breaks: &self.run_breaks,
@@ -2298,6 +2366,60 @@ mod gpu_tests {
             plain.frame_after("a -> b =>\x1b[1;4H").pixels,
             breaking.frame_after("a -> b =>\x1b[1;4H").pixels
         );
+    }
+
+    // --- search (H11.1) ---
+
+    const MATCH: Rgb = Rgb::from_hex(0xe0af68);
+    const CURRENT: Rgb = Rgb::from_hex(0xff9e64);
+
+    #[test]
+    fn matches_take_their_background_and_the_text_the_terminal_background() {
+        let mut harness = harness!(4, 20);
+        let plain = harness.frame_after("ab cd ab");
+        harness.terminal.search("ab");
+        let found = harness.frame();
+        // The last one is the current.
+        for col in [6, 7] {
+            assert!(count(&found.cell(0, col), CURRENT) > 0, "col {col}");
+        }
+        for col in [0, 1] {
+            let cell = found.cell(0, col);
+            assert!(count(&cell, MATCH) > cell.len() / 2, "col {col}");
+            assert!(
+                count(&cell, FOREGROUND) == 0,
+                "the text is not in its color"
+            );
+        }
+        assert_eq!(found.cell(0, 3), plain.cell(0, 3));
+        harness.terminal.search_end(false);
+        assert_eq!(harness.frame().pixels, plain.pixels);
+    }
+
+    #[test]
+    fn a_match_goes_over_the_selection() {
+        let mut harness = harness!(4, 20);
+        harness.feed("ab cd");
+        harness.select(SelectionKind::Line, (0, 0), (0, 0));
+        harness.terminal.search("ab");
+        let frame = harness.frame();
+        assert!(count(&frame.cell(0, 0), CURRENT) > 0);
+        assert!(all_equal(&frame.cell(0, 10), SELECTION));
+    }
+
+    #[test]
+    fn moving_to_another_match_draws_again_only_their_rows() {
+        let mut harness = harness!(6, 20);
+        harness.feed("ab\r\nx\r\nab\r\ny");
+        harness.terminal.search("ab");
+        harness.frame();
+        harness.grid.reset_stats();
+        harness.terminal.search_step(true);
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 2, "rows 0 and 2");
+        harness.grid.reset_stats();
+        harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 0);
     }
 
     // --- selection (H6.2) ---

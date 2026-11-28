@@ -113,6 +113,20 @@ fn unpack(packed: &Packed) -> Rows {
     }
 }
 
+/// One decompressed block held outside the cache, by a pass over the whole history (a
+/// search) that reads the blocks one after the other: the next one replaces it, so such a
+/// pass never holds more than one, and the blocks a view relies on stay in the cache.
+#[derive(Debug, Default)]
+pub(crate) struct BlockReader {
+    block: Option<(u64, Rows)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many blocks [`BlockReader`]s decompressed on this thread, for the tests.
+    pub(crate) static READER_UNPACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The decompressed blocks read last, by the number of the block.
 #[derive(Debug, Default)]
 struct Cache {
@@ -315,6 +329,25 @@ impl History {
             .unwrap_or(Cell::BLANK)
     }
 
+    /// The stored row `index`, read through `reader` rather than the cache: a closed block
+    /// is decompressed into the reader, replacing the one it held. The row may be shorter
+    /// than the screen: it is blank past its last cell.
+    pub(crate) fn row_with<'a>(&'a self, index: usize, reader: &'a mut BlockReader) -> &'a [Cell] {
+        debug_assert!(index < self.len(), "row {index} of {}", self.len());
+        let at = index + self.skip;
+        let (block, row) = (at / BLOCK_ROWS, at % BLOCK_ROWS);
+        if block >= self.sealed.len() {
+            return self.open.row(row);
+        }
+        let id = self.base + block as u64;
+        if reader.block.as_ref().is_none_or(|(held, _)| *held != id) {
+            reader.block = Some((id, unpack(&self.sealed[block])));
+            #[cfg(test)]
+            READER_UNPACKS.with(|count| count.set(count.get() + 1));
+        }
+        reader.block.as_ref().map_or(&[], |(_, rows)| rows.row(row))
+    }
+
     /// Calls `f` with every kept row, oldest first. Each block is decompressed once and
     /// not cached, so the cache a view relies on is left alone.
     pub(crate) fn for_each_row(&self, mut f: impl FnMut(&[Cell])) {
@@ -339,7 +372,7 @@ impl History {
 
     /// How many blocks are decompressed in the cache, for the tests.
     #[cfg(test)]
-    fn cached_blocks(&self) -> usize {
+    pub(crate) fn cached_blocks(&self) -> usize {
         self.cache
             .borrow()
             .slots
@@ -811,5 +844,29 @@ mod tests {
         }
         assert_eq!(history.cached_blocks(), 0, "the block it held is gone");
         assert_eq!(text_of(&history, 0), "row 0");
+    }
+
+    #[test]
+    fn a_reader_holds_one_block_and_leaves_the_cache_alone() {
+        let mut history = History::new(10_000, usize::MAX);
+        for index in 0..(3 * BLOCK_ROWS + 5) {
+            let ch = char::from_u32('a' as u32 + (index % 26) as u32).unwrap();
+            history.push(&[Cell { ch, ..Cell::BLANK }]);
+        }
+        let _ = history.cell(0, 0);
+        let cached = history.cached_blocks();
+        let before = READER_UNPACKS.with(std::cell::Cell::get);
+        let mut reader = BlockReader::default();
+        for index in 0..history.len() {
+            let expected = char::from_u32('a' as u32 + (index % 26) as u32).unwrap();
+            assert_eq!(
+                history.row_with(index, &mut reader)[0].ch,
+                expected,
+                "{index}"
+            );
+        }
+        // Each closed block once; the open one is read as it is.
+        assert_eq!(READER_UNPACKS.with(std::cell::Cell::get) - before, 3);
+        assert_eq!(history.cached_blocks(), cached, "the cache is not touched");
     }
 }
