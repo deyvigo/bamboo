@@ -9,6 +9,7 @@ mod commands;
 mod composing;
 mod dialog;
 mod directory;
+mod links;
 mod menu;
 mod notices;
 mod paste;

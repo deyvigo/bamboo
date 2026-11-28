@@ -20,7 +20,7 @@ Una regresión de RSS superior al 10 % falla la integración continua.
 | Componente | Técnica |
 |---|---|
 | Celdas | `Cell` de **8 bytes**: `char` (4 B) + índice de estilo `u16` + flags `u16`. Los estilos (colores, subrayado) se internan en una tabla por sesión y no se guardan en cada celda. |
-| Hipervínculos y grafemas compuestos | Tabla lateral indexada; solo ocupa memoria si se usan. |
+| Hipervínculos y grafemas compuestos | Tabla lateral indexada; solo ocupa memoria si se usan. Un hipervínculo `OSC 8` va en el estilo de la celda (un índice a una tabla de destinos por sesión, de como mucho 4096 enlaces de hasta 2048 bytes), así que la celda sigue en 8 bytes; las URLs del texto no se guardan: se buscan en la línea bajo el puntero cuando se pulsa `cmd`. |
 | Historial (scrollback) | Bloques de 128 filas que **crecen bajo demanda** (no se reserva `scrollback-lines` al inicio). Los blancos finales de cada fila no se guardan. Al llenarse, un bloque se comprime (bytes por planos + LZ4) y se descomprime al hacer scroll hasta él, con una caché de 2 bloques que se libera al volver al final. Dos topes: `scrollback-lines` (exacto) y `scrollback-limit` (bytes, por bloques). |
 | Pantalla alternativa | Se asigna al entrar en el modo y se libera al salir. |
 | Búsqueda | No guarda la lista de coincidencias: solo el texto, la actual y el total. Recorre el historial bloque a bloque con un único bloque descomprimido propio (128 filas), sin tocar la caché de la vista; los resaltados salen de las filas que se ven en cada frame. Contar en 10 000 filas × 200 columnas tarda unos 15 ms en `release` (test ignorado de H11.1). |

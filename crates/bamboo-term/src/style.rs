@@ -103,6 +103,9 @@ pub struct Style {
     pub underline_color: Color,
     pub underline: Underline,
     pub attrs: Attrs,
+    /// The hyperlink of the text (`OSC 8`), an index into the terminal's links; `0` is
+    /// none. It is not drawn, and `SGR 0` keeps it.
+    pub link: u16,
 }
 
 /// The interned styles of a session. Cells store only an index into it.
