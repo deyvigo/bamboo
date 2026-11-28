@@ -12,7 +12,7 @@ En orden de prioridad:
 
 Se usa el primero que exista. Si `$BAMBOO_CONFIG` apunta a un archivo que no existe se avisa y se siguen buscando los demás. Sin archivo, Bamboo arranca con los valores por defecto.
 
-Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre sesiones (el tamaño de la ventana y el ancho de la barra lateral, con si estaba replegada) en `$XDG_STATE_HOME/bamboo/state.conf`, o en `~/.local/state/bamboo/state.conf`. Ese archivo lo escribe Bamboo y no se edita; borrarlo vuelve al tamaño de 80 × 24 y a la barra replegada ([H9.6](specs/H9.6-remember-size/spec.md)).
+Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre sesiones (el tamaño y la posición de la ventana y el ancho de la barra lateral, con si estaba replegada) en `$XDG_STATE_HOME/bamboo/state.conf`, o en `~/.local/state/bamboo/state.conf`. Ese archivo lo escribe Bamboo y no se edita; borrarlo vuelve al tamaño de 80 × 24, a la posición que elige macOS y a la barra replegada ([H9.6](specs/H9.6-remember-size/spec.md), [H9.9](specs/H9.9-remember-position/spec.md)).
 
 ### Qué se aplica hoy
 

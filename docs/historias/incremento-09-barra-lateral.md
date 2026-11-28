@@ -51,6 +51,11 @@ Como usuario, quiero poder configurar que la barra lateral no se vea, sin perder
 - **CA**: `sidebar-visible = false` oculta la barra: pestañas y terminal ocupan todo el ancho.
 - **CA**: `peek_sidebar` (`cmd+shift+p`) la sigue asomando, y los demás atajos de ventanas funcionan igual; `toggle_sidebar` no hace nada mientras está oculta.
 
+### H9.9 Recordar la posición
+Como usuario, quiero que Bamboo se abra en el mismo lugar de la pantalla donde lo cerré.
+- **CA**: al cerrar se guarda la posición de la ventana y al abrir vuelve a ella.
+- **CA**: si esa posición ya no está en ninguna pantalla conectada, la ventana se abre donde la pone macOS.
+
 ## Control de memoria
 - Las ventanas no visibles conservan solo el grid de sus pestañas.
 - La barra se dibuja con el pipeline existente; sin texturas adicionales de gran tamaño.

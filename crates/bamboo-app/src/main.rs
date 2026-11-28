@@ -12,6 +12,7 @@ mod menu;
 mod notices;
 mod paste;
 mod peek;
+mod placement;
 mod pointer;
 mod renaming;
 mod session;

@@ -81,6 +81,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H9.6 Recordar el tamaño | [H9.6-remember-size](H9.6-remember-size/spec.md) | Verificada |
 | H9.7 Asomar la barra lateral | [H9.7-peek-sidebar](H9.7-peek-sidebar/spec.md) | Verificada |
 | H9.8 Ocultar la barra lateral | [H9.8-hidden-sidebar](H9.8-hidden-sidebar/spec.md) | Verificada |
+| H9.9 Recordar la posición | [H9.9-remember-position](H9.9-remember-position/spec.md) | Verificada |
 | H10.1 Plugins y temas | [H10.1-zsh-plugins](H10.1-zsh-plugins/spec.md) | Verificada |
 | H10.2 Inyección automática | [H10.2-zsh-injection](H10.2-zsh-injection/spec.md) | Verificada |
 | H10.3 Directorio heredado | [H10.3-inherit-directory](H10.3-inherit-directory/spec.md) | Verificada |
