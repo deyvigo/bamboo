@@ -74,6 +74,8 @@ pub struct Settings {
     pub tab_min_width: usize,
     /// How long the sidebar takes to fold or unfold (`sidebar-animation`).
     pub sidebar_animation: Duration,
+    /// Whether the sidebar is shown (`sidebar-visible`); hidden, it only peeks.
+    pub sidebar_visible: bool,
     /// Where the shell of a new tab starts; read when one opens, so a change needs no
     /// action.
     pub working_directory: WorkingDirectory,
@@ -217,6 +219,8 @@ pub struct Changes {
     pub tab_min_width: bool,
     /// How long the sidebar glides.
     pub sidebar_animation: bool,
+    /// Whether the sidebar is shown or hidden.
+    pub sidebar_visible: bool,
 }
 
 impl Changes {
@@ -266,6 +270,7 @@ impl Settings {
             tab_title: self.tab_title != new.tab_title,
             tab_min_width: self.tab_min_width != new.tab_min_width,
             sidebar_animation: self.sidebar_animation != new.sidebar_animation,
+            sidebar_visible: self.sidebar_visible != new.sidebar_visible,
         }
     }
 
@@ -330,6 +335,7 @@ impl Settings {
             },
             tab_min_width: config.tab_min_width as usize,
             sidebar_animation: config.sidebar_animation,
+            sidebar_visible: config.sidebar_visible,
             working_directory: config.working_directory.clone(),
             shell_integration: config.shell_integration,
         }
@@ -812,6 +818,13 @@ mod tests {
                     ..Changes::default()
                 },
             ),
+            (
+                "sidebar-visible = false\n",
+                Changes {
+                    sidebar_visible: true,
+                    ..Changes::default()
+                },
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(base.diff(&settings(text)), expected, "{text}");
@@ -844,6 +857,7 @@ mod tests {
                 tab_title: false,
                 tab_min_width: false,
                 sidebar_animation: false,
+                sidebar_visible: false,
                 cursor_style: true,
                 blink_style: true,
                 opacity: true,

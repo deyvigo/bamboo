@@ -52,7 +52,6 @@ pub(crate) const PENDING: &[&str] = &[
     "tab-bar-height",
     "tab-show-close-button",
     "sidebar-position",
-    "sidebar-visible",
     "sidebar-width",
     "sidebar-animation",
     "sidebar-show-cwd",
@@ -713,6 +712,20 @@ pub(crate) static KEYS: &[Key] = &[
         },
         reset: |config| config.sidebar_animation = Config::default().sidebar_animation,
         show: |config| vec![duration_text(config.sidebar_animation)],
+    },
+    Key {
+        name: "sidebar-visible",
+        description: "Whether the sidebar of windows is shown. Hidden, the tabs and the terminal take the whole width, peek_sidebar still shows it over the terminal while held, and toggle_sidebar does nothing.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "true or false",
+        template: "sidebar-visible = true",
+        apply: |config, value| {
+            config.sidebar_visible = boolean(value)?;
+            Ok(())
+        },
+        reset: |config| config.sidebar_visible = Config::default().sidebar_visible,
+        show: |config| vec![config.sidebar_visible.to_string()],
     },
     Key {
         name: "palette",

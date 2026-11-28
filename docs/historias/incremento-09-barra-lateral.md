@@ -46,6 +46,11 @@ Como usuario, quiero asomar la barra oculta sin redimensionar el terminal.
 - **CA**: con más ventanas de las que caben, la lista se desplaza con suavidad y las entradas se apilan en los bordes, como las pestañas ([H8.8](../specs/H8.8-tab-bar-style/spec.md)).
 - **CA**: el nombre de cada ventana se dibuja en negrita.
 
+### H9.8 Ocultar la barra lateral
+Como usuario, quiero poder configurar que la barra lateral no se vea, sin perder sus atajos.
+- **CA**: `sidebar-visible = false` oculta la barra: pestañas y terminal ocupan todo el ancho.
+- **CA**: `peek_sidebar` (`cmd+shift+p`) la sigue asomando, y los demás atajos de ventanas funcionan igual; `toggle_sidebar` no hace nada mientras está oculta.
+
 ## Control de memoria
 - Las ventanas no visibles conservan solo el grid de sus pestañas.
 - La barra se dibuja con el pipeline existente; sin texturas adicionales de gran tamaño.

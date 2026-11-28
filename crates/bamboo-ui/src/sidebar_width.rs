@@ -168,6 +168,78 @@ impl SidebarWidth {
     }
 }
 
+/// How wide the sidebar is in the window: what its [`SidebarWidth`] says, or nothing
+/// when the configuration hides it (`sidebar-visible = false`), gliding between the two
+/// when that changes. The [`SidebarWidth`] is not touched, so it is kept for when the
+/// sidebar shows again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dock {
+    hidden: bool,
+    /// The glide after the configuration changed: from what width, since when and for
+    /// how long. Towards 0 when hidden, towards the width shown otherwise.
+    glide: Option<(f32, Instant, Duration)>,
+}
+
+impl Dock {
+    pub fn new(hidden: bool) -> Self {
+        Self {
+            hidden,
+            glide: None,
+        }
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Hides or shows the sidebar, gliding in `duration` from where it is at `now`;
+    /// `shown` is the width of its [`SidebarWidth`] at `now`. Returns whether it changed.
+    pub fn set_hidden(
+        &mut self,
+        hidden: bool,
+        shown: f32,
+        now: Instant,
+        duration: Duration,
+    ) -> bool {
+        if hidden == self.hidden {
+            return false;
+        }
+        let from = self.value(shown, now);
+        self.hidden = hidden;
+        self.glide = (!duration.is_zero()).then_some((from, now, duration));
+        true
+    }
+
+    /// The width at `now`, given the width of its [`SidebarWidth`] at `now`.
+    pub fn value(&self, shown: f32, now: Instant) -> f32 {
+        let target = if self.hidden { 0.0 } else { shown };
+        let Some((from, start, duration)) = self.glide else {
+            return target;
+        };
+        let t = now.duration_since(start).as_secs_f32() / duration.as_secs_f32();
+        if t >= 1.0 {
+            return target;
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        from + (target - from) * eased
+    }
+
+    /// Whether it is still gliding at `now`.
+    pub fn animating(&self, now: Instant) -> bool {
+        self.glide
+            .is_some_and(|(_, start, duration)| now.duration_since(start) < duration)
+    }
+
+    /// Ends a glide that is over. Returns whether one just ended.
+    pub fn settle(&mut self, now: Instant) -> bool {
+        if self.glide.is_some() && !self.animating(now) {
+            self.glide = None;
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +367,52 @@ mod tests {
         assert!(on_sidebar_edge(406.0, 400.0, 2.0));
         assert!(!on_sidebar_edge(407.0, 400.0, 2.0));
         assert!(!on_sidebar_edge(393.0, 400.0, 2.0));
+    }
+
+    #[test]
+    fn the_dock_hides_and_shows_the_sidebar_gliding() {
+        let start = Instant::now();
+        let mut dock = Dock::new(false);
+        assert_eq!(dock.value(120.0, start), 120.0);
+        assert!(
+            !dock.set_hidden(false, 120.0, start, 150 * MS),
+            "already shown"
+        );
+
+        assert!(dock.set_hidden(true, 120.0, start, 150 * MS));
+        assert!(dock.hidden());
+        assert!(dock.animating(start + 10 * MS));
+        assert_eq!(dock.value(120.0, start + 75 * MS), 120.0 * (1.0 - 0.875));
+        assert_eq!(dock.value(120.0, start + 150 * MS), 0.0);
+        assert!(dock.settle(start + 150 * MS));
+        assert!(!dock.settle(start + 151 * MS));
+        assert_eq!(dock.value(120.0, start + 200 * MS), 0.0);
+
+        // Shown again it goes to the width of the SidebarWidth, even if that moves.
+        let later = start + 300 * MS;
+        assert!(dock.set_hidden(false, 36.0, later, 150 * MS));
+        assert_eq!(dock.value(36.0, later), 0.0);
+        assert_eq!(dock.value(200.0, later + 150 * MS), 200.0);
+    }
+
+    #[test]
+    fn the_dock_turns_around_from_where_it_is() {
+        let start = Instant::now();
+        let mut dock = Dock::new(false);
+        dock.set_hidden(true, 200.0, start, 100 * MS);
+        let halfway = dock.value(200.0, start + 50 * MS);
+        dock.set_hidden(false, 200.0, start + 50 * MS, 100 * MS);
+        assert_eq!(dock.value(200.0, start + 50 * MS), halfway);
+        assert_eq!(dock.value(200.0, start + 150 * MS), 200.0);
+    }
+
+    #[test]
+    fn the_dock_changes_at_once_without_a_duration() {
+        let start = Instant::now();
+        let mut dock = Dock::new(true);
+        assert_eq!(dock.value(200.0, start), 0.0);
+        dock.set_hidden(false, 200.0, start, Duration::ZERO);
+        assert!(!dock.animating(start));
+        assert_eq!(dock.value(200.0, start), 200.0);
     }
 }

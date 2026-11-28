@@ -1454,6 +1454,30 @@ mod tests {
         assert_eq!(config.sidebar_animation.as_millis(), 150);
     }
 
+    // --- sidebar-visible (H9.8: R1) ---
+
+    #[test]
+    fn the_sidebar_can_be_hidden() {
+        assert!(Config::default().sidebar_visible);
+        let (config, warnings) = parse("sidebar-visible = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!config.sidebar_visible);
+        let text = "sidebar-visible = false\nsidebar-visible = hidden";
+        assert_eq!(
+            only_warning(text),
+            "`sidebar-visible` expects true or false, found `hidden`"
+        );
+        assert!(!parse(text).0.sidebar_visible);
+        assert!(
+            parse("sidebar-visible = false\nsidebar-visible =\n")
+                .0
+                .sidebar_visible
+        );
+        assert!(effective(&config).contains("sidebar-visible = false\n"));
+        assert!(default_template().contains("\nsidebar-visible = true\n"));
+        assert!(!crate::keys::PENDING.contains(&"sidebar-visible"));
+    }
+
     // --- keybind-sequence-timeout (H7.3: R13) ---
 
     #[test]

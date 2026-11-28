@@ -16,8 +16,8 @@ use bamboo_render::{
 };
 use bamboo_term::{SelectionMove, Terminal};
 use bamboo_ui::{
-    EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, SidebarWidth, StripBar,
-    StripOptions, TabStrip, Tabs, on_sidebar_edge,
+    Dock, EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, SidebarWidth,
+    StripBar, StripOptions, TabStrip, Tabs, on_sidebar_edge,
 };
 use winit::{
     application::ApplicationHandler,
@@ -121,8 +121,14 @@ struct Gui {
     windows: Tabs<WindowSlot>,
     /// What of the sidebar is under the pointer.
     sidebar_hover: Option<SidebarHit>,
-    /// How wide the sidebar is, in points, and where it is gliding to.
+    /// How wide the sidebar is, in points, and where it is gliding to. Hidden by the
+    /// configuration it keeps its width, for when it shows again (and for what is saved).
     sidebar: SidebarWidth,
+    /// Whether the configuration hides the sidebar: the width it takes in the window.
+    dock: Dock,
+    /// The sidebar peeks while the name of a window is edited in it, even with the
+    /// shortcut of `peek_sidebar` up.
+    rename_peek: bool,
     /// What was saved when Bamboo last closed: kept for what this session cannot tell,
     /// like the size of a window that closes in full screen.
     saved: SavedState,
@@ -255,7 +261,8 @@ impl Gui {
             saved.sidebar_width.unwrap_or(SIDEBAR_WIDTH_PT),
             saved.sidebar_folded.unwrap_or(true),
         );
-        let sidebar_pt = sidebar_width.target();
+        let dock = Dock::new(!settings.sidebar_visible);
+        let sidebar_pt = dock.value(sidebar_width.target(), Instant::now());
         let sidebar = (f64::from(sidebar_pt) * scale_factor).round() as u32;
         let size = match saved.window {
             Some((width, height)) => {
@@ -311,6 +318,7 @@ impl Gui {
         renderer.set_tab_activity_color(settings.tab_activity);
         renderer.set_tab_bar_style(settings.tab_bar_style);
         renderer.set_sidebar(sidebar_pt);
+        renderer.set_sidebar_toggle(settings.sidebar_visible);
         renderer.set_title_buttons(title_buttons_pt(&window));
         if let Some((font, size_pt)) = bar_font {
             renderer.set_bar_font(font, size_pt);
@@ -352,6 +360,8 @@ impl Gui {
             windows: Tabs::new(WindowSlot::new(0, None)),
             sidebar_hover: None,
             sidebar: sidebar_width,
+            dock,
+            rename_peek: false,
             saved,
             sidebar_drag: false,
             next_window: 1,
@@ -667,6 +677,9 @@ impl Gui {
             self.update_grid(self.window.inner_size());
         }
         self.settings = new;
+        if changes.sidebar_visible {
+            self.set_sidebar_hidden(!self.settings.sidebar_visible);
+        }
         if changes.tab_title && self.update_tab_titles() {
             self.refresh_tab_bar();
         }
@@ -722,7 +735,12 @@ impl Gui {
 
     /// Folds the sidebar to its column of icons, or unfolds it, gliding.
     fn toggle_sidebar(&mut self) {
+        if self.dock.hidden() {
+            // Hidden by the configuration it only peeks (H9.8 R8).
+            return;
+        }
         let now = Instant::now();
+        self.rename_peek = false;
         if let Some(peek) = self.peek_width.take() {
             // Peeking, it unfolds for real from where it peeks: the terminal takes its
             // new size once, when it gets there (H9.2 R8).
@@ -742,6 +760,29 @@ impl Gui {
         self.step_sidebar(now);
     }
 
+    /// The configuration hides or shows the sidebar: it glides to nothing or back to its
+    /// width, and the terminal takes its new size once, at the end. A peek ends at once,
+    /// and the name of a window being edited is kept.
+    fn set_sidebar_hidden(&mut self, hidden: bool) {
+        if self.renaming.as_ref().and_then(Renaming::window).is_some() {
+            self.finish_rename();
+        }
+        self.rename_peek = false;
+        self.peek.end();
+        self.peek_width = None;
+        self.renderer.set_sidebar_overlay(None);
+        self.renderer.set_sidebar_toggle(!hidden);
+        let now = Instant::now();
+        let shown = self.sidebar.value(now);
+        if self
+            .dock
+            .set_hidden(hidden, shown, now, self.settings.sidebar_animation)
+        {
+            self.step_sidebar(now);
+        }
+        self.refresh_tab_bar();
+    }
+
     /// The shortcut of `peek_sidebar` went down: the folded sidebar opens over the
     /// terminal, which keeps its size, until the shortcut goes up. Unfolded, or with its
     /// edge held, it does nothing.
@@ -749,26 +790,49 @@ impl Gui {
         let Some((key, mods)) = self.pressed_key else {
             return;
         };
-        if !self.sidebar.folded() || self.sidebar_drag || !self.peek.start(key, mods) {
+        let shown = self.dock.hidden() || self.sidebar.folded();
+        if !shown || self.sidebar_drag || !self.peek.start(key, mods) {
             return;
         }
+        if self.rename_peek {
+            // It already peeks for the name being edited.
+            return;
+        }
+        self.open_peek(self.sidebar.expanded());
+    }
+
+    /// The sidebar peeks `width` wide, gliding from where a peek that is closing is, or
+    /// from folded (from nothing when the configuration hides it).
+    fn open_peek(&mut self, width: f32) {
         let now = Instant::now();
-        // From where a peek that is closing is, or from folded.
-        let mut width = self.peek_width.unwrap_or_else(|| {
-            SidebarWidth::restored(
-                self.sidebar.min(),
-                self.sidebar.max(),
-                self.sidebar.expanded(),
-                true,
-            )
+        let min = if self.dock.hidden() {
+            0.0
+        } else {
+            self.sidebar.min()
+        };
+        let mut peek = self.peek_width.unwrap_or_else(|| {
+            SidebarWidth::restored(min, self.sidebar.max(), self.sidebar.expanded(), true)
         });
-        width.animate_to(
-            self.sidebar.expanded(),
-            now,
-            self.settings.sidebar_animation,
-        );
-        self.peek_width = Some(width);
+        peek.animate_to(width, now, self.settings.sidebar_animation);
+        self.peek_width = Some(peek);
         self.step_peek(now);
+    }
+
+    /// Whether something holds the sidebar peeking: the shortcut, or a name being edited
+    /// in it.
+    fn peek_held(&self) -> bool {
+        self.peek.is_active() || self.rename_peek
+    }
+
+    /// The name edited in the peeking sidebar is no longer: unless the shortcut still
+    /// holds it, the sidebar closes.
+    fn release_rename_peek(&mut self) {
+        if self.rename_peek && self.renaming.as_ref().and_then(Renaming::window).is_none() {
+            self.rename_peek = false;
+            if !self.peek.is_active() {
+                self.close_peek();
+            }
+        }
     }
 
     /// The peek is over (a window was chosen or opened, the focus went away): the sidebar
@@ -779,8 +843,12 @@ impl Gui {
         }
     }
 
-    /// The sidebar no longer peeks: it glides back to folded.
+    /// The sidebar no longer peeks: it glides back to folded. A name being edited in it
+    /// keeps it open.
     fn close_peek(&mut self) {
+        if self.rename_peek {
+            return;
+        }
         let now = Instant::now();
         if let Some(width) = &mut self.peek_width {
             let min = width.min();
@@ -809,7 +877,7 @@ impl Gui {
         let Some(width) = self.peek_width else {
             return;
         };
-        if !width.animating(now) && !self.peek.is_active() {
+        if !width.animating(now) && !self.peek_held() {
             self.peek_width = None;
             self.renderer.set_sidebar_overlay(None);
         } else {
@@ -837,13 +905,20 @@ impl Gui {
     /// Gives the renderer the width of the sidebar at `now`. When it stops moving, the
     /// terminal takes its new size, once.
     fn step_sidebar(&mut self, now: Instant) {
-        self.renderer.set_sidebar(self.sidebar.value(now));
+        self.renderer.set_sidebar(self.docked_width(now));
         self.update_bar_hover();
         self.window.request_redraw();
-        if !self.sidebar.animating(now) {
+        if !self.sidebar.animating(now) && !self.dock.animating(now) {
             self.sidebar.settle(now);
+            self.dock.settle(now);
             self.sidebar_settled();
         }
+    }
+
+    /// The width the sidebar takes in the window at `now`, in points: none while the
+    /// configuration hides it.
+    fn docked_width(&self, now: Instant) -> f32 {
+        self.dock.value(self.sidebar.value(now), now)
     }
 
     /// The sidebar has its width: the terminal, the PTY and the smallest window follow.
@@ -856,8 +931,9 @@ impl Gui {
     /// or `None` when it does not move.
     fn advance_sidebar(&mut self) -> Option<Instant> {
         let now = Instant::now();
-        if !self.sidebar.animating(now) {
-            if self.sidebar.settle(now) {
+        if !self.sidebar.animating(now) && !self.dock.animating(now) {
+            let settled = self.sidebar.settle(now);
+            if self.dock.settle(now) || settled {
                 self.step_sidebar(now);
             }
             return None;
@@ -880,7 +956,9 @@ impl Gui {
     /// can be dragged.
     fn pointer_on_edge(&self) -> bool {
         // Peeking, the width does not change: the edge does not move.
+        // Hidden, there is no edge to drag (H9.8 R3).
         self.pointer_inside
+            && !self.dock.hidden()
             && self.peek_width.is_none()
             && self.position.1 >= f64::from(self.renderer.tab_bar_height())
             && on_sidebar_edge(
@@ -943,8 +1021,8 @@ impl Gui {
         let min = self.renderer.tab_bar_height() as f32 / self.window.scale_factor() as f32;
         self.sidebar.set_limits(min, SIDEBAR_WIDTH_PT);
         let now = Instant::now();
-        if !self.sidebar.animating(now) && !self.sidebar_drag {
-            self.renderer.set_sidebar(self.sidebar.value(now));
+        if !self.sidebar.animating(now) && !self.dock.animating(now) && !self.sidebar_drag {
+            self.renderer.set_sidebar(self.docked_width(now));
         }
         self.update_grid(size);
         // The row of tabs and the column of windows may have less to scroll now.
@@ -1455,6 +1533,8 @@ impl Gui {
 
     /// Gives the renderer the tabs as they are now, with the name being edited.
     fn refresh_tab_bar(&mut self) {
+        // Every way a name stops being edited shows it in the bar again.
+        self.release_rename_peek();
         self.limit_bar_scroll();
         self.renderer.set_tab_strip(self.strip_options());
         let shortcuts = self.tab_shortcuts();
@@ -2066,9 +2146,20 @@ impl Gui {
         self.refresh_tab_bar();
     }
 
+    /// How many cells of text an entry of the sidebar has room for when drawn `width`
+    /// points wide.
+    fn label_cells_at(&mut self, width: f32) -> usize {
+        let drawn = self.renderer.sidebar_drawn_width() as f32 / self.window.scale_factor() as f32;
+        let overlay = self.peek_width.map(|_| drawn);
+        self.renderer.set_sidebar_overlay(Some(width));
+        let cells = self.renderer.sidebar_label_cells();
+        self.renderer.set_sidebar_overlay(overlay);
+        cells
+    }
+
     /// Opens the name of the window of the sidebar at `index` for editing in its entry,
     /// unless a name is being edited already. A sidebar too narrow for the text unfolds
-    /// first.
+    /// first; a hidden or peeking one peeks until the edit ends.
     fn start_window_rename(&mut self, index: usize) {
         if self.renaming.is_some() {
             return;
@@ -2076,12 +2167,16 @@ impl Gui {
         let Some(id) = self.windows.get(index).map(|slot| slot.id) else {
             return;
         };
-        if self.peek_width.is_some() {
-            // A name edited while the sidebar peeks would be left in the folded one when
-            // the shortcut goes up: it unfolds for real instead.
-            self.toggle_sidebar();
-        }
-        if self.renderer.sidebar_label_cells() < MIN_LABEL_CELLS {
+        // The name is edited in the peeking sidebar, which stays open until the edit
+        // ends, wide enough for the text (H9.8 R10).
+        let mut peek = None;
+        if self.peek_width.is_some() || self.dock.hidden() {
+            let mut width = self.sidebar.expanded();
+            if self.label_cells_at(width) < MIN_LABEL_CELLS {
+                width = self.sidebar.max();
+            }
+            peek = Some(width);
+        } else if self.renderer.sidebar_label_cells() < MIN_LABEL_CELLS {
             let now = Instant::now();
             if self.sidebar.folded() {
                 self.sidebar.toggle(now, self.settings.sidebar_animation);
@@ -2098,6 +2193,13 @@ impl Gui {
             target: RenameTarget::Window(id),
             edit,
         });
+        if let Some(width) = peek {
+            // Set once the edit exists, which is what holds the sidebar open.
+            self.rename_peek = true;
+            if !self.peek_width.is_some_and(|peek| peek.target() >= width) {
+                self.open_peek(width);
+            }
+        }
         self.refresh_tab_bar();
     }
 

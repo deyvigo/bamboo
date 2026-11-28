@@ -213,6 +213,12 @@ impl Renderer {
         self.grid.set_sidebar_overlay(width_pt);
     }
 
+    /// Whether the button that folds and unfolds the sidebar is drawn and takes clicks:
+    /// not while the configuration hides the sidebar.
+    pub fn set_sidebar_toggle(&mut self, shown: bool) {
+        self.grid.set_sidebar_toggle(shown);
+    }
+
     /// How far the column of entries of the sidebar is scrolled, in pixels.
     pub fn set_sidebar_scroll(&mut self, scroll: f32) {
         self.grid.set_sidebar_scroll(scroll);

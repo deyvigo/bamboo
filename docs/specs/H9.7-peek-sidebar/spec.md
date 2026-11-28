@@ -34,7 +34,7 @@ Tres cambios en la barra lateral:
   - la ventana de Bamboo pierde el foco.
   
   La repetición automática de la tecla mientras se mantiene no hace nada.
-- **R5** Mientras está asomada, la barra se ve y responde como desplegada: entradas con su nombre, el botón `New Space`, el paso del ratón y el clic, la rueda (R10). La línea vertical no se arrastra (el ancho no cambia al asomar). Un `toggle_sidebar` mientras está asomada la deja desplegada de verdad (el terminal se redimensiona una vez, como en H9.2 R8) y ya no desaparece al soltar.
+- **R5** Mientras está asomada, la barra se ve y responde como desplegada: entradas con su nombre, el botón `New Space`, el paso del ratón y el clic, la rueda (R10). La línea vertical no se arrastra (el ancho no cambia al asomar). Un `toggle_sidebar` mientras está asomada la deja desplegada de verdad (el terminal se redimensiona una vez, como en H9.2 R8) y ya no desaparece al soltar. (Desde [H9.8](../H9.8-hidden-sidebar/spec.md) R10, renombrar una ventana asomada ya no la despliega de verdad: queda asomada hasta terminar la edición.)
 - **R6** El terminal sigue recibiendo las teclas que no son el atajo; el foco de teclado no cambia. El cursor del terminal tapado por la barra sigue parpadeando debajo.
 
 **Desplazamiento con pilas (`bamboo-ui`)**

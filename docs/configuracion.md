@@ -92,7 +92,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | Clave | Tipo | Defecto | Descripción |
 |---|---|---|---|
 | `sidebar-position` | `left` \| `right` | `left` | Lado de la barra |
-| `sidebar-visible` | booleano | `true` | Estado inicial |
+| `sidebar-visible` | booleano | `true` | Con `false`, la barra lateral no se ve ni ocupa sitio: pestañas y terminal llegan al borde izquierdo. `peek_sidebar` la sigue asomando, los atajos de ventanas funcionan igual y `toggle_sidebar` no hace nada. Se aplica al guardar, deslizándose con `sidebar-animation`; al volver a `true` recupera el ancho y si estaba replegada ([H9.8](specs/H9.8-hidden-sidebar/spec.md)) |
 | `sidebar-width` | entero | `220` | Ancho en píxeles |
 | `sidebar-animation` | duración | `150ms` | Lo que tarda la barra en replegarse o desplegarse (`toggle_sidebar`), de 0 a 2 s; `0` lo hace al momento. Se aplica al recargar ([H9.2](specs/H9.2-sidebar-collapse/spec.md)) |
 | `sidebar-show-cwd` | booleano | `true` | Mostrar directorio en cada entrada |
