@@ -149,6 +149,11 @@ fn memory_phases() -> Result<Vec<(&'static str, f64)>, String> {
             .and_then(|word| word.parse().ok())
             .ok_or_else(|| format!("{name}: unexpected output `{}`", text.trim()))?;
         let detail = words.collect::<Vec<_>>().join(" ");
+        let detail = if detail.is_empty() {
+            detail
+        } else {
+            format!(" {detail}")
+        };
         println!("{name:<12} {value:>7.2} MB  {what}{detail}");
         values.push((name, value));
     }

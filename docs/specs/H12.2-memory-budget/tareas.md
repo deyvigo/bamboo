@@ -10,7 +10,7 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 - [x] Feature `mimalloc` (R10)
 
 **B. CI y fugas**
-- [ ] Banco con `--check` en la CI; base tomada de la CI (R2, R3)
+- [x] Banco con `--check` en la CI; base tomada de la CI (R2, R3)
 - [x] `leaks --atExit` en la CI (R4)
 - [x] Test de `dhat` del ciclo de vida del terminal (R5)
 
