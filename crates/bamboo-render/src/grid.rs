@@ -343,6 +343,10 @@ pub(crate) struct GridRenderer {
     wanted_search: Vec<Vec<(usize, usize, bool)>>,
     /// The backgrounds of the matches of a search and of the current one.
     search_colors: (Rgb, Rgb),
+    /// The text the input method is composing, drawn at the cursor (H11.5).
+    preedit: Option<Preedit>,
+    /// Where it was placed when the rows were last built.
+    applied_preedit: Option<PreeditCells>,
     /// Cells of the row being shaped that have a selection edge on their left.
     run_edges: Vec<usize>,
     /// The cells `(row, col)` where a ligature is broken in the rows as they were last
@@ -388,6 +392,69 @@ pub(crate) struct GridRenderer {
     /// Times the atlas was created again, as a font or scale change does.
     #[cfg(test)]
     atlas_rebuilds: usize,
+}
+
+/// Text the input method is composing (a dead key, a word of Japanese), not yet sent to
+/// the program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preedit {
+    pub text: String,
+    /// Where the cursor is in it, in characters.
+    pub cursor: usize,
+}
+
+/// A text being composed laid out on the row of the cursor: its cells from `col`, a wide
+/// character followed by the spacer of its right half, cut at the end of the row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreeditCells {
+    row: usize,
+    col: usize,
+    cells: Vec<Cell>,
+    /// The cell of the cursor, from `col`.
+    cursor: usize,
+}
+
+impl PreeditCells {
+    /// `preedit` from the cell `(row, col)` of a grid `cols` wide. `None` when it is empty
+    /// or nothing of it fits.
+    fn new(preedit: &Preedit, (row, col): (usize, usize), cols: usize) -> Option<Self> {
+        use unicode_width::UnicodeWidthChar;
+        let room = cols.saturating_sub(col);
+        let mut cells = Vec::new();
+        let mut cursor = None;
+        for (index, ch) in preedit.text.chars().enumerate() {
+            if index == preedit.cursor {
+                cursor = Some(cells.len());
+            }
+            let width = ch.width().unwrap_or(1).clamp(1, 2);
+            if cells.len() + width > room {
+                break;
+            }
+            if width == 2 {
+                cells.push(Cell {
+                    ch,
+                    flags: Cell::WIDE,
+                    ..Cell::BLANK
+                });
+                cells.push(Cell {
+                    flags: Cell::SPACER,
+                    ..Cell::BLANK
+                });
+            } else {
+                cells.push(Cell { ch, ..Cell::BLANK });
+            }
+        }
+        if cells.is_empty() {
+            return None;
+        }
+        let cursor = cursor.unwrap_or(cells.len()).min(room - 1);
+        Some(Self {
+            row,
+            col,
+            cells,
+            cursor,
+        })
+    }
 }
 
 /// What the instance in the cursor buffer depends on, besides the cell's own content.
@@ -553,6 +620,8 @@ impl GridRenderer {
             applied_search: Vec::new(),
             wanted_search: Vec::new(),
             search_colors: (Rgb::from_hex(0xe0af68), Rgb::from_hex(0xff9e64)),
+            preedit: None,
+            applied_preedit: None,
             run_edges: Vec::new(),
             applied_breaks: Vec::new(),
             dirty_rows: Vec::with_capacity(settings.rows),
@@ -1020,6 +1089,7 @@ impl GridRenderer {
         self.collect_dirty_rows(terminal);
         self.collect_selection_rows(terminal);
         self.collect_search_rows(terminal);
+        self.collect_preedit_rows(terminal);
         self.collect_break_rows(terminal);
         let mut degrade = false;
         let mut index = 0;
@@ -1047,8 +1117,12 @@ impl GridRenderer {
 
         // The glyph under the cursor may have changed if its row was rebuilt, and an
         // atlas reset rebuilds every row and reassigns every glyph slot.
-        let (cursor_row, cursor_col) = terminal.cursor();
-        let cursor_flags = terminal.grid().cell(cursor_row, cursor_col).flags;
+        let (cursor_row, cursor_col) = match &self.applied_preedit {
+            // While a text is being composed, the cursor is where it says.
+            Some(preedit) => (preedit.row, preedit.col + preedit.cursor),
+            None => terminal.cursor(),
+        };
+        let cursor_flags = self.view_cell(terminal, cursor_row, cursor_col).0.flags;
         let wide = cursor_flags & (Cell::WIDE | Cell::SPACER) != 0;
         // On the right half of a wide character the cursor is the one of its left half.
         let cursor_col = if cursor_flags & Cell::SPACER != 0 {
@@ -1154,6 +1228,52 @@ impl GridRenderer {
             }
         }
         std::mem::swap(&mut self.applied_selection, &mut self.wanted_selection);
+    }
+
+    /// Shows `preedit` at the cursor, or takes it away with `None`. The rows it covers
+    /// are rebuilt on the next frame; the terminal is not touched.
+    pub fn set_preedit(&mut self, preedit: Option<Preedit>) {
+        self.preedit = preedit.filter(|preedit| !preedit.text.is_empty());
+    }
+
+    /// Lays the text being composed at the cursor and adds to the rows to rebuild the
+    /// one it was on and the one it is on, when it changed. A view scrolled back does
+    /// not show the cursor, nor the text.
+    fn collect_preedit_rows(&mut self, terminal: &Terminal) {
+        let wanted = self
+            .preedit
+            .as_ref()
+            .filter(|_| terminal.display_offset() == 0)
+            .and_then(|preedit| PreeditCells::new(preedit, terminal.cursor(), self.settings.cols));
+        if wanted == self.applied_preedit {
+            return;
+        }
+        let rows = [&wanted, &self.applied_preedit].map(|cells| cells.as_ref().map(|c| c.row));
+        for row in rows.into_iter().flatten() {
+            if row < self.settings.rows && !self.dirty_rows.contains(&row) {
+                self.dirty_rows.push(row);
+            }
+        }
+        self.applied_preedit = wanted;
+    }
+
+    /// The cell `(row, col)` of the view and its style, with the text being composed
+    /// over the cells it covers, underlined.
+    fn view_cell(&self, terminal: &Terminal, row: usize, col: usize) -> (Cell, Style) {
+        if let Some(preedit) = &self.applied_preedit
+            && preedit.row == row
+            && let Some(cell) = col
+                .checked_sub(preedit.col)
+                .and_then(|at| preedit.cells.get(at))
+        {
+            let style = Style {
+                underline: Underline::Single,
+                ..Style::default()
+            };
+            return (*cell, style);
+        }
+        let cell = terminal.view_cell(row, col);
+        (cell, terminal.styles().get(cell.style))
     }
 
     /// Adds to the rows to rebuild the ones whose matches of a search changed, and takes
@@ -1268,13 +1388,8 @@ impl GridRenderer {
         let glyphs = self.shaped_row.get(col).copied().unwrap_or_default();
         let settings = &self.settings;
         let (default_fg, default_bg) = self.default_colors();
-        let cell = terminal.view_cell(row, col);
-        let mut look = CellLook::new(
-            terminal.styles().get(cell.style),
-            default_fg,
-            default_bg,
-            &settings.palette,
-        );
+        let (_, style) = self.view_cell(terminal, row, col);
+        let mut look = CellLook::new(style, default_fg, default_bg, &settings.palette);
         let selected = self
             .applied_selection
             .get(row)
@@ -1387,13 +1502,12 @@ impl GridRenderer {
         self.shaped_row.resize(cols, CellGlyphs::default());
         let mut start = 0;
         while start < cols {
-            let face = face_of(terminal.styles().get(terminal.view_cell(row, start).style));
+            let face = face_of(self.view_cell(terminal, row, start).1);
             self.run_chars.clear();
             self.run_wide.clear();
             let mut end = start;
             while end < cols {
-                let cell = terminal.view_cell(row, end);
-                let style = terminal.styles().get(cell.style);
+                let (cell, style) = self.view_cell(terminal, row, end);
                 if face_of(style) != face {
                     break;
                 }
@@ -2366,6 +2480,82 @@ mod gpu_tests {
             plain.frame_after("a -> b =>\x1b[1;4H").pixels,
             breaking.frame_after("a -> b =>\x1b[1;4H").pixels
         );
+    }
+
+    // --- text being composed (H11.5) ---
+
+    fn preedit(text: &str, cursor: usize) -> Option<Preedit> {
+        Some(Preedit {
+            text: text.to_owned(),
+            cursor,
+        })
+    }
+
+    #[test]
+    fn the_text_being_composed_shows_underlined_at_the_cursor_and_goes_away() {
+        let mut harness = harness!(4, 12);
+        let plain = harness.frame_after("Hi");
+        // The same text written underlined, for what the composition looks like.
+        let mut written = harness!(4, 12);
+        let underlined = written.frame_after("Hi\x1b[4m´\x1b[0m");
+        harness.grid.set_preedit(preedit("´", 1));
+        harness.grid.reset_stats();
+        let composing = harness.frame();
+        assert_eq!(composing.cell(0, 2), underlined.cell(0, 2));
+        assert!(
+            all_equal(&composing.cell(0, 3), CURSOR),
+            "the cursor after it"
+        );
+        assert_eq!(
+            harness.grid.stats().rows_rebuilt,
+            1,
+            "only the row of the cursor"
+        );
+        assert_eq!(
+            harness.terminal.cursor(),
+            (0, 2),
+            "the terminal is not touched"
+        );
+        harness.grid.set_preedit(None);
+        assert_eq!(harness.frame().pixels, plain.pixels);
+    }
+
+    #[test]
+    fn the_cursor_goes_where_the_input_method_puts_it() {
+        let mut harness = harness!(4, 12);
+        harness.feed("ab");
+        harness.grid.set_preedit(preedit("xyz", 1));
+        let frame = harness.frame();
+        // On `y`, which the block shows inverted.
+        assert!(count(&frame.cell(0, 3), CURSOR) > 0);
+        assert!(count(&frame.cell(0, 2), CURSOR) == 0);
+        assert!(count(&frame.cell(0, 5), CURSOR) == 0);
+    }
+
+    #[test]
+    fn a_composition_is_laid_out_in_cells_and_cut_at_the_end_of_the_row() {
+        let cells = |text: &str, cursor: usize, col: usize| {
+            PreeditCells::new(
+                &Preedit {
+                    text: text.to_owned(),
+                    cursor,
+                },
+                (1, col),
+                12,
+            )
+        };
+        let wide = cells("日本", 2, 0).unwrap();
+        assert_eq!(wide.cells.len(), 4);
+        assert_eq!(wide.cells[0].flags, Cell::WIDE);
+        assert_eq!(wide.cells[1].flags, Cell::SPACER);
+        assert_eq!(wide.cursor, 4);
+        // At column 9 only `日` fits; the cursor stays in the row.
+        let cut = cells("日本", 2, 9).unwrap();
+        assert_eq!(cut.cells.len(), 2);
+        assert_eq!(cut.cursor, 2);
+        assert_eq!(cells("日", 1, 11), None, "nothing fits");
+        assert_eq!(cells("", 0, 0), None);
+        assert_eq!(cells("ab", 0, 0).unwrap().cursor, 0);
     }
 
     // --- search (H11.1) ---

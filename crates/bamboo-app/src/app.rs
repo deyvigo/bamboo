@@ -10,7 +10,7 @@ use bamboo_input::{
     Sequencer, Trigger,
 };
 use bamboo_render::{
-    BAR_TEXT_SCALE, Rgb, SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TabEdit, TabHover,
+    BAR_TEXT_SCALE, Preedit, Rgb, SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TabEdit, TabHover,
 };
 use bamboo_render::{
     BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
@@ -40,6 +40,7 @@ use crate::bar_scroll::{BAR_SCROLL_FRAME, BarScroll};
 use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
 use crate::closing;
+use crate::composing::{compose, preedit};
 use crate::dialog;
 use crate::directory::{self, Inherited, Places, is_dir};
 use crate::menu::{self, MenuChoice};
@@ -214,6 +215,14 @@ struct Gui {
     renaming: Option<Renaming>,
     /// The search being typed over the terminal of the active tab.
     search: Option<SearchField>,
+    /// The text the input method is composing, shown where the text goes (H11.5).
+    preedit: Option<Preedit>,
+    /// The cell of the cursor the input method was last told, for its window of
+    /// candidates.
+    ime_cell: Option<(usize, usize)>,
+    /// The input method is off while `cmd` is held, after a composition was cancelled
+    /// for a shortcut: it comes back when `cmd` is released.
+    ime_paused: bool,
     /// How far the row of tabs is scrolled when they do not all fit in the bar.
     bar_scroll: BarScroll,
     /// How far the column of entries of the sidebar is scrolled when they do not all fit.
@@ -451,6 +460,9 @@ impl Gui {
             bar_drag: None,
             renaming: None,
             search: None,
+            preedit: None,
+            ime_cell: None,
+            ime_paused: false,
             bar_scroll: BarScroll::default(),
             sidebar_scroll: BarScroll::default(),
             sidebar_revealed: None,
@@ -752,7 +764,7 @@ impl Gui {
     fn redraw(&mut self) {
         // The terminal is locked only while the instances are built, not while the
         // frame is presented, so the reader thread never waits for the display.
-        {
+        let cursor = {
             let mut terminal = lock(&self.terminal);
             // A program can change the columns (DECCOLM) without the window changing;
             // the renderer and the shell follow before the frame is built.
@@ -777,7 +789,9 @@ impl Gui {
             self.terminal_held = !self.sync.may_draw(now);
             self.renderer.set_terminal_held(self.terminal_held);
             self.renderer.update(&mut terminal);
-        }
+            terminal.cursor()
+        };
+        self.place_ime(cursor);
         self.window.pre_present_notify();
         if !self.renderer.present() {
             self.window.request_redraw();
@@ -1181,6 +1195,11 @@ impl Gui {
         if !focused {
             self.cancel_sequence();
             self.end_peek();
+            self.cancel_preedit();
+            if self.ime_paused {
+                self.ime_paused = false;
+                self.window.set_ime_allowed(true);
+            }
         }
         let modes = lock(&self.terminal).input_modes();
         if let Some(report) = pointer::focus_bytes(focused, modes) {
@@ -1462,6 +1481,7 @@ impl Gui {
     fn leave_window(&mut self) {
         self.finish_rename();
         self.close_search();
+        self.cancel_preedit();
         self.bar_drag = None;
         if let Some(session) = self.tabs.active_mut() {
             session.left_at = Some(Instant::now());
@@ -1574,8 +1594,10 @@ impl Gui {
     /// (`?1004`).
     fn show_active_tab(&mut self, previous: Option<usize>) {
         self.cancel_sequence();
-        // The search belongs to the tab that was shown (H11.1 R2).
+        // The search belongs to the tab that was shown (H11.1 R2), and so does what was
+        // being composed.
         self.close_search();
+        self.cancel_preedit();
         if let Some(session) = previous.and_then(|index| self.tabs.get_mut(index)) {
             session.left_at = Some(Instant::now());
         }
@@ -1618,14 +1640,14 @@ impl Gui {
         let editing = self.renaming.as_ref().and_then(|renaming| {
             let id = renaming.tab()?;
             let index = self.tabs.position(|session| session.id == id)?;
-            Some((index, &renaming.edit))
+            Some((index, compose(&renaming.edit, self.preedit.as_ref())))
         });
         let labels: Vec<&str> = self
             .tabs
             .iter()
             .enumerate()
-            .map(|(index, session)| match editing {
-                Some((editing, edit)) if editing == index => edit.text(),
+            .map(|(index, session)| match &editing {
+                Some((editing, edit)) if *editing == index => edit.text.as_str(),
                 _ => session.label(),
             })
             .collect();
@@ -1637,8 +1659,9 @@ impl Gui {
         self.renderer
             .set_tab_edit(editing.map(|(index, edit)| TabEdit {
                 index,
-                cursor: edit.cursor_chars(),
-                selected: edit.all_selected(),
+                cursor: edit.cursor,
+                selected: edit.selected,
+                composing: edit.composing,
             }));
         self.window.request_redraw();
     }
@@ -1650,13 +1673,13 @@ impl Gui {
         let editing = self.renaming.as_ref().and_then(|renaming| {
             let id = renaming.window()?;
             let index = self.windows.position(|slot| slot.id == id)?;
-            Some((index, &renaming.edit))
+            Some((index, compose(&renaming.edit, self.preedit.as_ref())))
         });
         let entries: Vec<SidebarEntry> = (0..self.windows.len())
             .filter_map(|index| {
                 let slot = self.windows.get(index)?;
-                let label = match editing {
-                    Some((editing, edit)) if editing == index => edit.text().to_owned(),
+                let label = match &editing {
+                    Some((editing, edit)) if *editing == index => edit.text.clone(),
                     _ => self.window_label(index),
                 };
                 Some(SidebarEntry {
@@ -1675,8 +1698,9 @@ impl Gui {
         self.renderer
             .set_sidebar_edit(editing.map(|(index, edit)| TabEdit {
                 index,
-                cursor: edit.cursor_chars(),
-                selected: edit.all_selected(),
+                cursor: edit.cursor,
+                selected: edit.selected,
+                composing: edit.composing,
             }));
         let shown = (active, self.windows.len());
         if self.sidebar_revealed != Some(shown) {
@@ -2345,6 +2369,81 @@ impl Gui {
         }
     }
 
+    /// Shows what the input method is composing in the field being edited, or at the
+    /// cursor of the terminal; `None` takes it away.
+    fn set_preedit(&mut self, preedit: Option<Preedit>) {
+        if self.preedit == preedit {
+            return;
+        }
+        self.preedit = preedit;
+        let in_field = self.renaming.is_some() || self.search.is_some();
+        self.renderer
+            .set_preedit(self.preedit.clone().filter(|_| !in_field));
+        if self.renaming.is_some() {
+            self.refresh_tab_bar();
+        } else if self.search.is_some() {
+            self.refresh_search();
+        }
+        self.window.request_redraw();
+    }
+
+    /// Drops what the input method is composing, there and here: the tab or the window
+    /// it was for is no longer the one shown, or Bamboo lost the focus.
+    fn cancel_preedit(&mut self) {
+        if self.preedit.is_some() {
+            appearance::discard_marked_text(&self.window);
+            // Off and on again, winit forgets it too.
+            self.window.set_ime_allowed(false);
+            self.window.set_ime_allowed(true);
+            self.set_preedit(None);
+        }
+    }
+
+    /// `cmd` held during a composition cancels it, and the input method stays off until
+    /// `cmd` is released: otherwise the system would take the key of the shortcut to end
+    /// the composition, and the shortcut would not happen (H11.5 R3).
+    fn ime_modifiers(&mut self) {
+        if self.modifiers.super_key() {
+            if self.preedit.is_some() {
+                appearance::discard_marked_text(&self.window);
+                self.window.set_ime_allowed(false);
+                self.ime_paused = true;
+                self.set_preedit(None);
+            }
+        } else if self.ime_paused {
+            self.ime_paused = false;
+            self.window.set_ime_allowed(true);
+        }
+    }
+
+    /// Text the input method committed: to the field being edited, or to the shell.
+    fn commit_text(&mut self, text: &str) {
+        if self.renaming.is_some() {
+            self.edit_name(EditKey::Text(text));
+        } else if self.search.is_some() {
+            self.edit_search(EditKey::Text(text));
+        } else {
+            self.write_to_shell(text.as_bytes());
+        }
+    }
+
+    /// Tells the input method where the cursor of the terminal is, so its window of
+    /// candidates opens under it.
+    fn place_ime(&mut self, cursor: (usize, usize)) {
+        if self.ime_cell == Some(cursor) {
+            return;
+        }
+        self.ime_cell = Some(cursor);
+        let cell = self.renderer.cell_metrics();
+        let origin = self.renderer.grid_origin();
+        let x = origin.0 + cursor.1 as u32 * cell.width;
+        let y = origin.1 + cursor.0 as u32 * cell.height;
+        self.window.set_ime_cursor_area(
+            PhysicalPosition::new(x, y),
+            PhysicalSize::new(cell.width, cell.height),
+        );
+    }
+
     /// Opens the search of the active tab with the text it last looked for, selected,
     /// and looks for it again. With the field open, selects its text.
     fn open_search(&mut self) {
@@ -2379,15 +2478,16 @@ impl Gui {
     /// Gives the renderer the box of the search as it is now.
     fn refresh_search(&mut self) {
         let search = self.search.as_ref().map(|field| {
-            let text = field.edit.text().to_owned();
-            let count = (!text.is_empty())
+            let count = (!field.edit.text().is_empty())
                 .then(|| lock(&self.terminal).search_count())
                 .flatten();
+            let shown = compose(&field.edit, self.preedit.as_ref());
             SearchBox {
-                cursor: field.edit.cursor_chars(),
-                selected: field.edit.all_selected(),
-                text,
+                text: shown.text,
+                cursor: shown.cursor,
+                selected: shown.selected,
                 count,
+                composing: shown.composing,
             }
         });
         self.renderer.set_search_box(search);
@@ -3400,6 +3500,7 @@ impl ApplicationHandler<UserEvent> for App {
                 gui.left_option = modifiers.lalt_state() == ModifiersKeyState::Pressed;
                 gui.right_option = modifiers.ralt_state() == ModifiersKeyState::Pressed;
                 gui.peek_modifiers();
+                gui.ime_modifiers();
             }
             WindowEvent::Focused(focused) => gui.set_focused(focused),
             // The repeats of the key that holds the sidebar open do nothing.
@@ -3417,13 +3518,15 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorLeft { .. } => gui.cursor_left(),
             WindowEvent::MouseInput { state, button, .. } => gui.mouse_input(state, button),
             WindowEvent::MouseWheel { delta, .. } => gui.mouse_wheel(delta),
-            WindowEvent::Ime(Ime::Commit(text)) if gui.renaming.is_some() => {
-                gui.edit_name(EditKey::Text(&text));
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                gui.set_preedit(preedit(&text, cursor));
             }
-            WindowEvent::Ime(Ime::Commit(text)) if gui.search.is_some() => {
-                gui.edit_search(EditKey::Text(&text));
+            WindowEvent::Ime(Ime::Disabled) => gui.set_preedit(None),
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                // The composition ends with what it made.
+                gui.set_preedit(None);
+                gui.commit_text(&text);
             }
-            WindowEvent::Ime(Ime::Commit(text)) => gui.write_to_shell(text.as_bytes()),
             WindowEvent::RedrawRequested => gui.redraw(),
             _ => {}
         }
