@@ -343,6 +343,11 @@ pub(crate) struct GridRenderer {
     wanted_search: Vec<Vec<(usize, usize, bool)>>,
     /// The backgrounds of the matches of a search and of the current one.
     search_colors: (Rgb, Rgb),
+    /// The cells of the link under the pointer, as `(row, first, last)`: underlined
+    /// (H11.2). `hovered_link` is what was asked; `applied_link`, what the rows were
+    /// last built with.
+    hovered_link: Vec<(usize, usize, usize)>,
+    applied_link: Vec<(usize, usize, usize)>,
     /// The text the input method is composing, drawn at the cursor (H11.5).
     preedit: Option<Preedit>,
     /// Where it was placed when the rows were last built.
@@ -620,6 +625,8 @@ impl GridRenderer {
             applied_search: Vec::new(),
             wanted_search: Vec::new(),
             search_colors: (Rgb::from_hex(0xe0af68), Rgb::from_hex(0xff9e64)),
+            hovered_link: Vec::new(),
+            applied_link: Vec::new(),
             preedit: None,
             applied_preedit: None,
             run_edges: Vec::new(),
@@ -1090,6 +1097,7 @@ impl GridRenderer {
         self.collect_selection_rows(terminal);
         self.collect_search_rows(terminal);
         self.collect_preedit_rows(terminal);
+        self.collect_link_rows();
         self.collect_break_rows(terminal);
         let mut degrade = false;
         let mut index = 0;
@@ -1228,6 +1236,29 @@ impl GridRenderer {
             }
         }
         std::mem::swap(&mut self.applied_selection, &mut self.wanted_selection);
+    }
+
+    /// Underlines the cells of the link under the pointer, `(row, first, last)` in the
+    /// view; empty takes the underline away.
+    pub fn set_link_hover(&mut self, cells: &[(usize, usize, usize)]) {
+        if self.hovered_link != cells {
+            self.hovered_link.clear();
+            self.hovered_link.extend_from_slice(cells);
+        }
+    }
+
+    /// Adds to the rows to rebuild the ones the underline of a link left or reached.
+    fn collect_link_rows(&mut self) {
+        if self.hovered_link == self.applied_link {
+            return;
+        }
+        let rows = self.settings.rows;
+        for (row, _, _) in self.hovered_link.iter().chain(&self.applied_link) {
+            if *row < rows && !self.dirty_rows.contains(row) {
+                self.dirty_rows.push(*row);
+            }
+        }
+        self.applied_link.clone_from(&self.hovered_link);
     }
 
     /// Shows `preedit` at the cursor, or takes it away with `None`. The rows it covers
@@ -1388,7 +1419,16 @@ impl GridRenderer {
         let glyphs = self.shaped_row.get(col).copied().unwrap_or_default();
         let settings = &self.settings;
         let (default_fg, default_bg) = self.default_colors();
-        let (_, style) = self.view_cell(terminal, row, col);
+        let (_, mut style) = self.view_cell(terminal, row, col);
+        if self
+            .applied_link
+            .iter()
+            .any(|(r, first, last)| *r == row && (*first..=*last).contains(&col))
+        {
+            // The link under the pointer, underlined in the color of its text.
+            style.underline = Underline::Single;
+            style.underline_color = bamboo_term::Color::Default;
+        }
         let mut look = CellLook::new(style, default_fg, default_bg, &settings.palette);
         let selected = self
             .applied_selection
@@ -2480,6 +2520,26 @@ mod gpu_tests {
             plain.frame_after("a -> b =>\x1b[1;4H").pixels,
             breaking.frame_after("a -> b =>\x1b[1;4H").pixels
         );
+    }
+
+    // --- links (H11.2) ---
+
+    #[test]
+    fn the_link_under_the_pointer_is_underlined_and_only_its_rows_are_rebuilt() {
+        let mut harness = harness!(4, 20);
+        harness.feed("x\r\nsee https://a.io\r\ny");
+        let plain = harness.frame();
+        let mut written = harness!(4, 20);
+        let underlined = written.frame_after("x\r\nsee \x1b[4mhttps://a.io\x1b[0m\r\ny");
+        harness.grid.set_link_hover(&[(1, 4, 15)]);
+        harness.grid.reset_stats();
+        let hovered = harness.frame();
+        assert_eq!(harness.grid.stats().rows_rebuilt, 1);
+        for col in 4..=15 {
+            assert_eq!(hovered.cell(1, col), underlined.cell(1, col), "col {col}");
+        }
+        harness.grid.set_link_hover(&[]);
+        assert_eq!(harness.frame().pixels, plain.pixels);
     }
 
     // --- text being composed (H11.5) ---

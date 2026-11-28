@@ -288,6 +288,12 @@ impl Renderer {
         self.grid.set_tab_edit(edit);
     }
 
+    /// Underlines the cells of the link under the pointer, `(row, first, last)` in the
+    /// view; empty takes the underline away.
+    pub fn set_link_hover(&mut self, cells: &[(usize, usize, usize)]) {
+        self.grid.set_link_hover(cells);
+    }
+
     /// Shows the text the input method is composing at the cursor, or takes it away
     /// with `None`.
     pub fn set_preedit(&mut self, preedit: Option<crate::Preedit>) {
