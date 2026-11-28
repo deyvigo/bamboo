@@ -4,6 +4,7 @@ mod atlas;
 mod color;
 mod grid;
 mod layout;
+mod offscreen;
 mod palette;
 mod renderer;
 
@@ -15,5 +16,6 @@ pub use grid::{
 pub use layout::{
     grid_dimensions, grid_pixel_size, min_window_size, scaled_padding, tab_bar_height,
 };
+pub use offscreen::OffscreenGrid;
 pub use palette::Palette;
 pub use renderer::{BlinkStyle, GridSettings, Renderer, RendererError, surface_extent};

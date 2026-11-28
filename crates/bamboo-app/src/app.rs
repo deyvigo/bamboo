@@ -43,9 +43,11 @@ use crate::closing;
 use crate::composing::{compose, preedit};
 use crate::dialog;
 use crate::directory::{self, Inherited, Places, is_dir};
+use crate::latency::{self, Probe};
 use crate::links;
 use crate::menu::{self, MenuChoice};
 use crate::notices::Notices;
+use crate::pacing::{self, FramePacer};
 use crate::paste;
 use crate::peek::Peek;
 use crate::placement::{self, Screen};
@@ -225,6 +227,17 @@ struct Gui {
     /// The input method is off while `cmd` is held, after a composition was cancelled
     /// for a shortcut: it comes back when `cmd` is released.
     ime_paused: bool,
+    /// How long typed keys take to be seen, with `RUST_LOG=bamboo_app::latency=debug`
+    /// (H12.1).
+    latency: Probe,
+    /// When the last frame was handed to macOS, and whether a key just showed the
+    /// cursor again (H12.1, to explain slow frames).
+    last_present: Option<Instant>,
+    /// At most one frame per refresh, unless urgent (H12.1 R9).
+    pacer: FramePacer,
+    /// The window changed size: the next frame is drawn at once.
+    size_changed: bool,
+    key_showed_cursor: bool,
     /// The link under the pointer while `cmd` is held, underlined (H11.2).
     link: Option<Link>,
     /// The left button went down on a link: its release does nothing either.
@@ -482,6 +495,11 @@ impl Gui {
             preedit: None,
             ime_cell: None,
             ime_paused: false,
+            latency: Probe::default(),
+            last_present: None,
+            pacer: FramePacer::default(),
+            size_changed: false,
+            key_showed_cursor: false,
             link: None,
             link_press: false,
             bar_scroll: BarScroll::default(),
@@ -499,6 +517,7 @@ impl Gui {
             clipboard: SystemClipboard::new(),
         };
         gui.update_min_window_size();
+        gui.update_refresh();
         if let Some(session) = restored {
             gui.restore_session(session);
         }
@@ -786,6 +805,13 @@ impl Gui {
 
     /// Draws what changed in the terminal.
     fn redraw(&mut self) {
+        let started = Instant::now();
+        // The echo of a typed key, or a new size, does not wait for the refresh.
+        let urgent = self.latency.output().is_some() || self.size_changed;
+        if !self.pacer.may_draw(started, urgent) {
+            return;
+        }
+        self.size_changed = false;
         // The terminal is locked only while the instances are built, not while the
         // frame is presented, so the reader thread never waits for the display.
         let cursor = {
@@ -820,9 +846,31 @@ impl Gui {
             // The text under the pointer may have changed with the output.
             self.update_link();
         }
+        let built = Instant::now();
         self.window.pre_present_notify();
+        let output = self.latency.output();
         if !self.renderer.present() {
             self.window.request_redraw();
+            return;
+        }
+        let now = Instant::now();
+        if let Some(output) = output
+            && now.saturating_duration_since(output) >= latency::SLOW
+        {
+            latency::slow_frame(
+                self.last_present
+                    .map(|last| output.saturating_duration_since(last)),
+                self.key_showed_cursor,
+                started.saturating_duration_since(output),
+                built - started,
+                self.renderer.last_acquire(),
+                now - built,
+            );
+        }
+        self.last_present = Some(now);
+        self.pacer.presented(now);
+        if self.latency.presented(now) && self.latency.report_due() {
+            self.latency.report();
         }
     }
 
@@ -1243,6 +1291,8 @@ impl Gui {
     }
 
     fn sync_size(&mut self) {
+        self.size_changed = true;
+        self.update_refresh();
         let size = self.window.inner_size();
         self.renderer.resize(size.width, size.height);
         // Full screen has no buttons to leave room for, and the tab bar may have
@@ -1383,6 +1433,9 @@ impl Gui {
         }
         let now = Instant::now();
         let active = index == self.tabs.active_index();
+        if active {
+            self.latency.output_arrived(now);
+        }
         let mut marked = false;
         if let Some(session) = self.tabs.get_mut(index) {
             session.title_due.get_or_insert(now + TITLE_DELAY);
@@ -1635,6 +1688,7 @@ impl Gui {
     /// Before another window is shown: the name being edited is kept, the tab shown is
     /// left, and the tabs go back to their window.
     fn leave_window(&mut self) {
+        self.latency.discard();
         self.finish_rename();
         self.close_search();
         self.cancel_preedit();
@@ -1750,6 +1804,8 @@ impl Gui {
     /// (`?1004`).
     fn show_active_tab(&mut self, previous: Option<usize>) {
         self.cancel_sequence();
+        // A key waiting for its echo belongs to the tab left.
+        self.latency.discard();
         // The search belongs to the tab that was shown (H11.1 R2), and so does what was
         // being composed.
         self.close_search();
@@ -2582,7 +2638,30 @@ impl Gui {
             self.edit_search(EditKey::Text(text));
         } else {
             self.write_to_shell(text.as_bytes());
+            self.key_typed();
         }
+    }
+
+    /// A key was typed into the shell: its echo is waited for, to measure it (H12.1).
+    fn key_typed(&mut self) {
+        self.latency.key_sent(Instant::now());
+    }
+
+    /// Draws the frame that waited for its refresh, when it is due. Gives when that is.
+    fn advance_frame(&mut self) -> Option<Instant> {
+        if self.pacer.take_due(Instant::now()) {
+            self.window.request_redraw();
+        }
+        self.pacer.deadline()
+    }
+
+    /// Paces the frames to the refresh of the screen the window is on.
+    fn update_refresh(&mut self) {
+        let rate = self
+            .window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz());
+        self.pacer.set_interval(pacing::interval(rate));
     }
 
     /// Finds the link under the pointer while `cmd` is held, and underlines it with the
@@ -2862,6 +2941,7 @@ impl Gui {
         if let Some(bytes) = bamboo_input::encode(key, mods, modes) {
             self.show_what_is_typed();
             self.write_to_shell(&bytes);
+            self.key_typed();
         }
     }
 
@@ -3712,6 +3792,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) => gui.sync_size(),
+            WindowEvent::Moved(_) => gui.update_refresh(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 tracing::info!(scale_factor, "scale factor changed");
                 gui.scale_factor_changed(scale_factor);
@@ -3731,7 +3812,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if event.state == ElementState::Pressed
                     && !(event.repeat && gui.peek.holds(event.physical_key)) =>
             {
+                let off = gui.cursor_level < 1.0;
                 gui.restart_blink();
+                gui.key_showed_cursor = off;
                 gui.handle_key(&event);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
@@ -3762,6 +3845,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         if let Some(gui) = self.gui.as_ref() {
             gui.save_state();
+            gui.latency.report();
         }
     }
 
@@ -3786,6 +3870,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_sidebar_scroll(),
             gui.advance_peek(),
             gui.advance_sync(),
+            gui.advance_frame(),
         ]
         .into_iter()
         .flatten()

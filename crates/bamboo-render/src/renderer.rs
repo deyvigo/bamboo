@@ -53,6 +53,8 @@ pub struct Renderer {
     alpha_modes: Vec<wgpu::CompositeAlphaMode>,
     /// Whether `config` has been applied to the surface with a non-zero size.
     configured: bool,
+    /// How long the last `present` waited for a drawable.
+    last_acquire: std::time::Duration,
     grid: GridRenderer,
 }
 
@@ -117,6 +119,7 @@ impl Renderer {
             },
             alpha_modes: caps.alpha_modes,
             configured: false,
+            last_acquire: std::time::Duration::ZERO,
         };
         renderer.resize(width, height);
         Ok(renderer)
@@ -482,11 +485,19 @@ impl Renderer {
     /// Draws the last uploaded state and presents the frame.
     ///
     /// Returns `false` when the frame could not be presented and should be retried.
+    /// How long the last [`present`](Self::present) waited for a drawable of the window.
+    pub fn last_acquire(&self) -> std::time::Duration {
+        self.last_acquire
+    }
+
     pub fn present(&mut self) -> bool {
         if !self.configured {
             return true;
         }
-        let (frame, suboptimal) = match self.surface.get_current_texture() {
+        let acquire = std::time::Instant::now();
+        let current = self.surface.get_current_texture();
+        self.last_acquire = acquire.elapsed();
+        let (frame, suboptimal) = match current {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -566,11 +577,15 @@ mod tests {
     }
 }
 
-/// Vsync (`Fifo`) caps the drawing at one frame per display refresh, so a dump of output
-/// does not spend the GPU on frames nobody sees. Every surface must offer it; if one
-/// does not, the first mode it lists is used.
+/// `Immediate` hands each frame to the compositor at once, which shows the last one at
+/// each refresh: with vsync (`Fifo`), a frame drawn right after another waited for the
+/// next refresh, up to 16 ms more for the echo of a key (H12.1). The app paces itself to
+/// one frame per refresh. Without it, `Fifo`, which every surface must offer; failing
+/// that, the first mode listed.
 fn choose_present_mode(modes: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
-    if modes.contains(&wgpu::PresentMode::Fifo) {
+    if modes.contains(&wgpu::PresentMode::Immediate) {
+        Some(wgpu::PresentMode::Immediate)
+    } else if modes.contains(&wgpu::PresentMode::Fifo) {
         Some(wgpu::PresentMode::Fifo)
     } else {
         let first = modes.first().copied();
@@ -585,13 +600,17 @@ mod present_mode_tests {
     use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
 
     #[test]
-    fn vsync_is_chosen_even_when_it_is_not_first() {
-        assert_eq!(choose_present_mode(&[Immediate, Mailbox, Fifo]), Some(Fifo));
+    fn immediate_is_chosen_and_then_vsync() {
+        assert_eq!(
+            choose_present_mode(&[Fifo, Mailbox, Immediate]),
+            Some(Immediate)
+        );
+        assert_eq!(choose_present_mode(&[Mailbox, Fifo]), Some(Fifo));
     }
 
     #[test]
     fn without_vsync_the_first_mode_is_used() {
-        assert_eq!(choose_present_mode(&[Mailbox, Immediate]), Some(Mailbox));
+        assert_eq!(choose_present_mode(&[Mailbox]), Some(Mailbox));
         assert_eq!(choose_present_mode(&[]), None);
     }
 }

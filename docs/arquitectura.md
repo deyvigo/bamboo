@@ -60,7 +60,9 @@ App
 
 1. Eventos de winit (teclado, ratón, resize) → `bamboo-input` → acción interna o bytes al PTY. Las teclas pasan primero por `Keybinds` (tabla de atajos: usuario, defaults) y solo si no coinciden se codifican con `encode`.
 2. Bytes del PTY → `vte::Parser` (en trozos de 8 KB; el lector cede el `Terminal` a la interfaz entre trozos) → `Terminal` → marca *damage*.
-3. `RedrawRequested` (como mucho uno por vsync: la presentación es `Fifo`) → `bamboo-ui` calcula el layout → `bamboo-font` shapea las líneas dañadas → `bamboo-render` dibuja.
+3. `RedrawRequested` (como mucho uno por refresco de la pantalla, contado por Bamboo, salvo el eco de una tecla y un cambio de tamaño; la presentación es `Immediate`) → `bamboo-ui` calcula el layout → `bamboo-font` shapea las líneas dañadas → `bamboo-render` dibuja.
+
+De la tecla al frame entregado a macOS, la parte de Bamboo tarda unos pocos milisegundos; las medidas y cómo repetirlas están en [rendimiento.md](rendimiento.md) ([H12.1](specs/H12.1-latency/spec.md)).
 
 ## Principios
 

@@ -17,8 +17,7 @@ impl Palette {
     }
 
     /// The standard palette (tokyo night ANSI colors, the 6×6×6 cube and the grays), as
-    /// the configuration gives it by default. Only the tests need it here.
-    #[cfg(test)]
+    /// the configuration gives it by default, for the tests and the offscreen grid.
     pub(crate) fn standard() -> Self {
         const ANSI: [u32; 16] = [
             0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,

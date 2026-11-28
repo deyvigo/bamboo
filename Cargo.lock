@@ -164,6 +164,11 @@ dependencies = [
 [[package]]
 name = "bamboo-bench"
 version = "0.0.1"
+dependencies = [
+ "bamboo-pty",
+ "bamboo-render",
+ "bamboo-term",
+]
 
 [[package]]
 name = "bamboo-config"
