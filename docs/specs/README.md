@@ -92,6 +92,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H11.2 Enlaces | [H11.2-links](H11.2-links/spec.md) | Verificada |
 | H11.3 Restaurar estado | [H11.3-restore-state](H11.3-restore-state/spec.md) | Verificada |
 | H11.5 Texto en composición | [H11.5-ime-preedit](H11.5-ime-preedit/spec.md) | Verificada |
+| H12.1 Latencia | [H12.1-latency](H12.1-latency/spec.md) | Verificada |
 
 ### Estados
 

@@ -5,5 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+bamboo-pty = { path = "../bamboo-pty" }
+bamboo-render = { path = "../bamboo-render" }
+bamboo-term = { path = "../bamboo-term" }
+
 [lints]
 workspace = true

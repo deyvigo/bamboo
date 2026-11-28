@@ -23,6 +23,7 @@ Bamboo es un emulador de terminal escrito en Rust, pensado para ser rápido, con
 | [integracion-zsh.md](integracion-zsh.md) | Cómo Bamboo se integra con zsh y sus plugins |
 | [tipografia.md](tipografia.md) | Fuentes, fallback y ligaduras |
 | [memoria.md](memoria.md) | Presupuesto de RAM, técnicas y mediciones |
+| [rendimiento.md](rendimiento.md) | Latencia de tecleo: qué se mide, cómo y resultados |
 | [roadmap.md](roadmap.md) | Incrementos y estado |
 | [historias/](historias/) | Una historia de usuario por incremento, con demo y criterios de aceptación |
 | [specs/](specs/README.md) | Specs SDD por historia: requisitos, diseño y tareas |
