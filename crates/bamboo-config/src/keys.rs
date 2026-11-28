@@ -8,7 +8,7 @@ use std::time::Duration;
 use bamboo_input::parse_keybind;
 
 use crate::{
-    BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor, ShellIntegration,
+    BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor, SaveState, ShellIntegration,
     WorkingDirectory,
 };
 
@@ -48,7 +48,6 @@ pub(crate) struct Key {
 /// Keys of `configuracion.md` that Bamboo does not apply yet. They are accepted and ignored
 /// without a warning, so a file copied from the documentation does not fill the log.
 pub(crate) const PENDING: &[&str] = &[
-    "window-save-state",
     "tab-bar-height",
     "tab-show-close-button",
     "sidebar-position",
@@ -916,6 +915,29 @@ pub(crate) static KEYS: &[Key] = &[
             vec![match config.background_blur {
                 0 => "false".to_string(),
                 blur => blur.to_string(),
+            }]
+        },
+    },
+    Key {
+        name: "window-save-state",
+        description: "Whether the windows of the sidebar and their tabs, with their names and folders, are saved when Bamboo closes and opened again when it opens. `never` saves nothing and removes what was saved. The size and the place of the window are remembered either way.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "always or never",
+        template: "window-save-state = never",
+        apply: |config, value| {
+            config.save_state = match value {
+                "always" => SaveState::Always,
+                "never" => SaveState::Never,
+                _ => return Err(Invalid),
+            };
+            Ok(())
+        },
+        reset: |config| config.save_state = SaveState::default(),
+        show: |config| {
+            vec![match config.save_state {
+                SaveState::Always => "always".to_string(),
+                SaveState::Never => "never".to_string(),
             }]
         },
     },

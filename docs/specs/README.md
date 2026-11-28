@@ -90,6 +90,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H10.6 Control de la integración | [H10.6-shell-integration-control](H10.6-shell-integration-control/spec.md) | Verificada |
 | H11.1 Búsqueda | [H11.1-search](H11.1-search/spec.md) | Verificada |
 | H11.2 Enlaces | [H11.2-links](H11.2-links/spec.md) | Verificada |
+| H11.3 Restaurar estado | [H11.3-restore-state](H11.3-restore-state/spec.md) | Verificada |
 | H11.5 Texto en composición | [H11.5-ime-preedit](H11.5-ime-preedit/spec.md) | Verificada |
 
 ### Estados

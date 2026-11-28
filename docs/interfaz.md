@@ -58,4 +58,6 @@ Cada entrada es una **ventana** (espacio de trabajo) que agrupa sus propias pest
 
 ## Estado persistente
 
-Con `window-save-state = always`, al reabrir Bamboo se restauran ventanas, pestañas, directorios, visibilidad, lado y ancho de la barra lateral.
+Siempre se recuerdan el tamaño y el sitio de la ventana y el ancho de la barra lateral y si está replegada ([H9.6](specs/H9.6-remember-size/spec.md), [H9.9](specs/H9.9-remember-position/spec.md)), en `~/.local/state/bamboo/state.conf`.
+
+> **Hoy** ([H11.3](specs/H11.3-restore-state/spec.md)): con `window-save-state = always` en `bamboo.conf` (por defecto es `never`), al cerrar Bamboo (`cmd+q`, el botón rojo) se guardan en `~/.local/state/bamboo/session.conf` los espacios en su orden, con su nombre, el color de su icono y su pestaña activa, sus pestañas con su nombre y su carpeta, y el espacio activo. Al abrirlo se vuelven a crear y cada pestaña arranca una shell nueva en su carpeta (o donde diga `working-directory` si ya no existe); el texto y los programas que corrían no vuelven. Cerrar la última pestaña, o `never`, borra lo guardado. Un cierre forzado no guarda: se restaura lo de la vez anterior. La visibilidad de la barra es `sidebar-visible`.

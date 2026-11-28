@@ -33,6 +33,16 @@ pub enum LigaturesCursor {
     Break,
 }
 
+/// Whether the windows of the sidebar and their tabs are saved when Bamboo closes and
+/// opened again when it opens (H11.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveState {
+    Always,
+    /// Nothing is saved, and what was is removed.
+    #[default]
+    Never,
+}
+
 /// Where the shell of a new tab starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum WorkingDirectory {
@@ -173,6 +183,8 @@ pub struct Config {
     /// [`TitleFormat`](bamboo_ui::TitleFormat).
     pub tab_title_format: String,
     pub working_directory: WorkingDirectory,
+    /// `window-save-state`.
+    pub save_state: SaveState,
     pub shell_integration: ShellIntegration,
 }
 
@@ -252,6 +264,7 @@ impl Default for Config {
             tab_bar_opacity: None,
             tab_title_format: bamboo_ui::DEFAULT_TITLE_FORMAT.to_string(),
             working_directory: WorkingDirectory::Inherit,
+            save_state: SaveState::Never,
             shell_integration: ShellIntegration::Auto,
         }
     }
