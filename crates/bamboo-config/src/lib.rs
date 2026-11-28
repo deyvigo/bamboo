@@ -14,7 +14,9 @@ mod themes;
 
 pub use bamboo_input::KeybindEntry;
 pub use color::Color;
-pub use config::{BlinkStyle, Config, CursorShape, Feature, LigaturesCursor, WorkingDirectory};
+pub use config::{
+    BlinkStyle, Config, CursorShape, Feature, LigaturesCursor, ShellIntegration, WorkingDirectory,
+};
 pub use keys::{default_template, effective};
 pub use load::{
     Loaded, candidate_paths, candidate_paths_with, load, load_path_with, load_with, parse,

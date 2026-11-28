@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use bamboo_input::parse_keybind;
 
-use crate::{BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor, WorkingDirectory};
+use crate::{
+    BlinkStyle, Color, Config, CursorShape, Feature, LigaturesCursor, ShellIntegration,
+    WorkingDirectory,
+};
 
 /// Whether a change to the key reaches a running Bamboo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +58,6 @@ pub(crate) const PENDING: &[&str] = &[
     "sidebar-show-cwd",
     "shell",
     "shell-args",
-    "shell-integration",
     "macos-option-as-alt",
 ];
 
@@ -896,6 +898,34 @@ pub(crate) static KEYS: &[Key] = &[
                 WorkingDirectory::Home => "home".to_string(),
                 WorkingDirectory::Path(path) => path.display().to_string(),
             }]
+        },
+    },
+    Key {
+        name: "shell-integration",
+        description: "Whether a new session loads Bamboo's zsh integration: `auto` when the shell is named zsh, `zsh` whatever its name, `none` never. With `none` it can be loaded by hand from .zshrc with `source \"$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh\"`.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "auto, zsh or none",
+        template: "shell-integration = auto",
+        apply: |config, value| {
+            config.shell_integration = match value {
+                "auto" => ShellIntegration::Auto,
+                "zsh" => ShellIntegration::Zsh,
+                "none" => ShellIntegration::None,
+                _ => return Err(Invalid),
+            };
+            Ok(())
+        },
+        reset: |config| config.shell_integration = ShellIntegration::default(),
+        show: |config| {
+            vec![
+                match config.shell_integration {
+                    ShellIntegration::Auto => "auto",
+                    ShellIntegration::Zsh => "zsh",
+                    ShellIntegration::None => "none",
+                }
+                .to_string(),
+            ]
         },
     },
 ];

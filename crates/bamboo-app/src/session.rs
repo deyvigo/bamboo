@@ -2,12 +2,15 @@
 //! one; the window draws the one of the active tab.
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use bamboo_config::ShellIntegration;
 use bamboo_pty::{Pty, Size, SpawnOptions};
+use bamboo_shell::Injection;
 use bamboo_term::{Processor, Terminal};
 use bamboo_ui::{ProgramTitle, TitleFormat, TitleVars};
 use winit::event_loop::EventLoopProxy;
@@ -74,7 +77,7 @@ impl Session {
         let mut options = SpawnOptions::default_shell();
         options.size = pty_size(grid.0, grid.1);
         options.cwd = cwd;
-        inject(&mut options);
+        inject(&mut options, settings.shell_integration);
         let shell = shell_label(&options.program);
 
         let reader_terminal = Arc::clone(&terminal);
@@ -190,28 +193,53 @@ pub fn configure(terminal: &mut Terminal, settings: &Settings) {
     );
 }
 
-/// Makes zsh load Bamboo's integration (`docs/integracion-zsh.md`). Any other shell, or a
-/// zsh whose integration cannot be put on disk, starts as it is.
-fn inject(options: &mut SpawnOptions) {
-    if !bamboo_shell::is_zsh(&options.program) {
-        return;
-    }
+/// Puts Bamboo's integration on disk, tells the shell where it is (`BAMBOO_RESOURCES`)
+/// and makes zsh load it when `mode` says so (`docs/integracion-zsh.md`). When it cannot
+/// be put on disk, the shell starts as it is.
+fn inject(options: &mut SpawnOptions, mode: ShellIntegration) {
     let Some(resources) = bamboo_shell::resources_dir() else {
-        tracing::warn!("zsh starts without Bamboo's integration: no HOME");
+        tracing::warn!("the shell starts without Bamboo's integration: no HOME");
         return;
     };
-    let dir = match bamboo_shell::install(&resources) {
-        Ok(dir) => dir,
+    let installed = match bamboo_shell::install(&resources) {
+        Ok(_) => Some(resources.as_path()),
         Err(error) => {
-            tracing::warn!(%error, dir = ?resources, "zsh starts without Bamboo's integration");
-            return;
+            tracing::warn!(%error, dir = ?resources, "the shell starts without Bamboo's integration");
+            None
         }
     };
     let zdotdir = std::env::var_os("ZDOTDIR");
-    if let Some(injection) = bamboo_shell::zsh_env(&options.program, zdotdir, &dir) {
-        options.env.extend(injection.set);
-        options.env_remove.extend(injection.remove);
-    }
+    let injection = environment(&options.program, mode, zdotdir, installed);
+    options.env.extend(injection.set);
+    options.env_remove.extend(injection.remove);
+}
+
+/// What is added to the environment of `program`, given the `ZDOTDIR` Bamboo was started
+/// with: `BAMBOO_RESOURCES`, and the injection when `mode` asks for it. `resources` is the
+/// folder with the integration installed; `None` adds nothing.
+fn environment(
+    program: &Path,
+    mode: ShellIntegration,
+    zdotdir: Option<OsString>,
+    resources: Option<&Path>,
+) -> Injection {
+    let Some(resources) = resources else {
+        return Injection::default();
+    };
+    let injected = match mode {
+        ShellIntegration::Auto => bamboo_shell::is_zsh(program),
+        ShellIntegration::Zsh => true,
+        ShellIntegration::None => false,
+    };
+    let mut injection = if injected {
+        bamboo_shell::zsh_env(zdotdir, &resources.join("shell-integration/zsh"))
+    } else {
+        Injection::default()
+    };
+    injection
+        .set
+        .push((bamboo_shell::RESOURCES.into(), resources.into()));
+    injection
 }
 
 /// The name of the shell: its file name. It is the title of a tab until there is
@@ -246,6 +274,72 @@ mod tests {
         assert_eq!(shell_label(Path::new("/opt/homebrew/bin/fish")), "fish");
         assert_eq!(shell_label(Path::new("bash")), "bash");
         assert_eq!(shell_label(Path::new("/")), "shell");
+    }
+
+    fn names(vars: &[(OsString, OsString)]) -> Vec<&str> {
+        vars.iter()
+            .map(|(name, _)| name.to_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_mode_decides_which_shell_is_injected() {
+        let resources = Path::new("/r/bamboo");
+        for (program, mode, injected) in [
+            ("/bin/zsh", ShellIntegration::Auto, true),
+            ("/opt/homebrew/bin/zsh-5.9", ShellIntegration::Auto, false),
+            ("/bin/bash", ShellIntegration::Auto, false),
+            ("/bin/zsh", ShellIntegration::Zsh, true),
+            ("/opt/homebrew/bin/zsh-5.9", ShellIntegration::Zsh, true),
+            ("/bin/bash", ShellIntegration::Zsh, true),
+            ("/bin/zsh", ShellIntegration::None, false),
+            ("/opt/homebrew/bin/zsh-5.9", ShellIntegration::None, false),
+            ("/bin/bash", ShellIntegration::None, false),
+        ] {
+            let env = environment(Path::new(program), mode, None, Some(resources));
+            let resources_var = (
+                OsString::from(bamboo_shell::RESOURCES),
+                OsString::from("/r/bamboo"),
+            );
+            assert_eq!(env.set.last(), Some(&resources_var), "{program} {mode:?}");
+            if injected {
+                assert_eq!(
+                    env.set[0],
+                    ("ZDOTDIR".into(), "/r/bamboo/shell-integration/zsh".into()),
+                    "{program} {mode:?}"
+                );
+                assert_eq!(names(&env.set), ["ZDOTDIR", "BAMBOO_RESOURCES"]);
+                assert_eq!(env.remove, [OsString::from("BAMBOO_ZSH_ZDOTDIR")]);
+            } else {
+                assert_eq!(names(&env.set), ["BAMBOO_RESOURCES"], "{program} {mode:?}");
+                assert!(env.remove.is_empty(), "{program} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_original_zdotdir_is_kept_only_when_injected() {
+        let resources = Some(Path::new("/r/bamboo"));
+        let zsh = Path::new("/bin/zsh");
+        let injected = environment(zsh, ShellIntegration::Auto, Some("/u".into()), resources);
+        assert_eq!(
+            names(&injected.set),
+            ["ZDOTDIR", "BAMBOO_ZSH_ZDOTDIR", "BAMBOO_RESOURCES"]
+        );
+        let none = environment(zsh, ShellIntegration::None, Some("/u".into()), resources);
+        assert_eq!(names(&none.set), ["BAMBOO_RESOURCES"]);
+    }
+
+    #[test]
+    fn nothing_is_added_when_the_integration_is_not_on_disk() {
+        for mode in [
+            ShellIntegration::Auto,
+            ShellIntegration::Zsh,
+            ShellIntegration::None,
+        ] {
+            let env = environment(Path::new("/bin/zsh"), mode, None, None);
+            assert_eq!(env, Injection::default(), "{mode:?}");
+        }
     }
 
     #[test]

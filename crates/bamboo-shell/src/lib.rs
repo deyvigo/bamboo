@@ -17,6 +17,10 @@ const FILES: [(&str, &str); 2] = [(".zshenv", ZSHENV), ("bamboo.zsh", BAMBOO_ZSH
 /// Where the user's `ZDOTDIR` travels while zsh starts.
 pub const ORIGINAL_ZDOTDIR: &str = "BAMBOO_ZSH_ZDOTDIR";
 
+/// The folder of Bamboo's resources, given to every session, so `.zshrc` can load
+/// `$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh` by hand.
+pub const RESOURCES: &str = "BAMBOO_RESOURCES";
+
 /// Where Bamboo keeps its resources: `$XDG_DATA_HOME/bamboo`, or `~/.local/share/bamboo`.
 pub fn resources_dir_with(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |name: &str| env(name).filter(|value| !value.is_empty());
@@ -66,12 +70,9 @@ pub fn is_zsh(program: &Path) -> bool {
     program.file_name() == Some(OsStr::new("zsh"))
 }
 
-/// What makes `program` load the integration in `dir` when it is zsh, given the
-/// `ZDOTDIR` Bamboo was started with. `None` for any other shell.
-pub fn zsh_env(program: &Path, zdotdir: Option<OsString>, dir: &Path) -> Option<Injection> {
-    if !is_zsh(program) {
-        return None;
-    }
+/// What makes zsh load the integration in `dir`, given the `ZDOTDIR` Bamboo was started
+/// with. Whether the shell gets it is up to the caller.
+pub fn zsh_env(zdotdir: Option<OsString>, dir: &Path) -> Injection {
     let mut injection = Injection {
         set: vec![("ZDOTDIR".into(), dir.into())],
         remove: Vec::new(),
@@ -80,7 +81,7 @@ pub fn zsh_env(program: &Path, zdotdir: Option<OsString>, dir: &Path) -> Option<
         Some(value) => injection.set.push((ORIGINAL_ZDOTDIR.into(), value)),
         None => injection.remove.push(ORIGINAL_ZDOTDIR.into()),
     }
-    Some(injection)
+    injection
 }
 
 #[cfg(test)]
@@ -158,28 +159,26 @@ mod tests {
     }
 
     #[test]
-    fn only_zsh_is_injected() {
-        let dir = Path::new("/r/shell-integration/zsh");
-        for zsh in ["/bin/zsh", "/opt/homebrew/bin/zsh"] {
-            assert!(zsh_env(Path::new(zsh), None, dir).is_some(), "{zsh}");
+    fn zsh_is_told_by_its_name() {
+        for zsh in ["/bin/zsh", "/opt/homebrew/bin/zsh", "zsh"] {
+            assert!(is_zsh(Path::new(zsh)), "{zsh}");
         }
-        for other in ["/bin/bash", "/usr/local/bin/fish", "/bin/zsh5"] {
-            assert_eq!(zsh_env(Path::new(other), None, dir), None, "{other}");
+        for other in ["/bin/bash", "/usr/local/bin/fish", "/bin/zsh5", "/"] {
+            assert!(!is_zsh(Path::new(other)), "{other}");
         }
     }
 
     #[test]
     fn the_original_zdotdir_travels_apart() {
         let dir = Path::new("/r/zsh");
-        let zsh = Path::new("/bin/zsh");
         let zdotdir = ("ZDOTDIR".into(), OsString::from("/r/zsh"));
 
-        let unset = zsh_env(zsh, None, dir).unwrap();
+        let unset = zsh_env(None, dir);
         assert_eq!(unset.set, std::slice::from_ref(&zdotdir));
         assert_eq!(unset.remove, [OsString::from(ORIGINAL_ZDOTDIR)]);
 
         for value in ["/u/zdot", ""] {
-            let set = zsh_env(zsh, Some(value.into()), dir).unwrap();
+            let set = zsh_env(Some(value.into()), dir);
             assert_eq!(
                 set.set,
                 [zdotdir.clone(), (ORIGINAL_ZDOTDIR.into(), value.into())]

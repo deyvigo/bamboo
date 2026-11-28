@@ -85,6 +85,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H10.3 Directorio heredado | [H10.3-inherit-directory](H10.3-inherit-directory/spec.md) | Verificada |
 | H10.4 Actividad en la barra lateral | [H10.4-window-activity](H10.4-window-activity/spec.md) | Verificada |
 | H10.5 Navegación por prompts | [H10.5-prompt-navigation](H10.5-prompt-navigation/spec.md) | Verificada |
+| H10.6 Control de la integración | [H10.6-shell-integration-control](H10.6-shell-integration-control/spec.md) | Verificada |
 
 ### Estados
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
-use bamboo_shell::{install, zsh_env};
+use bamboo_shell::{RESOURCES, install, zsh_env};
 
 const ZSH: &str = "/bin/zsh";
 const STARTUP: [&str; 4] = [".zshenv", ".zprofile", ".zshrc", ".zlogin"];
@@ -58,6 +58,10 @@ impl Sandbox {
         self.root.join("log")
     }
 
+    fn resources(&self) -> PathBuf {
+        self.root.join("resources")
+    }
+
     /// Adds `text` at the top of a startup file of `HOME`.
     fn prepend(&self, file: &str, text: &str) {
         let path = self.home().join(file);
@@ -88,13 +92,15 @@ impl Sandbox {
             .env_clear()
             .env("HOME", self.home())
             .env("LOG", self.log())
-            .env("PATH", "/usr/bin:/bin");
+            .env("PATH", "/usr/bin:/bin")
+            // As Bamboo gives it to every session, injected or not.
+            .env(RESOURCES, self.resources());
         if let Some(value) = zdotdir {
             command.env("ZDOTDIR", value);
         }
+        let dir = install(&self.resources()).unwrap();
         if injected {
-            let dir = install(&self.root.join("resources")).unwrap();
-            let injection = zsh_env(Path::new(ZSH), zdotdir.map(OsString::from), &dir).unwrap();
+            let injection = zsh_env(zdotdir.map(OsString::from), &dir);
             for name in &injection.remove {
                 command.env_remove(name);
             }
@@ -495,7 +501,7 @@ fn nothing_is_reported_while_the_startup_files_run() {
 /// draws PROMPT_SP on a terminal. Returns all it wrote.
 fn run_in_terminal(sandbox: &Sandbox, input: &str) -> String {
     let dir = install(&sandbox.root.join("resources")).unwrap();
-    let injection = zsh_env(Path::new(ZSH), None, &dir).unwrap();
+    let injection = zsh_env(None, &dir);
     let mut command = Command::new("/usr/bin/script");
     command
         .args(["-q", "/dev/null", ZSH, "-i"])
@@ -550,4 +556,83 @@ fn the_prompt_mark_comes_after_prompt_sp_and_the_output_mark_before_the_output()
     // clears below: nothing that moves to another row.
     let between = &output[next_mark + prompt_mark.len()..next_prompt];
     assert!(!between.contains('\n'), "{between:?}");
+}
+
+/// The line a user puts in `.zshrc` to load the hooks by hand (H10.6).
+const MANUAL: &str = r#"source "$BAMBOO_RESOURCES/shell-integration/zsh/bamboo.zsh""#;
+
+/// Counts the marks of OSC 133 A and the OSC 7 in `output`.
+fn marks(output: &str) -> (usize, usize) {
+    (
+        output.matches("\x1b]133;A\x1b\\").count(),
+        output.matches("\x1b]7;").count(),
+    )
+}
+
+#[test]
+fn the_hooks_load_by_hand_without_the_injection() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("manual");
+    // A `cd` after the line: nothing is told while the startup files run.
+    sandbox.prepend(".zshrc", &format!("{MANUAL}\ncd /"));
+    let input = format!("{REPORT}\nprint -r -- $precmd_functions / $preexec_functions\n");
+    let manual = sandbox.run_with_input(false, None, &["-i"], &input);
+    assert!(
+        manual
+            .stdout
+            .contains("ZDOTDIR=<unset> ORIGINAL=<unset> INTEGRATION=1\n"),
+        "{manual:?}"
+    );
+    assert!(
+        manual.stdout.contains("_bamboo_precmd / _bamboo_preexec\n"),
+        "{manual:?}"
+    );
+    // One prompt per line typed and the last one: each has its marks.
+    assert_eq!(marks(&manual.stdout), (3, 3), "{manual:?}");
+    let first = manual.stdout.find("\x1b]133;A").unwrap();
+    assert!(!manual.stdout[..first].contains("\x1b]7;"), "{manual:?}");
+    assert_eq!(reported_directories(&manual.stdout)[0], "/");
+
+    // The same as injected, without the line.
+    let plain = Sandbox::new("manual-plain");
+    plain.prepend(".zshrc", "cd /");
+    let injected = plain.run_with_input(true, None, &["-i"], &input);
+    assert_eq!(manual.stdout, injected.stdout);
+}
+
+#[test]
+fn loading_by_hand_an_injected_shell_changes_nothing() {
+    if !has_zsh() {
+        return;
+    }
+    let input = "print -r -- $precmd_functions / $preexec_functions / $chpwd_functions\ncd /\n";
+    let sandbox = Sandbox::new("manual-injected");
+    let injected = sandbox.run_with_input(true, None, &["-i"], input);
+    sandbox.prepend(".zshrc", MANUAL);
+    let both = sandbox.run_with_input(true, None, &["-i"], input);
+    assert!(
+        both.stdout
+            .contains("_bamboo_precmd / _bamboo_preexec / _bamboo_report_pwd\n"),
+        "{both:?}"
+    );
+    assert_eq!(both, injected);
+}
+
+#[test]
+fn a_child_zsh_loads_the_hooks_by_hand() {
+    if !has_zsh() {
+        return;
+    }
+    let sandbox = Sandbox::new("manual-child");
+    sandbox.prepend(".zshrc", MANUAL);
+    let child = format!("{ZSH} -i -c {}", shell_quote(REPORT));
+    for injected in [false, true] {
+        let run = sandbox.run(injected, None, &["-i", "-c", &child]);
+        assert_eq!(
+            run.stdout, "ZDOTDIR=<unset> ORIGINAL=<unset> INTEGRATION=1\n",
+            "{injected}: {run:?}"
+        );
+    }
 }
