@@ -8,16 +8,16 @@ Desarrollo incremental: cada incremento termina con una **demo ejecutable** y un
 | 1 | [Una shell que funciona](historias/incremento-01-shell.md) | Escribir `ls` y ver la salida | Terminado |
 | 2 | [Colores y cursor](historias/incremento-02-colores-cursor.md) | `ls --color`, truecolor, cursores | Terminado |
 | 3 | [Aplicaciones a pantalla completa](historias/incremento-03-pantalla-completa.md) | `vim`, `htop`, `less` | Terminado |
-| 4 | [Configuración `.conf` básica](historias/incremento-04-config.md) | Cambiar fuente y colores en caliente | Pendiente |
-| 5 | [Tipografía y ligaduras](historias/incremento-05-tipografia.md) | `-> => != ===` ligados | Pendiente |
-| 6 | [Historial, selección y portapapeles](historias/incremento-06-historial.md) | Scroll, copiar y pegar | Pendiente |
-| 7 | [Atajos configurables](historias/incremento-07-atajos.md) | Redefinir atajos en el `.conf` | Pendiente |
-| 8 | [Pestañas](historias/incremento-08-pestanas.md) | Varias pestañas con `cmd+t` | Pendiente |
-| 9 | [Barra lateral de ventanas](historias/incremento-09-barra-lateral.md) | Ventanas a la izquierda, desplegable | Pendiente |
-| 10 | [Integración con zsh](historias/incremento-10-zsh.md) | Plugins + estado en la barra | Pendiente |
-| 11 | [Comodidades](historias/incremento-11-comodidades.md) | Búsqueda, URLs, restaurar estado | Pendiente |
-| 12 | [Rendimiento y distribución](historias/incremento-12-release.md) | `Bamboo.app` v0.1 con presupuesto de RAM | Pendiente |
-| 13 | [Divisiones de panel (opcional)](historias/incremento-13-paneles.md) | Paneles dentro de una pestaña | Opcional |
+| 4 | [Configuración `.conf` básica](historias/incremento-04-config.md) | Cambiar fuente y colores en caliente | Terminado |
+| 5 | [Tipografía y ligaduras](historias/incremento-05-tipografia.md) | `-> => != ===` ligados | Terminado |
+| 6 | [Historial, selección y portapapeles](historias/incremento-06-historial.md) | Scroll, copiar y pegar | Terminado |
+| 7 | [Atajos configurables](historias/incremento-07-atajos.md) | Redefinir atajos en el `.conf` | Falta H7.6 |
+| 8 | [Pestañas](historias/incremento-08-pestanas.md) | Varias pestañas con `cmd+t` | Falta H8.9 |
+| 9 | [Barra lateral de ventanas](historias/incremento-09-barra-lateral.md) | Ventanas a la izquierda, desplegable | Falta H9.3 |
+| 10 | [Integración con zsh](historias/incremento-10-zsh.md) | Plugins + estado en la barra | Terminado |
+| 11 | [Comodidades](historias/incremento-11-comodidades.md) | Búsqueda, URLs, restaurar estado | Falta H11.4 |
+| 12 | [Rendimiento y distribución](historias/incremento-12-release.md) | `Bamboo.app` v0.1 con presupuesto de RAM | Terminado |
+| 13 | [Divisiones de panel (opcional)](historias/incremento-13-paneles.md) | Paneles dentro de una pestaña | Terminado |
 
 ## Hitos visibles
 

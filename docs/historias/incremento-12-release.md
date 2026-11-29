@@ -20,8 +20,9 @@ Como usuario, quiero que Bamboo cumpla el presupuesto de memoria completo.
 
 ### H12.3 Instalación
 Como usuario, quiero instalar Bamboo como aplicación.
-- **CA**: `Bamboo.app` firmada, con terminfo incluido y scripts de integración dentro del paquete.
-- **Pendiente de [H12.5](../specs/H12.5-macos-window/spec.md) (R6)**: comprobar con el `.app` que abrirlo desde Spotlight, Finder u `open -a Bamboo` sin ventana abre una (evento «reopen») y con ventana la trae al frente, sin lanzar un segundo proceso. Con el binario suelto no se puede probar.
+- **CA**: `Bamboo.app` firmada, con scripts de integración dentro del paquete. Sin terminfo propio: Bamboo usa `TERM=xterm-256color`, que tienen todos los sistemas (decisión de [H12.3](../specs/H12.3-app-bundle/spec.md)).
+- **CA** (de [H12.5](../specs/H12.5-macos-window/spec.md) R6): con el `.app`, abrirlo desde Spotlight, Finder u `open -a Bamboo` sin ventana abre una (evento «reopen») y con ventana la trae al frente, sin lanzar un segundo proceso.
+- **Nota**: firma *ad hoc* hasta tener un Developer ID; sin DMG. Spec: [H12.3](../specs/H12.3-app-bundle/spec.md).
 
 ### H12.4 Diagnóstico
 Como usuario, quiero logs de diagnóstico.

@@ -2,7 +2,7 @@
 
 Historia: [incremento-12-release.md](../../historias/incremento-12-release.md#h125-comportamiento-de-ventana-en-macos)
 
-**Estado: Verificada** (R6 se comprueba en H12.3)
+**Estado: Verificada** (R6 comprobado en [H12.3](../H12.3-app-bundle/spec.md))
 
 ## Alcance
 Hoy cerrar la ventana termina Bamboo (decisión de [H0.2](../H0.2-native-window/diseno.md)): la X roja, cerrar la última pestaña o que termine la shell de la última. Como en el resto de apps de macOS, cerrar la ventana la quita y Bamboo sigue en el Dock, sin ventana y soltando su memoria gráfica; un clic en el Dock abre una ventana nueva; `cmd+q` termina. Una clave nueva, `quit-after-last-window-closed`, deja el comportamiento de hoy a quien lo prefiera.
@@ -39,7 +39,7 @@ Hoy cerrar la ventana termina Bamboo (decisión de [H0.2](../H0.2-native-window/
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
 | La X roja cierra la ventana y Bamboo sigue en el Dock; `cmd+q` termina | R1–R3, R8 | Tests de la decisión (cerrar o terminar según la clave; preguntar solo con programas en marcha). Manual: X roja, `cmd+w` en la última pestaña, `exit` en la última shell; Bamboo sigue en el Dock; `cmd+q` sin ventana termina; con un programa en marcha la X pregunta | Pasa: test de `after_close`; manual con X roja, `cmd+w`, `exit`, `cmd+q` y la pregunta con un programa en marcha |
-| Clic en el Dock sin ventanas crea una nueva | R5–R7 | Manual: clic en el Dock, `open -a` / Spotlight sobre el `target/release/bamboo` en marcha, y con la ventana minimizada | Pasa: clic en el Dock sin ventana y con ella (también minimizada). Spotlight y `open -a` (R6) no se pueden probar con el binario suelto: se comprueban en [H12.3](../../historias/incremento-12-release.md#h123-instalación) con el `.app` |
+| Clic en el Dock sin ventanas crea una nueva | R5–R7 | Manual: clic en el Dock, `open -a` / Spotlight sobre el `target/release/bamboo` en marcha, y con la ventana minimizada | Pasa: clic en el Dock sin ventana y con ella (también minimizada). Spotlight y `open -a` (R6), comprobados con el `.app` en [H12.3](../H12.3-app-bundle/spec.md): pasan. No se podían probar con el binario suelto: se comprueban en [H12.3](../../historias/incremento-12-release.md#h123-instalación) con el `.app` |
 | Sin ventanas se liberan superficie y GPU | R4 | `scripts/script-fp.sh` con ventana y sin ella; registrado en `memoria.md` | Pasa: 73/31 MB con ventana (con/sin foco), 19 MB sin ella; memoria gráfica 448 KB, `IOSurface` 0 |
 | Opción `quit-after-last-window-closed` | R9 | Test de `bamboo-config` (defecto, valores, plantilla). Manual: con `true`, la X termina | Pasa: test de la clave; manual con `true` |
 | Documentación | R10 | `configuracion.md`, `interfaz.md`, `memoria.md`, historia, tabla de specs | Hecho |
