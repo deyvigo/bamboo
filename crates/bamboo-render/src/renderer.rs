@@ -402,9 +402,14 @@ impl Renderer {
     }
 
     /// Sets how much of the blinking cursor shows, from 0 (hidden) to 1 (full size).
-    /// Nothing is uploaded.
-    pub fn set_cursor_level(&mut self, level: f32) {
-        self.grid.set_cursor_level(level);
+    /// Nothing is uploaded. Returns whether what is drawn changes, so a frame is needed.
+    pub fn set_cursor_level(&mut self, level: f32) -> bool {
+        self.grid.set_cursor_level(level)
+    }
+
+    /// The size the window surface is configured for, in physical pixels.
+    pub fn surface_size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
     }
 
     /// Chooses how the cursor blinks.
