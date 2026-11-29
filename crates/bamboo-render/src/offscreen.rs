@@ -4,7 +4,7 @@
 use bamboo_font::Font;
 use bamboo_term::Terminal;
 
-use crate::grid::GridRenderer;
+use crate::grid::{GridRenderer, PaneLayout};
 use crate::layout::{grid_pixel_size, scaled_padding};
 use crate::palette::Palette;
 use crate::{GridSettings, Rgb};
@@ -72,9 +72,36 @@ impl OffscreenGrid {
         })
     }
 
+    /// The width and the height of a cell, in physical pixels.
+    pub fn cell_size(&self) -> (u32, u32) {
+        let metrics = self.grid.cell_metrics();
+        (metrics.width, metrics.height)
+    }
+
+    /// Where the first cell of the grid starts, in physical pixels.
+    pub fn grid_origin(&self) -> (u32, u32) {
+        self.grid.grid_origin()
+    }
+
+    /// Splits the grid into these panes, `focused` the one with the focus (H13.3): each
+    /// gets its buffers, and the ones no longer listed let theirs go.
+    pub fn set_panes(&mut self, panes: &[PaneLayout], focused: u64) {
+        self.grid
+            .set_panes(&self.device, &self.queue, panes, focused);
+    }
+
     /// Builds what changed in `terminal`, draws it, and waits for the GPU to finish.
     pub fn frame(&mut self, terminal: &mut Terminal) {
-        self.grid.prepare(&self.queue, terminal);
+        self.frame_panes(terminal, &mut []);
+    }
+
+    /// Builds what changed in the terminal of each pane, the focused one and the
+    /// `others` by their id, draws them all, and waits for the GPU to finish.
+    pub fn frame_panes(&mut self, focused: &mut Terminal, others: &mut [(u64, &mut Terminal)]) {
+        for (id, terminal) in others.iter_mut() {
+            self.grid.prepare_pane(&self.queue, *id, terminal);
+        }
+        self.grid.prepare(&self.queue, focused);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

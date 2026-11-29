@@ -98,6 +98,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H12.5 Ventana en macOS | [H12.5-macos-window](H12.5-macos-window/spec.md) | Verificada |
 | H13.1 Dividir en paneles | [H13.1-split-panes](H13.1-split-panes/spec.md) | Verificada |
 | H13.2 Mover el foco y redimensionar paneles | [H13.2-pane-focus-resize](H13.2-pane-focus-resize/spec.md) | Verificada |
+| H13.3 Presupuesto de los paneles | [H13.3-pane-budget](H13.3-pane-budget/spec.md) | Verificada |
 
 ### Estados
 

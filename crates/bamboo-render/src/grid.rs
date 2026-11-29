@@ -3795,6 +3795,43 @@ mod gpu_tests {
     }
 
     #[test]
+    fn the_panes_of_a_tab_that_stops_showing_let_their_buffers_go() {
+        let mut harness = harness!(4, 20);
+        two_panes(&mut harness, 4, 10, 1);
+        assert_eq!(harness.grid.parked.len(), 1);
+        // Another tab, of three panes 3, 4 and 5: the views of 1 and 2 go (H13.3 R5).
+        let (x, y) = harness.grid.grid_origin();
+        let x = x - harness.grid.sidebar_width();
+        let width = harness.metrics.width;
+        let other: Vec<PaneLayout> = (0..3u32)
+            .map(|n| PaneLayout {
+                id: u64::from(n) + 3,
+                origin: (x + n * 6 * width, y),
+                rows: 4,
+                cols: 6,
+            })
+            .collect();
+        harness
+            .grid
+            .set_panes(&harness.device, &harness.queue, &other, 4);
+        let mut ids: Vec<u64> = harness.grid.views_mut().map(|view| view.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [3, 4, 5]);
+        // Back to a tab of one pane: only its view is left.
+        let one = PaneLayout {
+            id: 9,
+            origin: (x, y),
+            rows: 4,
+            cols: 20,
+        };
+        harness
+            .grid
+            .set_panes(&harness.device, &harness.queue, &[one], 9);
+        assert_eq!(harness.grid.pane.id, 9);
+        assert!(harness.grid.parked.is_empty());
+    }
+
+    #[test]
     fn a_gliding_pane_draws_only_the_part_it_has_reached() {
         let mut harness = harness!(4, 20);
         let mut other = two_panes(&mut harness, 4, 10, 1);

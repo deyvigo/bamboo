@@ -4,7 +4,8 @@
 //!   character goes to a terminal running `cat`; its echo is read, parsed into a
 //!   `Terminal`, and the grid is built and drawn into a texture, waiting for the GPU.
 //! - `bamboo-bench memory [--check FILE | --write FILE]`: the memory of the process with
-//!   sessions open, with a long history, and after opening and closing many (H12.2).
+//!   sessions open, with a long history, and after opening and closing many (H12.2); and
+//!   with panes drawn into a texture, when there is a GPU (H13.3).
 
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use bamboo_bench::memory::{self, PHASES};
 use bamboo_bench::summary;
 use bamboo_pty::{Pty, Size, SpawnOptions};
-use bamboo_render::OffscreenGrid;
+use bamboo_render::{OffscreenGrid, PaneLayout};
 use bamboo_term::{Processor, Terminal};
 
 #[cfg(feature = "mimalloc")]
@@ -62,18 +63,19 @@ const SETTLE: Duration = Duration::from_millis(300);
 
 /// A session as Bamboo keeps one: a terminal fed by `cat` on a PTY.
 struct Session {
-    _terminal: Arc<Mutex<(Terminal, Processor)>>,
-    _pty: Pty,
+    terminal: Arc<Mutex<(Terminal, Processor)>>,
+    pty: Pty,
 }
 
 fn open_session() -> Result<Session, String> {
-    let terminal = Arc::new(Mutex::new((
-        Terminal::new(SESSION_ROWS, SESSION_COLS),
-        Processor::new(),
-    )));
+    open_session_sized(SESSION_ROWS, SESSION_COLS)
+}
+
+fn open_session_sized(rows: usize, cols: usize) -> Result<Session, String> {
+    let terminal = Arc::new(Mutex::new((Terminal::new(rows, cols), Processor::new())));
     let reader = Arc::clone(&terminal);
     let pty = Pty::spawn(
-        &cat_options(SESSION_ROWS, SESSION_COLS),
+        &cat_options(rows, cols),
         move |bytes| {
             let mut guard = reader.lock().unwrap_or_else(PoisonError::into_inner);
             let (terminal, processor) = &mut *guard;
@@ -82,10 +84,96 @@ fn open_session() -> Result<Session, String> {
         |_| {},
     )
     .map_err(|error| format!("cannot start cat: {error}"))?;
-    Ok(Session {
-        _terminal: terminal,
-        _pty: pty,
-    })
+    Ok(Session { terminal, pty })
+}
+
+/// The rows and the columns of each pane once the window is split (H13.3).
+const PANE_ROWS: usize = SESSION_ROWS / 2;
+const PANE_COLS: usize = SESSION_COLS / 4;
+/// The panes opened next to the first one: a window split in 2 rows of 4.
+const MORE_PANES: usize = 7;
+
+/// A window of panes drawn into a texture: the first pane, with the focus, and the
+/// others, each with its session and its buffers in the renderer.
+struct PaneWindow {
+    grid: OffscreenGrid,
+    first: Session,
+    others: Vec<Session>,
+}
+
+impl PaneWindow {
+    /// One pane over the whole window, drawn. `None` without a GPU.
+    fn new() -> Result<Option<Self>, String> {
+        let Some(mut grid) = OffscreenGrid::new(SESSION_ROWS, SESSION_COLS) else {
+            return Ok(None);
+        };
+        let first = open_session()?;
+        grid.frame(&mut lock(&first.terminal).0);
+        Ok(Some(Self {
+            grid,
+            first,
+            others: Vec::new(),
+        }))
+    }
+
+    /// Splits the window into 8 panes (opening 7) or back into the first one alone
+    /// (closing them), and draws a frame.
+    fn split(&mut self, split: bool) -> Result<(), String> {
+        let (rows, cols) = if split {
+            (PANE_ROWS, PANE_COLS)
+        } else {
+            (SESSION_ROWS, SESSION_COLS)
+        };
+        self.others.clear();
+        if split {
+            for _ in 0..MORE_PANES {
+                self.others.push(open_session_sized(rows, cols)?);
+            }
+        }
+        lock(&self.first.terminal).0.resize(rows, cols);
+        self.first
+            .pty
+            .resize(Size {
+                rows: rows as u16,
+                cols: cols as u16,
+            })
+            .map_err(|error| error.to_string())?;
+        let (x, y) = self.grid.grid_origin();
+        let (width, height) = self.grid.cell_size();
+        let layouts: Vec<PaneLayout> = (0..=self.others.len())
+            .map(|index| PaneLayout {
+                id: index as u64,
+                origin: (
+                    x + (index % 4) as u32 * cols as u32 * width,
+                    y + (index / 4) as u32 * rows as u32 * height,
+                ),
+                rows,
+                cols,
+            })
+            .collect();
+        self.grid.set_panes(&layouts, 0);
+        self.frame();
+        Ok(())
+    }
+
+    fn frame(&mut self) {
+        let mut first = lock(&self.first.terminal);
+        let mut guards: Vec<_> = self
+            .others
+            .iter()
+            .map(|session| lock(&session.terminal))
+            .collect();
+        let mut others: Vec<(u64, &mut Terminal)> = guards
+            .iter_mut()
+            .enumerate()
+            .map(|(index, guard)| (index as u64 + 1, &mut guard.0))
+            .collect();
+        self.grid.frame_panes(&mut first.0, &mut others);
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn cat_options(rows: usize, cols: usize) -> SpawnOptions {
@@ -144,6 +232,11 @@ fn memory_phases() -> Result<Vec<(&'static str, f64)>, String> {
             ));
         }
         let mut words = text.split_whitespace();
+        if text.starts_with("skip") {
+            let why = words.skip(1).collect::<Vec<_>>().join(" ");
+            println!("{name:<15} skipped  {what}: {why}");
+            continue;
+        }
         let value: f64 = words
             .next()
             .and_then(|word| word.parse().ok())
@@ -154,8 +247,10 @@ fn memory_phases() -> Result<Vec<(&'static str, f64)>, String> {
         } else {
             format!(" {detail}")
         };
-        println!("{name:<12} {value:>7.2} MB  {what}{detail}");
-        values.push((name, value));
+        println!("{name:<15} {value:>7.2} MB  {what}{detail}");
+        if !memory::OWN_LIMIT_PHASES.contains(&name) {
+            values.push((name, value));
+        }
     }
     Ok(values)
 }
@@ -199,6 +294,58 @@ fn memory_phase(name: &str) -> Result<(), String> {
             (
                 after,
                 format!(" ({:+.1} % from one session)", (after / one - 1.0) * 100.0),
+            )
+        }
+        "per-pane" => {
+            let Some(mut window) = PaneWindow::new()? else {
+                println!("skip no GPU");
+                return Ok(());
+            };
+            let one = settled_mb()?;
+            window.split(true)?;
+            let all = settled_mb()?;
+            let each = (all - one) / MORE_PANES as f64;
+            if each > memory::PANE_BUDGET_MB {
+                return Err(format!(
+                    "per-pane: {each:.2} MB for each pane, over the budget of {:.0} MB",
+                    memory::PANE_BUDGET_MB
+                ));
+            }
+            (
+                each,
+                format!(" ({one:.2} MB with one pane, {all:.2} MB with 8)"),
+            )
+        }
+        "pane-open-close" => {
+            let Some(mut window) = PaneWindow::new()? else {
+                println!("skip no GPU");
+                return Ok(());
+            };
+            let one = settled_mb()?;
+            let mut rounds = Vec::new();
+            for _ in 0..3 {
+                for _ in 0..30 {
+                    window.split(true)?;
+                    window.split(false)?;
+                }
+                rounds.push(settled_mb()?);
+            }
+            let (first, last) = (rounds[0], rounds[2]);
+            if last > first * (1.0 + memory::ROUND_GROWTH) {
+                return Err(format!(
+                    "pane-open-close: {last:.2} MB after the third round, {:+.1} % over the first ({first:.2} MB)",
+                    (last / first - 1.0) * 100.0
+                ));
+            }
+            (
+                last,
+                format!(
+                    " ({one:.2} MB with one pane; rounds {:.2}, {:.2}, {:.2}: {:+.1} % from the first)",
+                    rounds[0],
+                    rounds[1],
+                    rounds[2],
+                    (last / first - 1.0) * 100.0
+                ),
             )
         }
         _ => return Err(format!("no phase `{name}`")),

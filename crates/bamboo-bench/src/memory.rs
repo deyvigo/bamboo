@@ -2,7 +2,7 @@
 //! a run is checked against.
 
 /// The phases measured, in the order they run, with what each one is.
-pub const PHASES: [(&str, &str); 5] = [
+pub const PHASES: [(&str, &str); 7] = [
     ("base", "the process without sessions"),
     ("one-session", "one session, empty history"),
     ("per-session", "each of 50 more idle sessions"),
@@ -11,7 +11,23 @@ pub const PHASES: [(&str, &str); 5] = [
         "open-close",
         "after opening and closing 100 sessions 3 times",
     ),
+    ("per-pane", "each of 7 more panes drawn, 25 x 50 (GPU)"),
+    (
+        "pane-open-close",
+        "after 3 rounds of opening and closing 7 panes 30 times (GPU)",
+    ),
 ];
+
+/// The phases that check a limit of their own instead of the baseline, and need a GPU
+/// (H13.3): their values are too small, or hold the memory of the GPU device, which is
+/// another on the CI.
+pub const OWN_LIMIT_PHASES: [&str; 2] = ["per-pane", "pane-open-close"];
+
+/// The most a pane may add, in MB (H13.3).
+pub const PANE_BUDGET_MB: f64 = 2.0;
+
+/// How much the last round of `pane-open-close` may exceed the first (H13.3).
+pub const ROUND_GROWTH: f64 = 0.10;
 
 /// How much a phase may exceed its baseline.
 pub const TOLERANCE: f64 = 0.10;
