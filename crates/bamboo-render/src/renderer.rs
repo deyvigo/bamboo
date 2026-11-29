@@ -310,6 +310,11 @@ impl Renderer {
     }
 
     /// The colors and the opacity of the bar that the configuration sets.
+    /// Whether the pointer is over the `+` that opens a tab (H8.11).
+    pub fn set_new_tab_hover(&mut self, hover: bool) {
+        self.grid.set_new_tab_hover(hover);
+    }
+
     pub fn set_tab_bar_style(&mut self, style: crate::TabBarStyle) {
         self.grid.set_tab_bar_style(style);
     }

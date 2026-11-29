@@ -43,9 +43,6 @@ const CLOSE_CELLS: f32 = 0.9;
 const CLOSE_STROKE_PT: f32 = 1.3;
 /// The side of the `+` against its button.
 const PLUS_SIZE: f32 = 0.5;
-/// The radius of the corners of the tabs and of their zone, in points: the one of the
-/// entries of the sidebar.
-const TAB_RADIUS_PT: f32 = bamboo_ui::SIDEBAR_RADIUS_PT;
 /// How long a tab takes to open, close or move to its place.
 pub(crate) const TAB_TRANSITION: Duration = Duration::from_millis(180);
 /// The room between the modifiers of a shortcut and its key, in cells.
@@ -114,7 +111,7 @@ fn search_box_shapes(
     text: (f32, f32),
     colors: BarColors,
     fill: u32,
-    scale: f32,
+    (scale, radius): (f32, f32),
     measure: &mut dyn Measure,
 ) -> Vec<Shape> {
     let pad = (SEARCH_PAD_PT * scale).round();
@@ -141,7 +138,7 @@ fn search_box_shapes(
         clip,
         fill,
         border: colors.border,
-        radius: (TAB_RADIUS_PT * scale).min(height / 2.0),
+        radius: radius.min(height / 2.0),
     })];
     let y = top + pad;
     // The count at the right, and the field in what is left of the card.
@@ -193,6 +190,8 @@ pub(super) struct TabBar {
     strip: StripOptions,
     /// The tab under the pointer, which shows its `×`.
     hover: Option<TabHover>,
+    /// The pointer is over the `+` that opens a tab.
+    new_tab_hover: bool,
     /// What the configuration sets of the bar.
     pub(super) style: TabBarStyle,
     /// The shortcut of each tab, in the order of the labels.
@@ -572,10 +571,12 @@ pub(crate) struct BarColors {
     pub border: u32,
     /// Around the zone of the tabs: the terminal, as translucent as its empty cells.
     pub outside: u32,
+    /// The border of the icons of the sidebar; 0 draws none.
+    pub icon_border: u32,
 }
 
 /// What the configuration sets of the bar; `None` follows the theme.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabBarStyle {
     /// The zone of the tabs (`tab-bar-background`).
     pub background: Option<Rgb>,
@@ -583,6 +584,41 @@ pub struct TabBarStyle {
     pub border: Option<Rgb>,
     /// How opaque the zone of the tabs is, from 0 to 1 (`tab-bar-opacity`).
     pub opacity: Option<f32>,
+    /// The radius of the corners of the boxes of both bars, in points (`bar-radius`).
+    pub radius_pt: f32,
+    /// The width of every border of both bars, in points; 0 draws none
+    /// (`bar-border-width`).
+    pub border_pt: f32,
+    /// The radius of the corners of the icons of the sidebar, in points
+    /// (`sidebar-icon-radius`).
+    pub icon_radius_pt: f32,
+    /// The border of the icons of the sidebar; `None` draws none (`sidebar-icon-border`).
+    pub icon_border: Option<Rgb>,
+}
+
+impl Default for TabBarStyle {
+    /// The look without configuration.
+    fn default() -> Self {
+        Self {
+            background: None,
+            border: None,
+            opacity: None,
+            radius_pt: bamboo_ui::SIDEBAR_RADIUS_PT,
+            border_pt: BORDER_PT,
+            icon_radius_pt: bamboo_ui::SIDEBAR_ICON_RADIUS_PT,
+            icon_border: None,
+        }
+    }
+}
+
+/// The width of the borders of the bars in pixels for `points` at `scale`: at least a
+/// pixel, unless there is no border.
+fn border_pixels(points: f32, scale: f32) -> f32 {
+    if points <= 0.0 {
+        0.0
+    } else {
+        (points * scale).round().max(1.0)
+    }
 }
 
 /// The tab under the pointer, and whether the pointer is on its `×`.
@@ -630,6 +666,7 @@ impl BarColors {
                     .unwrap_or_else(|| palette::mix(background, foreground, BORDER_TINT)),
             ),
             outside: pack_color_alpha(background, veil_alpha(opacity, false)),
+            icon_border: style.icon_border.map_or(0, pack_color),
         }
     }
 }
@@ -643,6 +680,8 @@ pub(crate) struct BarSize {
     /// From the top of a cell to the baseline of its text.
     pub baseline: f32,
     pub scale: f32,
+    /// The radius of the corners of the boxes (`bar-radius`), in pixels.
+    pub radius: f32,
 }
 
 /// A rectangle with rounded corners: its fill, and its border if not transparent.
@@ -730,6 +769,8 @@ pub(crate) struct BarContent<'a> {
     pub active: usize,
     pub edit: Option<TabEdit>,
     pub hover: Option<TabHover>,
+    /// The pointer is over the `+` that opens a tab.
+    pub new_tab_hover: bool,
     pub shortcuts: &'a [Option<String>],
     pub activity: &'a [bool],
     pub activity_color: u32,
@@ -1084,8 +1125,12 @@ fn sidebar_shapes(
             rect: [icon.x, icon.y, icon.width, icon.height],
             clip: icon_clip,
             fill: faded(pack_color(entry.icon), fade),
-            border: 0,
-            radius: sidebar.icon_radius,
+            border: if colors.icon_border == 0 {
+                0
+            } else {
+                faded(colors.icon_border, fade)
+            },
+            radius: sidebar.icon_radius.min(icon.width.min(icon.height) / 2.0),
         }));
         let letter: String = entry
             .label
@@ -1564,7 +1609,7 @@ pub(crate) fn bar_scene(
     };
     // Rounded corners like the entries of the sidebar, never more than half the tab, so
     // a tab that grows from nothing stays rounded.
-    let corner = (TAB_RADIUS_PT * scale).min(tab_height / 2.0);
+    let corner = size.radius.min(tab_height / 2.0);
     let radius_of = |tab: &Drawn| corner.min(rect_of(tab)[2] / 2.0);
     let text = text_cell(size.cell);
     let frame = TabFrame {
@@ -1686,8 +1731,14 @@ pub(crate) fn bar_scene(
                 rect: [left, tab_y, diameter, diameter],
                 clip: whole,
                 fill: colors.bar,
-                border: 0,
-                radius: (TAB_RADIUS_PT * scale).min(diameter / 2.0),
+                // Under the pointer it shows its border, like the button that opens a
+                // window in the sidebar.
+                border: if content.new_tab_hover {
+                    colors.border
+                } else {
+                    0
+                },
+                radius: size.radius.min(diameter / 2.0),
             }));
             let side = (diameter * PLUS_SIZE).round();
             shapes.push(Shape::Plus {
@@ -1800,6 +1851,14 @@ impl GridRenderer {
     /// Whether the tabs are still gliding to their places: the bar needs more frames.
     pub fn tab_bar_animating(&self) -> bool {
         self.tab_bar.animating()
+    }
+
+    /// Whether the pointer is over the `+` that opens a tab, which then shows its border.
+    pub fn set_new_tab_hover(&mut self, hover: bool) {
+        if self.tab_bar.new_tab_hover != hover {
+            self.tab_bar.new_tab_hover = hover;
+            self.tab_bar.dirty = true;
+        }
     }
 
     /// The tab under the pointer, which shows its `×`, or `None`.
@@ -1987,7 +2046,8 @@ impl GridRenderer {
     /// the window: the renderer draws them there, and the clicks find them there.
     pub fn sidebar_layout_of(&self, count: usize) -> Sidebar {
         let metrics = self.bar_cell_metrics();
-        Sidebar::layout(
+        let scale = self.settings.scale_factor as f32;
+        let mut sidebar = Sidebar::layout(
             count,
             self.tab_bar.sidebar_active,
             SidebarBar {
@@ -2000,10 +2060,14 @@ impl GridRenderer {
                     self.settings.scale_factor as f32,
                 )
                 .1,
-                scale: self.settings.scale_factor as f32,
+                scale,
             },
             self.tab_bar.sidebar_scroll,
-        )
+        );
+        // The corners the configuration sets (H8.11); where things go does not change.
+        sidebar.radius = self.tab_bar.style.radius_pt * scale;
+        sidebar.icon_radius = self.tab_bar.style.icon_radius_pt * scale;
+        sidebar
     }
 
     /// How many cells of text the label of an entry has room for at the width the
@@ -2109,6 +2173,7 @@ impl GridRenderer {
             cell: (metrics.width as f32, metrics.height as f32),
             baseline: metrics.baseline as f32,
             scale: self.settings.scale_factor as f32,
+            radius: self.tab_bar.style.radius_pt * self.settings.scale_factor as f32,
         };
         let colors = BarColors::new(
             self.settings.background,
@@ -2121,6 +2186,7 @@ impl GridRenderer {
             active: self.tab_bar.active,
             edit: self.tab_bar.edit,
             hover: self.tab_bar.hover,
+            new_tab_hover: self.tab_bar.new_tab_hover,
             shortcuts: &self.tab_bar.shortcuts,
             activity: &self.tab_bar.activity,
             activity_color: pack_color(
@@ -2192,7 +2258,7 @@ impl GridRenderer {
                 scene.text_cell,
                 colors,
                 pack_color(self.tab_bar.style.background.unwrap_or(zone)),
-                size.scale,
+                (size.scale, size.radius),
                 &mut bar_measure(&mut self.bar_font, &mut self.font, size),
             );
             scene.shapes.extend(shapes);
@@ -2408,7 +2474,7 @@ impl GridRenderer {
                     .map_or_else(|| self.atlas.layout(), |bar| bar.atlas.layout())
                     .per_row,
                 hole_radius,
-                border: (BORDER_PT * size.scale).round().max(1.0),
+                border: border_pixels(self.tab_bar.style.border_pt, size.scale),
                 bar: colors.bar,
                 active: colors.active,
                 zone_radius: scene.zone.1,
@@ -2523,6 +2589,7 @@ mod tests {
         inverse: 5,
         border: 6,
         outside: 8,
+        icon_border: 0,
     };
     const ACTIVITY: u32 = 7;
 
@@ -2600,6 +2667,7 @@ mod tests {
         cell: (10.0, 16.0),
         baseline: 12.0,
         scale: 1.0,
+        radius: 6.0,
     };
 
     fn labels(names: &[&str]) -> Vec<String> {
@@ -2615,6 +2683,7 @@ mod tests {
         active: usize,
         edit: Option<TabEdit>,
         hover: Option<TabHover>,
+        new_tab_hover: bool,
         shortcuts: Vec<Option<String>>,
         activity: Vec<bool>,
         scroll: f32,
@@ -2627,6 +2696,7 @@ mod tests {
                 active,
                 edit: None,
                 hover: None,
+                new_tab_hover: false,
                 shortcuts: shortcuts(names.len()),
                 activity: Vec::new(),
                 scroll: 0.0,
@@ -2644,6 +2714,7 @@ mod tests {
                     active: self.active,
                     edit: self.edit,
                     hover: self.hover,
+                    new_tab_hover: self.new_tab_hover,
                     shortcuts: &self.shortcuts,
                     activity: &self.activity,
                     activity_color: ACTIVITY,
@@ -2800,6 +2871,7 @@ mod tests {
                 active: 0,
                 edit: None,
                 hover: None,
+                new_tab_hover: false,
                 shortcuts: &bar.shortcuts,
                 activity: &[],
                 activity_color: ACTIVITY,
@@ -2997,6 +3069,7 @@ mod tests {
             active: 0,
             edit: None,
             hover: None,
+            new_tab_hover: false,
             shortcuts: &bar.shortcuts,
             activity: &[],
             activity_color: ACTIVITY,
@@ -3041,7 +3114,7 @@ mod tests {
             (9.0, 14.0),
             COLORS,
             0x1234_5678,
-            1.0,
+            (1.0, 6.0),
             &mut CellMeasure::test(),
         )
     }
@@ -3089,7 +3162,7 @@ mod tests {
             (9.0, 14.0),
             COLORS,
             0,
-            1.0,
+            (1.0, 6.0),
             &mut CellMeasure::test(),
         );
         let Shape::Rect(card) = &shapes[0] else {
@@ -3917,6 +3990,7 @@ mod tests {
             background: Some(Rgb::from_hex(0xff0000)),
             border: Some(Rgb::from_hex(0x00ff00)),
             opacity: Some(0.25),
+            ..TabBarStyle::default()
         };
         let translucent = BarColors::new(background, foreground, 0.5, style);
         assert_eq!(
@@ -4015,6 +4089,120 @@ mod tests {
         // The tabs go from 6 to the button at 964, a pixel of gap in: the zone is what
         // they cover, as tall as they are and with their corners of 6.
         assert_eq!(scene.zone, ([7.0, 4.0, 956.0, 28.0], 6.0));
+    }
+
+    // --- the borders of the bars (H8.11) ---
+
+    /// The square of the `+` that opens a tab.
+    fn plus_square(scene: &BarScene) -> RectShape {
+        all_rects(scene)
+            .into_iter()
+            .find(|rect| rect.rect[0] >= 963.0)
+            .expect("the square")
+    }
+
+    #[test]
+    fn the_radius_of_the_bar_reaches_the_tabs_their_zone_and_the_plus() {
+        let bar = Bar::new(&["a", "b"], 0);
+        let scene = bar.scene_in(BarSize {
+            radius: 10.0,
+            ..SIZE
+        });
+        assert_eq!(scene.zone.1, 10.0);
+        assert_eq!(scene.hole.unwrap().1, 10.0, "the active tab");
+        assert_eq!(plus_square(&scene).radius, 10.0);
+        // Never more than half the side: the tabs and the square are 28 tall.
+        let scene = bar.scene_in(BarSize {
+            radius: 40.0,
+            ..SIZE
+        });
+        assert_eq!(scene.zone.1, 14.0);
+        assert_eq!(plus_square(&scene).radius, 14.0);
+        let square = bar.scene_in(BarSize {
+            radius: 0.0,
+            ..SIZE
+        });
+        assert_eq!(plus_square(&square).radius, 0.0);
+    }
+
+    #[test]
+    fn the_plus_shows_its_border_under_the_pointer() {
+        let mut bar = Bar::new(&["a"], 0);
+        assert_eq!(plus_square(&bar.scene()).border, 0);
+        bar.new_tab_hover = true;
+        assert_eq!(plus_square(&bar.scene()).border, COLORS.border);
+    }
+
+    #[test]
+    fn the_icons_of_the_sidebar_take_their_border_and_their_radius() {
+        let mut sidebar = Sidebar::layout(
+            1,
+            0,
+            SidebarBar {
+                width: 200.0,
+                height: 600.0,
+                top: 32.0,
+                entry: 26.0,
+                scale: 1.0,
+            },
+            0.0,
+        );
+        let entries = [SidebarEntry {
+            label: "~".into(),
+            icon: SIDEBAR_ICON_COLORS[5],
+            activity: false,
+        }];
+        let icon_of = |sidebar: &Sidebar, metrics: SidebarMetrics| {
+            let shapes = sidebar_shapes(
+                sidebar,
+                &entries,
+                0,
+                None,
+                None,
+                metrics,
+                &mut CellMeasure::test(),
+            );
+            all_rects(&BarScene {
+                shapes,
+                ..BarScene::default()
+            })
+            .into_iter()
+            .find(|rect| rect.fill == pack_color(SIDEBAR_ICON_COLORS[5]))
+            .expect("the icon")
+        };
+        let plain = icon_of(&sidebar, TEST_METRICS);
+        assert_eq!((plain.border, plain.radius), (0, 4.0), "today's look");
+        sidebar.icon_radius = 30.0;
+        let bordered = icon_of(
+            &sidebar,
+            SidebarMetrics {
+                colors: BarColors {
+                    icon_border: 0xff12_3456,
+                    ..COLORS
+                },
+                ..TEST_METRICS
+            },
+        );
+        assert_eq!(bordered.border, 0xff12_3456);
+        assert_eq!(bordered.radius, 9.0, "half the icon of 18");
+    }
+
+    #[test]
+    fn the_borders_of_the_bars_are_at_least_a_pixel_unless_there_are_none() {
+        assert_eq!(border_pixels(1.0, 2.0), 2.0);
+        assert_eq!(border_pixels(0.3, 1.0), 1.0);
+        assert_eq!(border_pixels(2.5, 2.0), 5.0);
+        assert_eq!(border_pixels(0.0, 2.0), 0.0);
+        let style = TabBarStyle::default();
+        assert_eq!(
+            (
+                style.radius_pt,
+                style.border_pt,
+                style.icon_radius_pt,
+                style.icon_border
+            ),
+            (6.0, 1.0, 4.0, None)
+        );
     }
 
     #[test]

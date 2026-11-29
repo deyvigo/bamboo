@@ -366,6 +366,10 @@ impl Settings {
                 background: config.tab_bar_background.map(rgb),
                 border: config.tab_bar_border.map(rgb),
                 opacity: config.tab_bar_opacity,
+                radius_pt: config.bar_radius,
+                border_pt: config.bar_border_width,
+                icon_radius_pt: config.sidebar_icon_radius,
+                icon_border: config.sidebar_icon_border.map(rgb),
             },
             panes: PaneStyle {
                 border: config.pane_border,
@@ -1225,6 +1229,30 @@ mod tests {
     }
 
     #[test]
+    fn the_borders_of_the_bars_come_from_the_file_and_are_a_change_of_colors() {
+        let styled = settings(
+            "bar-radius = 0\nbar-border-width = 2\nsidebar-icon-radius = 8\nsidebar-icon-border = #00ff00\n",
+        );
+        assert_eq!(
+            styled.tab_bar_style,
+            TabBarStyle {
+                radius_pt: 0.0,
+                border_pt: 2.0,
+                icon_radius_pt: 8.0,
+                icon_border: Some(Rgb::from_hex(0x00ff00)),
+                ..TabBarStyle::default()
+            }
+        );
+        assert_eq!(
+            settings("").diff(&styled),
+            Changes {
+                colors: true,
+                ..Changes::default()
+            }
+        );
+    }
+
+    #[test]
     fn the_style_of_the_bar_comes_from_the_file_and_is_a_change_of_colors() {
         assert_eq!(settings("").tab_bar_style, TabBarStyle::default());
         let styled = settings("tab-bar-background = #ff0000\ntab-bar-opacity = 0.5\n");
@@ -1234,6 +1262,7 @@ mod tests {
                 background: Some(Rgb::from_hex(0xff0000)),
                 border: None,
                 opacity: Some(0.5),
+                ..TabBarStyle::default()
             }
         );
         assert_eq!(

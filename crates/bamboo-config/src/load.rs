@@ -2137,6 +2137,50 @@ mod tests {
         assert!(effective(&Config::default()).contains("# tab-activity-color =\n"));
     }
 
+    // --- bar-radius, bar-border-width, sidebar-icon-radius, sidebar-icon-border (H8.11) ---
+
+    #[test]
+    fn the_borders_of_the_bars_read_show_back_and_reset() {
+        let (config, warnings) = parse("");
+        assert!(warnings.is_empty());
+        assert_eq!(
+            (
+                config.bar_radius,
+                config.bar_border_width,
+                config.sidebar_icon_radius,
+                config.sidebar_icon_border
+            ),
+            (6.0, 1.0, 4.0, None),
+            "today's look"
+        );
+        let text = "bar-radius = 0\nbar-border-width = 2.5\nsidebar-icon-radius = 10\nsidebar-icon-border = #445566\n";
+        let (config, warnings) = parse(text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(config.bar_radius, 0.0);
+        assert_eq!(config.bar_border_width, 2.5);
+        assert_eq!(config.sidebar_icon_radius, 10.0);
+        assert_eq!(config.sidebar_icon_border, Some(Color::from_hex(0x445566)));
+        let output = effective(&config);
+        for line in text.lines() {
+            assert!(output.contains(&format!("{line}\n")), "{output}");
+        }
+        let (again, _) = parse(&output);
+        assert_eq!(again, config);
+        let (config, warnings) = parse(
+            "bar-radius = 19\nbar-border-width = -1\nsidebar-icon-radius = 13\nsidebar-icon-border = gray\n",
+        );
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert_eq!(config, Config::default());
+        let (config, _) = parse(
+            "bar-radius = 3\nbar-radius =\nsidebar-icon-border = #112233\nsidebar-icon-border =\n",
+        );
+        assert_eq!(config.bar_radius, 6.0);
+        assert_eq!(config.sidebar_icon_border, None);
+        let template = default_template();
+        assert!(template.contains("\nbar-radius = 6\n"));
+        assert!(template.contains("\n# sidebar-icon-border = #565f89\n"));
+    }
+
     // --- tab-bar-background, tab-bar-border, tab-bar-opacity (H8.8: R8) ---
 
     #[test]

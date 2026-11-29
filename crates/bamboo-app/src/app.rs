@@ -232,6 +232,10 @@ struct Gui {
     /// The pointer is on the edge of the sidebar or on a line between panes: the cursor
     /// that resizes it shows.
     on_edge: Option<CursorIcon>,
+    /// The shape of the pointer last set (H8.11 R6).
+    pointer_icon: CursorIcon,
+    /// The pointer is over the `+` that opens a tab, which shows its border.
+    new_tab_hover: bool,
     /// The lines between panes being dragged while a button is held (H13.2).
     pane_drag: Option<PaneDrag>,
     /// The terminal of the active tab, the one drawn and typed into.
@@ -539,6 +543,8 @@ impl Gui {
             last_sidebar_click: None,
             entry_drag: None,
             on_edge: None,
+            pointer_icon: CursorIcon::Default,
+            new_tab_hover: false,
             pane_drag: None,
             terminal,
             next_session: 1,
@@ -1249,10 +1255,20 @@ impl Gui {
             self.divider_under_pointer()
                 .map(|divider| resize(divider.direction()))
         };
-        if on_edge != self.on_edge {
-            self.on_edge = on_edge;
-            self.window
-                .set_cursor(on_edge.unwrap_or(CursorIcon::Default));
+        self.on_edge = on_edge;
+        self.refresh_pointer_icon();
+    }
+
+    /// Gives the pointer the shape of what is under it (H8.11 R6).
+    fn refresh_pointer_icon(&mut self) {
+        let over_pane = self.pointer_inside
+            && !self.on_sidebar()
+            && !self.on_tab_bar()
+            && self.pane_under_pointer().is_some();
+        let icon = pointer_icon(self.on_edge, self.link.is_some(), over_pane);
+        if icon != self.pointer_icon {
+            self.pointer_icon = icon;
+            self.window.set_cursor(icon);
         }
     }
 
@@ -3096,6 +3112,12 @@ impl Gui {
             Some(Hit::Close(index)) => Some(TabHover { index, close: true }),
             _ => None,
         };
+        let new_tab = on_bar && matches!(self.bar_hit(), Some(Hit::NewTab));
+        if new_tab != self.new_tab_hover {
+            self.new_tab_hover = new_tab;
+            self.renderer.set_new_tab_hover(new_tab);
+            self.window.request_redraw();
+        }
         if hover != self.bar_hover {
             self.bar_hover = hover;
             self.renderer.set_tab_hover(hover);
@@ -3404,14 +3426,8 @@ impl Gui {
         }
         self.renderer
             .set_link_hover(link.as_ref().map_or(&[][..], |link| &link.cells));
-        if self.on_edge.is_none() {
-            self.window.set_cursor(if link.is_some() {
-                CursorIcon::Pointer
-            } else {
-                CursorIcon::Default
-            });
-        }
         self.link = link;
+        self.refresh_pointer_icon();
         self.window.request_redraw();
     }
 
@@ -4251,6 +4267,17 @@ fn load_bar_font(
 }
 
 /// How long a change of the blink phase takes to show with `style`.
+/// The shape of the pointer: the one that resizes on an edge, the hand on a link, the
+/// text cursor over a pane and the arrow elsewhere (H8.11 R6).
+fn pointer_icon(edge: Option<CursorIcon>, link: bool, over_pane: bool) -> CursorIcon {
+    match edge {
+        Some(edge) => edge,
+        None if link => CursorIcon::Pointer,
+        None if over_pane => CursorIcon::Text,
+        None => CursorIcon::Default,
+    }
+}
+
 fn blink_transition(style: BlinkStyle) -> Duration {
     match style {
         BlinkStyle::Blink => Duration::ZERO,
@@ -4823,6 +4850,24 @@ mod option_tests {
             OptionAsAlt::OnlyRight
         );
         assert_eq!(winit_option_as_alt(OptionAsMeta::Both), OptionAsAlt::Both);
+    }
+
+    #[test]
+    fn the_pointer_is_the_text_cursor_over_a_pane_and_the_arrow_elsewhere() {
+        assert_eq!(pointer_icon(None, false, true), CursorIcon::Text);
+        assert_eq!(pointer_icon(None, false, false), CursorIcon::Default);
+        assert_eq!(
+            pointer_icon(None, true, true),
+            CursorIcon::Pointer,
+            "a link"
+        );
+        for over_pane in [false, true] {
+            assert_eq!(
+                pointer_icon(Some(CursorIcon::ColResize), true, over_pane),
+                CursorIcon::ColResize,
+                "an edge wins"
+            );
+        }
     }
 
     #[test]

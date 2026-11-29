@@ -56,6 +56,13 @@ Como usuario, quiero que la barra de pestañas y la barra lateral usen una fuent
 - **CA**: `bar-font-family` en el `.conf` elige otra, con recarga en caliente.
 - **CA**: los iconos que ponen los programas en el título (`✳`, `●`) no se cortan.
 
+### H8.11 Bordes de las barras
+Como usuario, quiero elegir cómo de redondeados y gruesos son los bordes de las barras y de los iconos de la barra lateral.
+- **CA**: `bar-radius`, `bar-border-width`, `sidebar-icon-radius` y `sidebar-icon-border` desde el `.conf`, con recarga en caliente; sin ellas, el aspecto de hoy.
+- **CA**: el `+` de las pestañas muestra su borde con el ratón encima, como `New Space`.
+- **CA**: sobre el contenido de un panel el puntero es el de texto.
+- **Nota**: correcciones pedidas por el usuario. Spec: [H8.11](../specs/H8.11-bar-borders/spec.md).
+
 ## Control de memoria
 - Las pestañas inactivas no mantienen buffers de render ni instancias GPU; solo su grid.
 - Cada pestaña adicional ≤ 2 MB.
