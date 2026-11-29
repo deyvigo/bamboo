@@ -92,6 +92,8 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `pane-border-width` | número de 0.5 a 8 (puntos) | `1` | Grosor del borde. Se aplica al guardar |
 | `pane-border-radius` | número de 0 a 24 (puntos) | `8` | Radio de las esquinas; `0` las deja rectas. Se aplica al guardar |
 | `pane-gap` | número de 0 a 32 (puntos) | `4` | Espacio alrededor de cada panel: el mismo entre dos paneles que hasta el borde del terminal. `window-padding-x/y` queda dentro del borde, entre él y el texto. Se aplica al guardar |
+| `bar-radius` | número de 0 a 18 | `6` | Radio de las esquinas, en puntos, de las cajas de las dos barras: las pestañas y su zona, el cuadrado del `+`, el botón `New Space`, las entradas de la barra lateral y la caja de búsqueda. Nunca pasa de la mitad del lado más corto; `0` deja las esquinas rectas ([H8.11](specs/H8.11-bar-borders/spec.md)) |
+| `bar-border-width` | número de 0 a 4 | `1` | Grosor, en puntos, de todos los bordes de las dos barras: la pestaña activa y las que tienen el ratón encima, el aro de la `×`, las entradas de la barra lateral, `New Space`, el `+` y los iconos con borde. Como mínimo un píxel; `0` los quita ([H8.11](specs/H8.11-bar-borders/spec.md)) |
 | `tab-bar-opacity` | número de 0 a 1 | la mitad de transparente que `background-opacity` | Opacidad de la zona de pestañas. Con la ventana translúcida, lo que deja ver de detrás; con la ventana opaca, cuánto de su color se pone sobre el del terminal ([H8.8](specs/H8.8-tab-bar-style/spec.md)) |
 | `tab-activity-color` | color | color 4 de la paleta | Línea bajo una pestaña en segundo plano que escribió algo desde la última vez que se vio ([H8.6](specs/H8.6-tab-activity/spec.md)), y a la derecha de la entrada de la barra lateral de una ventana oculta con alguna pestaña así ([H10.4](specs/H10.4-window-activity/spec.md)) |
 | `tab-show-close-button` | `always` \| `hover` \| `never` | `hover` | Botón de cerrar |
@@ -104,6 +106,8 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `sidebar-position` | `left` \| `right` | `left` | Lado de la barra |
 | `sidebar-visible` | booleano | `true` | Con `false`, la barra lateral no se ve ni ocupa sitio: pestañas y terminal llegan al borde izquierdo. `peek_sidebar` la sigue asomando, los atajos de ventanas funcionan igual y `toggle_sidebar` no hace nada. Se aplica al guardar, deslizándose con `sidebar-animation`; al volver a `true` recupera el ancho y si estaba replegada ([H9.8](specs/H9.8-hidden-sidebar/spec.md)) |
 | `sidebar-width` | entero | `220` | Ancho en píxeles |
+| `sidebar-icon-radius` | número de 0 a 12 | `4` | Radio de las esquinas, en puntos, del icono con la letra de cada ventana. Nunca pasa de la mitad del icono ([H8.11](specs/H8.11-bar-borders/spec.md)) |
+| `sidebar-icon-border` | color | sin borde | Borde del icono de cada ventana, del grosor de `bar-border-width` ([H8.11](specs/H8.11-bar-borders/spec.md)) |
 | `sidebar-animation` | duración | `150ms` | Lo que tarda la barra en replegarse o desplegarse (`toggle_sidebar`), de 0 a 2 s; `0` lo hace al momento. Se aplica al recargar ([H9.2](specs/H9.2-sidebar-collapse/spec.md)) |
 | `sidebar-show-cwd` | booleano | `true` | Mostrar directorio en cada entrada |
 

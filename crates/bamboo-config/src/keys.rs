@@ -716,6 +716,65 @@ pub(crate) static KEYS: &[Key] = &[
         },
     },
     Key {
+        name: "bar-radius",
+        description: "The radius of the corners of the boxes of the bars, in points: the tabs and their zone, the + of the tabs, the New Space button, the entries of the sidebar and the search box. 0 makes them square.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 18",
+        template: "bar-radius = 6",
+        apply: |config, value| {
+            config.bar_radius = number(value, 0.0..=18.0)?;
+            Ok(())
+        },
+        reset: |config| config.bar_radius = Config::default().bar_radius,
+        show: |config| vec![config.bar_radius.to_string()],
+    },
+    Key {
+        name: "bar-border-width",
+        description: "How thick every border of the bars is, in points: the active tab, the boxes under the pointer, the entries of the sidebar and the icons with a border. 0 draws none.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 4",
+        template: "bar-border-width = 1",
+        apply: |config, value| {
+            config.bar_border_width = number(value, 0.0..=4.0)?;
+            Ok(())
+        },
+        reset: |config| config.bar_border_width = Config::default().bar_border_width,
+        show: |config| vec![config.bar_border_width.to_string()],
+    },
+    Key {
+        name: "sidebar-icon-radius",
+        description: "The radius of the corners of the icon with the letter of each window in the sidebar, in points; 0 makes them square.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 12",
+        template: "sidebar-icon-radius = 4",
+        apply: |config, value| {
+            config.sidebar_icon_radius = number(value, 0.0..=12.0)?;
+            Ok(())
+        },
+        reset: |config| config.sidebar_icon_radius = Config::default().sidebar_icon_radius,
+        show: |config| vec![config.sidebar_icon_radius.to_string()],
+    },
+    Key {
+        name: "sidebar-icon-border",
+        description: "The border of the icon of each window in the sidebar, as thick as bar-border-width. Without it, the icons have no border.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# sidebar-icon-border = #565f89",
+        apply: |config, value| {
+            config.sidebar_icon_border = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.sidebar_icon_border = None,
+        show: |config| match config.sidebar_icon_border {
+            Some(color) => vec![color.to_string()],
+            None => Vec::new(),
+        },
+    },
+    Key {
         name: "tab-bar-opacity",
         description: "How opaque the zone of the tabs is: 1 is opaque and 0 is invisible. In a translucent window, it is what the window shows through it; in an opaque one, how much of its color lies over the terminal. Without it, half as transparent as background-opacity.",
         reload: Reload::Live,

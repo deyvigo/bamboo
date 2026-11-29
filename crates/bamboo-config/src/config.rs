@@ -176,6 +176,14 @@ pub struct Config {
     pub tab_bar_background: Option<Color>,
     /// The border of the active tab; `None` is a tint of the background.
     pub tab_bar_border: Option<Color>,
+    /// The radius of the corners of the boxes of the bars, in points (H8.11).
+    pub bar_radius: f32,
+    /// The width of every border of the bars, in points; 0 draws none (H8.11).
+    pub bar_border_width: f32,
+    /// The radius of the corners of the icons of the sidebar, in points (H8.11).
+    pub sidebar_icon_radius: f32,
+    /// The border of the icons of the sidebar; `None` draws none (H8.11).
+    pub sidebar_icon_border: Option<Color>,
     /// `pane-border`: whether each pane is drawn inside a rounded border (H13.1).
     pub pane_border: bool,
     /// The border of the active pane; `None` is the one of the active tab.
@@ -277,6 +285,10 @@ impl Default for Config {
             tab_activity_color: None,
             tab_bar_background: None,
             tab_bar_border: None,
+            bar_radius: 6.0,
+            bar_border_width: 1.0,
+            sidebar_icon_radius: 4.0,
+            sidebar_icon_border: None,
             pane_border: true,
             pane_border_color: None,
             pane_border_inactive_color: None,
