@@ -73,6 +73,8 @@ pub struct Settings {
     /// The colors and the opacity of the bar (`tab-bar-background`, `tab-bar-border`,
     /// `tab-bar-opacity`).
     pub tab_bar_style: TabBarStyle,
+    /// The borders and the room of the panes (H13.1).
+    pub panes: PaneStyle,
     /// The narrowest a tab gets, in cells (`tab-min-width`).
     pub tab_min_width: usize,
     /// How long the sidebar takes to fold or unfold (`sidebar-animation`).
@@ -193,6 +195,20 @@ pub fn size_after_reload(file_before: f32, file_now: f32, current: f32) -> f32 {
     }
 }
 
+/// How the panes of a tab are drawn (H13.1): their borders and the room around them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneStyle {
+    /// `pane-border`.
+    pub border: bool,
+    /// The border of the pane with the focus; `None` follows the one of the tabs.
+    pub color: Option<Rgb>,
+    /// The border of the others; `None` mixes the first with the background.
+    pub inactive: Option<Rgb>,
+    pub width_pt: f32,
+    pub radius_pt: f32,
+    pub gap_pt: f32,
+}
+
 /// What differs between two [`Settings`], so a reload touches only that.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -231,6 +247,8 @@ pub struct Changes {
     pub sidebar_animation: bool,
     /// Whether the sidebar is shown or hidden.
     pub sidebar_visible: bool,
+    /// The borders or the room of the panes.
+    pub panes: bool,
 }
 
 impl Changes {
@@ -282,6 +300,7 @@ impl Settings {
             tab_min_width: self.tab_min_width != new.tab_min_width,
             sidebar_animation: self.sidebar_animation != new.sidebar_animation,
             sidebar_visible: self.sidebar_visible != new.sidebar_visible,
+            panes: self.panes != new.panes,
         }
     }
 
@@ -347,6 +366,14 @@ impl Settings {
                 background: config.tab_bar_background.map(rgb),
                 border: config.tab_bar_border.map(rgb),
                 opacity: config.tab_bar_opacity,
+            },
+            panes: PaneStyle {
+                border: config.pane_border,
+                color: config.pane_border_color.map(rgb),
+                inactive: config.pane_border_inactive_color.map(rgb),
+                width_pt: config.pane_border_width,
+                radius_pt: config.pane_border_radius,
+                gap_pt: config.pane_gap,
             },
             tab_min_width: config.tab_min_width as usize,
             sidebar_animation: config.sidebar_animation,
@@ -850,6 +877,21 @@ mod tests {
     }
 
     #[test]
+    fn a_change_in_the_borders_of_the_panes_is_reported() {
+        let changes = settings("").diff(&settings("pane-gap = 10\n"));
+        assert_eq!(
+            changes,
+            Changes {
+                panes: true,
+                ..Changes::default()
+            }
+        );
+        let style = settings("pane-border = false\npane-border-width = 2\n").panes;
+        assert!(!style.border);
+        assert_eq!(style.width_pt, 2.0);
+    }
+
+    #[test]
     fn several_changes_are_all_reported() {
         let changes = settings("").diff(&settings(
             "font-size = 20\nwindow-padding-x = 1\nbackground = #000000\ncursor-style = bar\n\
@@ -880,6 +922,7 @@ mod tests {
                 blink_style: true,
                 opacity: true,
                 blur: true,
+                panes: false,
             }
         );
         assert!(!changes.is_empty());

@@ -176,6 +176,18 @@ pub struct Config {
     pub tab_bar_background: Option<Color>,
     /// The border of the active tab; `None` is a tint of the background.
     pub tab_bar_border: Option<Color>,
+    /// `pane-border`: whether each pane is drawn inside a rounded border (H13.1).
+    pub pane_border: bool,
+    /// The border of the active pane; `None` is the one of the active tab.
+    pub pane_border_color: Option<Color>,
+    /// The border of the other panes; `None` mixes the active one with the background.
+    pub pane_border_inactive_color: Option<Color>,
+    /// The width of the border of a pane, in points.
+    pub pane_border_width: f32,
+    /// The radius of the corners of a pane, in points.
+    pub pane_border_radius: f32,
+    /// The room around each pane, in points: between two panes and to the edges.
+    pub pane_gap: f32,
     /// How opaque the zone of the tabs is, from 0 to 1; `None` follows
     /// `background-opacity`.
     pub tab_bar_opacity: Option<f32>,
@@ -265,6 +277,12 @@ impl Default for Config {
             tab_activity_color: None,
             tab_bar_background: None,
             tab_bar_border: None,
+            pane_border: true,
+            pane_border_color: None,
+            pane_border_inactive_color: None,
+            pane_border_width: 1.0,
+            pane_border_radius: 8.0,
+            pane_gap: 4.0,
             tab_bar_opacity: None,
             tab_title_format: bamboo_ui::DEFAULT_TITLE_FORMAT.to_string(),
             working_directory: WorkingDirectory::Inherit,

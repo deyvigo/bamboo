@@ -6,7 +6,10 @@ use crate::atlas::{BLANK_SLOT, COLOR_BIT, ColorAtlas, GlyphAtlas};
 use crate::layout::scaled_padding;
 use crate::palette::{self, Palette};
 
+mod frames;
 mod tab_bar;
+use frames::Frames;
+pub use frames::PaneFrame;
 use tab_bar::{BarFont, BarGpu, TabBar};
 pub use tab_bar::{
     SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TEXT_SCALE as BAR_TEXT_SCALE, TabBarStyle,
@@ -20,17 +23,6 @@ pub(crate) const INSTANCE_SIZE: usize = 20;
 pub(crate) const NOTICE_MAX_CELLS: usize = 32;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
 const UNIFORM_SIZE: usize = 40;
-
-/// What is drawn with each uniform block. Only the grid now: the tab bar has a pipeline
-/// of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layer {
-    Grid = 0,
-}
-
-impl Layer {
-    const COUNT: u64 = 1;
-}
 
 /// The height of the line of activity under a tab, in points.
 const ACTIVITY_LINE_PT: f64 = 2.0;
@@ -309,15 +301,15 @@ pub(crate) struct GridRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
-    /// The uniform blocks, one per [`Layer`], each at a multiple of `uniform_stride`.
+    /// The uniform blocks, one per pane, each at a multiple of `uniform_stride`.
     uniform_buffer: wgpu::Buffer,
     uniform_stride: u32,
-    instance_buffer: wgpu::Buffer,
+    /// The blocks `uniform_buffer` holds.
+    uniform_capacity: u32,
     surface_size: (u32, u32),
     padding: (u32, u32),
     /// Rows to rebuild in the current frame, reused to avoid allocating.
     dirty_rows: Vec<usize>,
-    row_bytes: Vec<u8>,
     /// What each cell of the row being built shows, after shaping it.
     shaped_row: Vec<CellGlyphs>,
     /// Scratch for [`GridRenderer::shape_row`]: the chars of one run and what they shape to.
@@ -328,54 +320,11 @@ pub(crate) struct GridRenderer {
     run_wide: Vec<usize>,
     /// The cursor breaks the ligature it is over (`font-ligatures-cursor = break`).
     break_at_cursor: bool,
-    /// Cells where a ligature breaks besides the cursor, for example the edge of a
-    /// selection.
-    external_breaks: Vec<(usize, usize)>,
-    /// The selected columns of each row, both included, as the rows were last built.
-    /// Empty when nothing is selected.
-    applied_selection: Vec<Option<(usize, usize)>>,
-    /// The same, as the terminal has it now; reused from frame to frame.
-    wanted_selection: Vec<Option<(usize, usize)>>,
-    /// The matches of a search in each row: the columns of each, both included, and
-    /// whether it is the current one, as the rows were last built. Empty without a search.
-    applied_search: Vec<Vec<(usize, usize, bool)>>,
-    /// The same, as the terminal has it now; reused from frame to frame.
-    wanted_search: Vec<Vec<(usize, usize, bool)>>,
     /// The backgrounds of the matches of a search and of the current one.
     search_colors: (Rgb, Rgb),
-    /// The cells of the link under the pointer, as `(row, first, last)`: underlined
-    /// (H11.2). `hovered_link` is what was asked; `applied_link`, what the rows were
-    /// last built with.
-    hovered_link: Vec<(usize, usize, usize)>,
-    applied_link: Vec<(usize, usize, usize)>,
-    /// The text the input method is composing, drawn at the cursor (H11.5).
-    preedit: Option<Preedit>,
-    /// Where it was placed when the rows were last built.
-    applied_preedit: Option<PreeditCells>,
     /// Cells of the row being shaped that have a selection edge on their left.
     run_edges: Vec<usize>,
-    /// The cells `(row, col)` where a ligature is broken in the rows as they were last
-    /// built, sorted.
-    applied_breaks: Vec<(usize, usize)>,
-    /// Rebuild every row on the next frame, for example after the atlas changed.
-    force_all: bool,
-    /// DECSCNM is on: the default text and background colors are drawn swapped.
-    reversed: bool,
-    /// The cells and the cursor keep what they show: the program is in the middle of a
-    /// synchronized update (`?2026`).
-    held: bool,
     cursor_state: CursorState,
-    /// The cell under the cursor, drawn over the grid: the full-size instance and, with
-    /// the expand style, one per animation step.
-    cursor_buffer: wgpu::Buffer,
-    /// What `cursor_buffer` was built for, to rewrite it only when that changes.
-    cursor_key: Option<CursorKey>,
-    /// Instances of the full-size cursor to draw: 2 over a wide character, else 1.
-    cursor_instances: u32,
-    /// The terminal shows the cursor (not hidden with `?25l`) as of the last `prepare`.
-    cursor_visible: bool,
-    /// The terminal asked for a blinking cursor as of the last `prepare`.
-    cursor_blinks: bool,
     blink_style: BlinkStyle,
     /// The text of the notice at the bottom right, if there is one.
     notice: Option<String>,
@@ -392,11 +341,152 @@ pub(crate) struct GridRenderer {
     /// does not follow the one of the terminal. Without one the bar uses the terminal's.
     bar_font: Option<BarFont>,
     bar_gpu: BarGpu,
+    /// The borders of the panes (H13.1).
+    frames: Frames,
     #[cfg(test)]
     stats: PrepareStats,
     /// Times the atlas was created again, as a font or scale change does.
     #[cfg(test)]
     atlas_rebuilds: usize,
+    /// The pane drawn with the focus, whose fields the code that prepares a terminal
+    /// uses (H13.1). Its rows and columns are the ones of `settings`.
+    pane: PaneView,
+    /// The other panes of the tab shown, each with its own buffers.
+    parked: Vec<PaneView>,
+}
+
+/// What the renderer keeps of one terminal drawn: its buffers and what its rows were last
+/// built with (H13.1). One per pane of the tab shown.
+pub(crate) struct PaneView {
+    /// Which pane, as the application numbers them; [`UNASSIGNED`] until it says.
+    id: u64,
+    /// Where its first cell starts, in physical pixels; `None` is the place of the only
+    /// grid, below the tab bar and inside the padding.
+    origin: Option<(u32, u32)>,
+    /// Its rows and columns while it is parked; the one with the focus has them in the
+    /// settings of the renderer.
+    size: (usize, usize),
+    /// Its uniform block, a multiple of `uniform_stride` into the buffer.
+    slot: u32,
+    /// Where its cells may be drawn while panes glide to their places: x from the edge
+    /// of the sidebar, y, width and height in pixels. `None` draws them all.
+    clip: Option<[f32; 4]>,
+    /// It has the focus of the tab: its cursor is drawn as the window's focus says, and
+    /// the others' as an outline.
+    active: bool,
+    instance_buffer: wgpu::Buffer,
+    row_bytes: Vec<u8>,
+    /// Cells where a ligature breaks besides the cursor, for example the edge of a
+    /// selection.
+    external_breaks: Vec<(usize, usize)>,
+    /// The selected columns of each row, both included, as the rows were last built.
+    /// Empty when nothing is selected.
+    applied_selection: Vec<Option<(usize, usize)>>,
+    /// The same, as the terminal has it now; reused from frame to frame.
+    wanted_selection: Vec<Option<(usize, usize)>>,
+    /// The matches of a search in each row: the columns of each, both included, and
+    /// whether it is the current one, as the rows were last built. Empty without a search.
+    applied_search: Vec<Vec<(usize, usize, bool)>>,
+    /// The same, as the terminal has it now; reused from frame to frame.
+    wanted_search: Vec<Vec<(usize, usize, bool)>>,
+    /// The cells of the link under the pointer, as `(row, first, last)`: underlined
+    /// (H11.2). `hovered_link` is what was asked; `applied_link`, what the rows were
+    /// last built with.
+    hovered_link: Vec<(usize, usize, usize)>,
+    applied_link: Vec<(usize, usize, usize)>,
+    /// The text the input method is composing, drawn at the cursor (H11.5).
+    preedit: Option<Preedit>,
+    /// Where it was placed when the rows were last built.
+    applied_preedit: Option<PreeditCells>,
+    /// The cells `(row, col)` where a ligature is broken in the rows as they were last
+    /// built, sorted.
+    applied_breaks: Vec<(usize, usize)>,
+    /// Rebuild every row on the next frame, for example after the atlas changed.
+    force_all: bool,
+    /// DECSCNM is on: the default text and background colors are drawn swapped.
+    reversed: bool,
+    /// The cells and the cursor keep what they show: the program is in the middle of a
+    /// synchronized update (`?2026`).
+    held: bool,
+    /// The cell under the cursor, drawn over the grid: the full-size instance and, with
+    /// the expand style, one per animation step.
+    cursor_buffer: wgpu::Buffer,
+    /// What `cursor_buffer` was built for, to rewrite it only when that changes.
+    cursor_key: Option<CursorKey>,
+    /// Instances of the full-size cursor to draw: 2 over a wide character, else 1.
+    cursor_instances: u32,
+    /// The terminal shows the cursor (not hidden with `?25l`) as of the last `prepare`.
+    cursor_visible: bool,
+    /// The terminal asked for a blinking cursor as of the last `prepare`.
+    cursor_blinks: bool,
+}
+
+/// Where a pane is drawn: where its first cell starts, in physical pixels from the left
+/// edge of the terminal (the right one of the sidebar) and from the top of the window,
+/// and its size in cells (H13.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneLayout {
+    pub id: u64,
+    pub origin: (u32, u32),
+    pub rows: usize,
+    pub cols: usize,
+}
+
+/// The id of a view not given to a pane yet.
+pub(crate) const UNASSIGNED: u64 = u64::MAX;
+
+impl PaneView {
+    fn new(device: &wgpu::Device, rows: usize, cols: usize) -> Self {
+        Self {
+            id: UNASSIGNED,
+            origin: None,
+            size: (rows, cols),
+            slot: 0,
+            clip: None,
+            active: true,
+            instance_buffer: instance_buffer(device, rows, cols),
+            row_bytes: vec![0; cols * INSTANCE_SIZE],
+            external_breaks: Vec::new(),
+            applied_selection: Vec::new(),
+            wanted_selection: Vec::new(),
+            applied_search: Vec::new(),
+            wanted_search: Vec::new(),
+            hovered_link: Vec::new(),
+            applied_link: Vec::new(),
+            preedit: None,
+            applied_preedit: None,
+            applied_breaks: Vec::new(),
+            force_all: true,
+            reversed: false,
+            held: false,
+            cursor_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cursor instance"),
+                size: (CURSOR_STEPS as usize * INSTANCE_SIZE) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            cursor_key: None,
+            cursor_instances: 1,
+            cursor_visible: true,
+            cursor_blinks: true,
+        }
+    }
+
+    /// Rebuilds its rows and its cursor on the next frame.
+    fn invalidate(&mut self) {
+        self.force_all = true;
+        self.cursor_key = None;
+    }
+}
+
+/// The instances of a grid of `rows` × `cols` cells.
+fn instance_buffer(device: &wgpu::Device, rows: usize, cols: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("cell instances"),
+        size: (rows.max(1) * cols.max(1) * INSTANCE_SIZE) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Text the input method is composing (a dead key, a word of Japanese), not yet sent to
@@ -505,24 +595,10 @@ impl GridRenderer {
         let uniform_stride = uniform_stride(device.limits().min_uniform_buffer_offset_alignment);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grid uniforms"),
-            size: u64::from(uniform_stride) * Layer::COUNT,
+            size: u64::from(uniform_stride),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cell instances"),
-            size: (settings.rows * settings.cols * INSTANCE_SIZE) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let cursor_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cursor instance"),
-            size: (CURSOR_STEPS as usize * INSTANCE_SIZE) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("grid bindings"),
             entries: &[
@@ -612,26 +688,17 @@ impl GridRenderer {
         });
 
         let renderer = Self {
-            row_bytes: vec![0; settings.cols * INSTANCE_SIZE],
             shaped_row: Vec::new(),
             run_chars: Vec::new(),
             run_glyphs: Vec::new(),
             run_breaks: Vec::new(),
             run_wide: Vec::new(),
             break_at_cursor: false,
-            external_breaks: Vec::new(),
-            applied_selection: Vec::new(),
-            wanted_selection: Vec::new(),
-            applied_search: Vec::new(),
-            wanted_search: Vec::new(),
             search_colors: (Rgb::from_hex(0xe0af68), Rgb::from_hex(0xff9e64)),
-            hovered_link: Vec::new(),
-            applied_link: Vec::new(),
-            preedit: None,
-            applied_preedit: None,
             run_edges: Vec::new(),
-            applied_breaks: Vec::new(),
             dirty_rows: Vec::with_capacity(settings.rows),
+            pane: PaneView::new(device, settings.rows, settings.cols),
+            parked: Vec::new(),
             settings,
             font,
             atlas,
@@ -643,21 +710,13 @@ impl GridRenderer {
             bind_group,
             uniform_buffer,
             uniform_stride,
-            instance_buffer,
+            uniform_capacity: 1,
             surface_size,
             padding,
-            force_all: true,
-            reversed: false,
-            held: false,
             cursor_state: CursorState {
                 focused: true,
                 level: 1.0,
             },
-            cursor_buffer,
-            cursor_key: None,
-            cursor_instances: 1,
-            cursor_visible: true,
-            cursor_blinks: true,
             blink_style: BlinkStyle::Blink,
             notice: None,
             notice_dirty: false,
@@ -666,6 +725,7 @@ impl GridRenderer {
             tab_bar: TabBar::default(),
             bar_font: None,
             bar_gpu: BarGpu::new(device, format),
+            frames: Frames::new(device, format),
             #[cfg(test)]
             stats: PrepareStats::default(),
             #[cfg(test)]
@@ -716,7 +776,12 @@ impl GridRenderer {
 
     /// The default text and background colors as they are drawn: swapped under DECSCNM.
     fn default_colors(&self) -> (Rgb, Rgb) {
-        if self.reversed {
+        self.colors_of(self.pane.reversed)
+    }
+
+    /// The default text and background colors of a pane, `reversed` or not.
+    fn colors_of(&self, reversed: bool) -> (Rgb, Rgb) {
+        if reversed {
             (self.settings.background, self.settings.foreground)
         } else {
             (self.settings.foreground, self.settings.background)
@@ -734,7 +799,7 @@ impl GridRenderer {
     /// would be more opaque than the bar. Under a reversed screen the window color is not
     /// the drawn one, so the veil stays.
     fn veil_alpha(&self) -> u8 {
-        veil_alpha(self.settings.opacity, self.reversed)
+        veil_alpha(self.settings.opacity, self.pane.reversed)
     }
 
     /// The color the frame is cleared with: the default background, premultiplied by its
@@ -753,14 +818,13 @@ impl GridRenderer {
     /// Changes the opacity of the default background and rebuilds every row on the next
     /// frame. The atlas keeps its glyphs.
     pub fn set_opacity(&mut self, opacity: f32) {
-        let unchanged = veil_alpha(opacity, self.reversed) == self.veil_alpha();
+        let unchanged = veil_alpha(opacity, self.pane.reversed) == self.veil_alpha();
         self.settings.opacity = opacity;
         if unchanged {
             return;
         }
-        self.force_all = true;
+        self.invalidate_all();
         // The cursor instance holds the background of its cell.
-        self.cursor_key = None;
     }
 
     /// The height of the tab bar in physical pixels: the one of the settings, but never
@@ -776,43 +840,248 @@ impl GridRenderer {
     /// Where the first cell of the grid starts, in physical pixels: below the tab bar and
     /// inside the padding.
     pub fn grid_origin(&self) -> (u32, u32) {
+        self.origin_of(&self.pane)
+    }
+
+    /// Where the grid of `view` starts in the window: its origin is counted from the
+    /// edge of the sidebar, so it glides with it.
+    fn origin_of(&self, view: &PaneView) -> (u32, u32) {
+        match view.origin {
+            Some((x, y)) => (self.sidebar_width() + x, y),
+            None => self.only_origin(),
+        }
+    }
+
+    /// Where the grid starts when there is only one and the application did not place it.
+    fn only_origin(&self) -> (u32, u32) {
         (
             self.sidebar_width() + self.padding.0,
             self.padding.1 + self.tab_bar_height(),
         )
     }
 
-    /// Writes the uniform block of each [`Layer`].
+    /// Every pane drawn: the one with the focus first.
+    fn views_mut(&mut self) -> impl Iterator<Item = &mut PaneView> {
+        std::iter::once(&mut self.pane).chain(self.parked.iter_mut())
+    }
+
+    /// Rebuilds every row and cursor of every pane on the next frame: the font, the
+    /// colors or the terminals drawn changed.
+    fn invalidate_all(&mut self) {
+        self.views_mut().for_each(PaneView::invalidate);
+    }
+
+    /// Writes the uniform block of each pane: where its grid starts and its background.
     fn write_uniforms(&self, queue: &wgpu::Queue) {
         let metrics = self.font.cell_metrics();
         let cell = (metrics.width, metrics.height);
-        let block = |quad: (u32, u32), origin: (u32, u32)| {
-            uniform_bytes(
+        let mut bytes = vec![0u8; self.uniform_stride as usize * self.uniform_capacity as usize];
+        for view in std::iter::once(&self.pane).chain(&self.parked) {
+            let block = uniform_bytes(
                 self.surface_size,
-                quad,
-                origin,
+                cell,
+                self.origin_of(view),
                 self.atlas.layout().per_row,
                 metrics.baseline,
                 pack_color(self.settings.cursor),
-                pack_color(self.background()),
-            )
-        };
-        let blocks = [(Layer::Grid, block(cell, self.grid_origin()))];
-        let mut bytes = vec![0u8; self.uniform_stride as usize * Layer::COUNT as usize];
-        for (layer, block) in blocks {
-            let offset = self.layer_offset(layer) as usize;
+                pack_color(self.colors_of(view.reversed).1),
+            );
+            let offset = self.slot_offset(view) as usize;
             bytes[offset..offset + UNIFORM_SIZE].copy_from_slice(&block);
         }
         queue.write_buffer(&self.uniform_buffer, 0, &bytes);
     }
 
-    /// The dynamic offset of the uniform block of `layer`.
-    fn layer_offset(&self, layer: Layer) -> u32 {
-        layer as u32 * self.uniform_stride
+    /// The dynamic offset of the uniform block of `view`.
+    fn slot_offset(&self, view: &PaneView) -> u32 {
+        view.slot * self.uniform_stride
+    }
+
+    /// Makes the pane drawn with the focus the parked one at `index`, and parks the one
+    /// that had it, each with its rows and columns.
+    fn swap_focus(&mut self, index: usize) {
+        let size = (self.settings.rows, self.settings.cols);
+        std::mem::swap(&mut self.pane, &mut self.parked[index]);
+        self.parked[index].size = size;
+        (self.settings.rows, self.settings.cols) = self.pane.size;
+    }
+
+    /// Places the panes of the tab shown (H13.1): where each grid starts and its size.
+    /// `focused` is the one typed into, which gets the link, the composed text, the
+    /// notice and the cursor that follows the focus of the window. A pane not seen before
+    /// gets buffers of its own; one not listed loses them. Each terminal must have its
+    /// size before it is prepared.
+    pub fn set_panes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        panes: &[PaneLayout],
+        focused: u64,
+    ) {
+        if panes.is_empty() {
+            return;
+        }
+        let had_focus = self.pane.id;
+        // The pane with the focus goes into `pane`.
+        if self.pane.id != focused {
+            if let Some(index) = self.parked.iter().position(|view| view.id == focused) {
+                self.swap_focus(index);
+            } else if self.pane.id == UNASSIGNED {
+                self.pane.id = focused;
+            } else {
+                let spec = panes.iter().find(|pane| pane.id == focused);
+                let (rows, cols) = spec.map_or((1, 1), |pane| (pane.rows, pane.cols));
+                let mut view = PaneView::new(device, rows, cols);
+                view.id = focused;
+                self.parked.push(view);
+                let index = self.parked.len() - 1;
+                self.swap_focus(index);
+            }
+        }
+        // The others: kept, made or let go.
+        self.parked.retain(|view| {
+            panes
+                .iter()
+                .any(|pane| pane.id == view.id && view.id != focused)
+        });
+        for pane in panes.iter().filter(|pane| pane.id != focused) {
+            if !self.parked.iter().any(|view| view.id == pane.id) {
+                let mut view = PaneView::new(device, pane.rows, pane.cols);
+                view.id = pane.id;
+                self.parked.push(view);
+            }
+        }
+        // Each in its place and with its size, the focused one's in the settings.
+        for (slot, pane) in panes.iter().enumerate() {
+            let slot = slot as u32;
+            if pane.id == focused {
+                self.resize_grid(device, pane.rows, pane.cols);
+                self.pane.origin = Some(pane.origin);
+                self.pane.slot = slot;
+                self.pane.active = true;
+            } else if let Some(view) = self.parked.iter_mut().find(|view| view.id == pane.id) {
+                if view.size != (pane.rows, pane.cols) {
+                    view.size = (pane.rows, pane.cols);
+                    view.instance_buffer = instance_buffer(device, pane.rows, pane.cols);
+                    view.row_bytes = vec![0; pane.cols * INSTANCE_SIZE];
+                    view.invalidate();
+                }
+                view.origin = Some(pane.origin);
+                view.slot = slot;
+                if view.active {
+                    // It lost the focus: what only the focused one shows goes away.
+                    view.active = false;
+                    view.hovered_link.clear();
+                    view.preedit = None;
+                    view.external_breaks.clear();
+                    view.cursor_key = None;
+                }
+            }
+        }
+        if had_focus != focused {
+            self.pane.cursor_key = None;
+            self.notice_dirty = true;
+        }
+        let needed = panes.len() as u32;
+        if needed > self.uniform_capacity {
+            self.uniform_capacity = needed.next_power_of_two();
+            self.uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grid uniforms"),
+                size: u64::from(self.uniform_stride) * u64::from(self.uniform_capacity),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.bind_group = Self::create_bind_group(
+                device,
+                &self.bind_group_layout,
+                &self.uniform_buffer,
+                &self.atlas,
+                &self.color_atlas,
+            );
+        }
+        self.write_uniforms(queue);
+    }
+
+    /// Uploads what changed in the terminal of the pane `id` that has no focus: its
+    /// cells and its cursor. The terminal must have the size given in
+    /// [`Self::set_panes`]. The pane with the focus is prepared with [`Self::prepare`].
+    pub fn prepare_pane(&mut self, queue: &wgpu::Queue, id: u64, terminal: &mut Terminal) {
+        let Some(index) = self.parked.iter().position(|view| view.id == id) else {
+            return;
+        };
+        if (terminal.rows(), terminal.cols()) != self.parked[index].size {
+            return;
+        }
+        self.swap_focus(index);
+        if terminal.reverse_screen() != self.pane.reversed {
+            self.pane.reversed = terminal.reverse_screen();
+            self.pane.force_all = true;
+            self.write_uniforms(queue);
+        }
+        if !self.pane.held || self.pane.force_all {
+            self.prepare_cells(queue, terminal);
+        }
+        self.swap_focus(index);
+    }
+
+    /// The colors of the borders of the panes: `active` for the one with the focus, or
+    /// the border of the active tab; `inactive` for the others, or the first mixed with
+    /// the background (40 %).
+    pub fn pane_border_colors(&self, active: Option<Rgb>, inactive: Option<Rgb>) -> (Rgb, Rgb) {
+        let background = self.settings.background;
+        let active = active
+            .or(self.tab_bar.style.border)
+            .unwrap_or_else(|| palette::mix(background, self.settings.foreground, 102));
+        let inactive = inactive.unwrap_or_else(|| palette::mix(background, active, 102));
+        (active, inactive)
+    }
+
+    /// Draws the cells of each pane listed only inside its rectangle (x from the edge of
+    /// the sidebar, y, width, height), while the panes glide; the others, and all with
+    /// none listed, are drawn whole.
+    pub fn set_pane_clips(&mut self, clips: &[(u64, [f32; 4])]) {
+        for view in self.views_mut() {
+            view.clip = clips
+                .iter()
+                .find(|(id, _)| *id == view.id)
+                .map(|(_, rect)| *rect);
+        }
+    }
+
+    /// The part of the window where the cells of `view` are drawn, as a scissor
+    /// rectangle inside the surface; `None` when nothing of it shows.
+    fn scissor_of(&self, view: &PaneView) -> Option<(u32, u32, u32, u32)> {
+        let (width, height) = self.surface_size;
+        let Some([x, y, w, h]) = view.clip else {
+            return Some((0, 0, width, height));
+        };
+        let left = (x + self.sidebar_width() as f32)
+            .round()
+            .clamp(0.0, width as f32) as u32;
+        let top = y.round().clamp(0.0, height as f32) as u32;
+        let right = (x + self.sidebar_width() as f32 + w)
+            .round()
+            .clamp(left as f32, width as f32) as u32;
+        let bottom = (y + h).round().clamp(top as f32, height as f32) as u32;
+        (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+    }
+
+    /// The borders of the panes, drawn from the next frame on; none takes them away.
+    pub fn set_pane_frames(&mut self, frames: &[PaneFrame]) {
+        self.frames.set(frames);
+    }
+
+    /// Holds the cells of the pane `id` as they are, as [`Self::set_held`] does for the
+    /// one with the focus.
+    pub fn set_pane_held(&mut self, id: u64, held: bool) {
+        if let Some(view) = self.views_mut().find(|view| view.id == id) {
+            view.held = held;
+        }
     }
 
     pub fn set_surface_size(&mut self, queue: &wgpu::Queue, width: u32, height: u32) {
         self.surface_size = (width, height);
+        self.frames.set_surface_size(queue, (width, height));
         self.tab_bar.mark_dirty();
         self.write_uniforms(queue);
     }
@@ -821,8 +1090,7 @@ impl GridRenderer {
     /// new: the application calls it when another tab, with its own terminal, becomes the
     /// one drawn.
     pub fn invalidate(&mut self) {
-        self.force_all = true;
-        self.cursor_key = None;
+        self.invalidate_all();
     }
 
     /// Changes the grid size, recreating the instance buffer. The terminal must be
@@ -833,16 +1101,11 @@ impl GridRenderer {
         }
         self.settings.rows = rows;
         self.settings.cols = cols;
-        self.instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("cell instances"),
-            size: (rows * cols * INSTANCE_SIZE) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.row_bytes = vec![0; cols * INSTANCE_SIZE];
+        self.pane.instance_buffer = instance_buffer(device, rows, cols);
+        self.pane.row_bytes = vec![0; cols * INSTANCE_SIZE];
         self.dirty_rows = Vec::with_capacity(rows);
-        self.force_all = true;
-        self.cursor_key = None;
+        self.pane.force_all = true;
+        self.pane.cursor_key = None;
     }
 
     /// Rebuilds the font, atlas and padding for a new display scale factor.
@@ -898,7 +1161,7 @@ impl GridRenderer {
         }
         self.atlas.reset();
         self.color_atlas.reset();
-        self.force_all = true;
+        self.invalidate_all();
     }
 
     /// Changes the OpenType features text is shaped with. Every row is shaped again; the
@@ -907,7 +1170,7 @@ impl GridRenderer {
         self.font.set_features(features);
         self.atlas.reset();
         self.color_atlas.reset();
-        self.force_all = true;
+        self.invalidate_all();
     }
 
     /// Whether the cursor breaks the ligature it is over. Only the rows of the cursor are
@@ -920,13 +1183,13 @@ impl GridRenderer {
     /// substituted glyph that covers one of them is drawn as separate characters. Only
     /// the rows whose cells changed are drawn again.
     pub fn set_ligature_breaks(&mut self, cells: Vec<(usize, usize)>) {
-        self.external_breaks = cells;
+        self.pane.external_breaks = cells;
     }
 
     /// The cells where a ligature must be broken in this frame, sorted and without
     /// repeats.
     fn wanted_breaks(&self, terminal: &Terminal) -> Vec<(usize, usize)> {
-        let mut cells = self.external_breaks.clone();
+        let mut cells = self.pane.external_breaks.clone();
         if self.break_at_cursor && terminal.cursor_visible() && terminal.display_offset() == 0 {
             cells.push(terminal.cursor());
         }
@@ -969,7 +1232,7 @@ impl GridRenderer {
             &self.atlas,
             &self.color_atlas,
         );
-        self.force_all = true;
+        self.invalidate_all();
         self.write_uniforms(queue);
     }
 
@@ -980,7 +1243,7 @@ impl GridRenderer {
         }
         self.settings.padding_pt = padding_pt;
         self.padding = scaled_padding(padding_pt, self.settings.scale_factor);
-        self.force_all = true;
+        self.invalidate_all();
         self.write_uniforms(queue);
     }
 
@@ -999,9 +1262,8 @@ impl GridRenderer {
         self.settings.foreground = foreground;
         self.settings.cursor = cursor;
         self.settings.palette = palette;
-        self.force_all = true;
+        self.invalidate_all();
         // The cursor instance holds its own colors.
-        self.cursor_key = None;
         self.write_uniforms(queue);
     }
 
@@ -1010,7 +1272,7 @@ impl GridRenderer {
     pub fn set_selection_color(&mut self, color: Rgb) {
         if self.settings.selection != color {
             self.settings.selection = color;
-            self.force_all = true;
+            self.invalidate_all();
         }
     }
 
@@ -1037,7 +1299,7 @@ impl GridRenderer {
     pub fn set_blink_style(&mut self, style: BlinkStyle) {
         if self.blink_style != style {
             self.blink_style = style;
-            self.cursor_key = None;
+            self.views_mut().for_each(|view| view.cursor_key = None);
         }
     }
 
@@ -1061,25 +1323,27 @@ impl GridRenderer {
             (self.settings.rows, self.settings.cols),
             "the terminal size must match the grid settings"
         );
-        if terminal.reverse_screen() != self.reversed {
-            self.reversed = terminal.reverse_screen();
-            self.force_all = true;
+        if terminal.reverse_screen() != self.pane.reversed {
+            self.pane.reversed = terminal.reverse_screen();
+            self.pane.force_all = true;
             self.write_uniforms(queue);
         }
         // What makes every row new (the font, the colors, the size) makes the notice and
         // the tab bar new.
-        if self.force_all || self.tab_bar.animating() {
-            self.notice_dirty |= self.force_all;
+        if self.pane.force_all || self.tab_bar.animating() {
+            self.notice_dirty |= self.pane.force_all;
             self.tab_bar.mark_dirty();
         }
         // Held, the cells and the cursor stay as they were, unless they must all be built
         // again (a new size, font or colors): then the old ones would be wrong anyway.
-        if !self.held || self.force_all {
+        if !self.pane.held || self.pane.force_all {
             self.prepare_cells(queue, terminal);
         }
         if self.notice_dirty {
             self.write_notice(queue);
         }
+        self.frames
+            .upload(&self.device, queue, self.sidebar_width() as f32);
         if self.tab_bar.is_dirty() {
             self.write_tab_bar(queue);
         }
@@ -1088,7 +1352,7 @@ impl GridRenderer {
     /// Keeps the cells and the cursor as they are while `held`: the program is in the
     /// middle of a synchronized update. The rest of the frame is still drawn.
     pub fn set_held(&mut self, held: bool) {
-        self.held = held;
+        self.pane.held = held;
     }
 
     /// Builds the rows that changed and the cursor.
@@ -1119,13 +1383,13 @@ impl GridRenderer {
             index += 1;
         }
         if !self.dirty_rows.is_empty() {
-            self.force_all = false;
+            self.pane.force_all = false;
             terminal.clear_damage();
         }
 
         // The glyph under the cursor may have changed if its row was rebuilt, and an
         // atlas reset rebuilds every row and reassigns every glyph slot.
-        let (cursor_row, cursor_col) = match &self.applied_preedit {
+        let (cursor_row, cursor_col) = match &self.pane.applied_preedit {
             // While a text is being composed, the cursor is where it says.
             Some(preedit) => (preedit.row, preedit.col + preedit.cursor),
             None => terminal.cursor(),
@@ -1140,17 +1404,20 @@ impl GridRenderer {
         };
         let cursor_row_rebuilt = self.dirty_rows.contains(&cursor_row);
         // A view scrolled back shows no cell of the live screen, so there is no cursor.
-        self.cursor_visible = terminal.cursor_visible() && terminal.display_offset() == 0;
-        self.cursor_blinks = terminal.cursor_style().blinking;
+        self.pane.cursor_visible = terminal.cursor_visible() && terminal.display_offset() == 0;
+        self.pane.cursor_blinks = terminal.cursor_style().blinking;
         let key = CursorKey {
             row: cursor_row,
             col: cursor_col,
             shape: terminal.cursor_style().shape,
-            focused: self.cursor_state.focused,
-            animated: self.blink_style == BlinkStyle::Expand && self.cursor_state.focused && !wide,
+            focused: self.cursor_state.focused && self.pane.active,
+            animated: self.blink_style == BlinkStyle::Expand
+                && self.cursor_state.focused
+                && self.pane.active
+                && !wide,
             wide,
         };
-        if cursor_row_rebuilt || self.cursor_key != Some(key) {
+        if cursor_row_rebuilt || self.pane.cursor_key != Some(key) {
             self.write_cursor(queue, terminal, key);
         }
     }
@@ -1223,48 +1490,51 @@ impl GridRenderer {
     /// Adds to the rows to rebuild the ones whose selected columns changed, and takes the
     /// new selection as the one the rows are built with.
     fn collect_selection_rows(&mut self, terminal: &Terminal) {
-        terminal.fill_selection_rows(&mut self.wanted_selection);
-        if self.wanted_selection.is_empty() && self.applied_selection.is_empty() {
+        terminal.fill_selection_rows(&mut self.pane.wanted_selection);
+        if self.pane.wanted_selection.is_empty() && self.pane.applied_selection.is_empty() {
             return;
         }
         let at = |rows: &[Option<(usize, usize)>], row: usize| rows.get(row).copied().flatten();
         for row in 0..self.settings.rows {
-            if at(&self.wanted_selection, row) != at(&self.applied_selection, row)
+            if at(&self.pane.wanted_selection, row) != at(&self.pane.applied_selection, row)
                 && !self.dirty_rows.contains(&row)
             {
                 self.dirty_rows.push(row);
             }
         }
-        std::mem::swap(&mut self.applied_selection, &mut self.wanted_selection);
+        std::mem::swap(
+            &mut self.pane.applied_selection,
+            &mut self.pane.wanted_selection,
+        );
     }
 
     /// Underlines the cells of the link under the pointer, `(row, first, last)` in the
     /// view; empty takes the underline away.
     pub fn set_link_hover(&mut self, cells: &[(usize, usize, usize)]) {
-        if self.hovered_link != cells {
-            self.hovered_link.clear();
-            self.hovered_link.extend_from_slice(cells);
+        if self.pane.hovered_link != cells {
+            self.pane.hovered_link.clear();
+            self.pane.hovered_link.extend_from_slice(cells);
         }
     }
 
     /// Adds to the rows to rebuild the ones the underline of a link left or reached.
     fn collect_link_rows(&mut self) {
-        if self.hovered_link == self.applied_link {
+        if self.pane.hovered_link == self.pane.applied_link {
             return;
         }
         let rows = self.settings.rows;
-        for (row, _, _) in self.hovered_link.iter().chain(&self.applied_link) {
+        for (row, _, _) in self.pane.hovered_link.iter().chain(&self.pane.applied_link) {
             if *row < rows && !self.dirty_rows.contains(row) {
                 self.dirty_rows.push(*row);
             }
         }
-        self.applied_link.clone_from(&self.hovered_link);
+        self.pane.applied_link.clone_from(&self.pane.hovered_link);
     }
 
     /// Shows `preedit` at the cursor, or takes it away with `None`. The rows it covers
     /// are rebuilt on the next frame; the terminal is not touched.
     pub fn set_preedit(&mut self, preedit: Option<Preedit>) {
-        self.preedit = preedit.filter(|preedit| !preedit.text.is_empty());
+        self.pane.preedit = preedit.filter(|preedit| !preedit.text.is_empty());
     }
 
     /// Lays the text being composed at the cursor and adds to the rows to rebuild the
@@ -1272,26 +1542,27 @@ impl GridRenderer {
     /// not show the cursor, nor the text.
     fn collect_preedit_rows(&mut self, terminal: &Terminal) {
         let wanted = self
+            .pane
             .preedit
             .as_ref()
             .filter(|_| terminal.display_offset() == 0)
             .and_then(|preedit| PreeditCells::new(preedit, terminal.cursor(), self.settings.cols));
-        if wanted == self.applied_preedit {
+        if wanted == self.pane.applied_preedit {
             return;
         }
-        let rows = [&wanted, &self.applied_preedit].map(|cells| cells.as_ref().map(|c| c.row));
+        let rows = [&wanted, &self.pane.applied_preedit].map(|cells| cells.as_ref().map(|c| c.row));
         for row in rows.into_iter().flatten() {
             if row < self.settings.rows && !self.dirty_rows.contains(&row) {
                 self.dirty_rows.push(row);
             }
         }
-        self.applied_preedit = wanted;
+        self.pane.applied_preedit = wanted;
     }
 
     /// The cell `(row, col)` of the view and its style, with the text being composed
     /// over the cells it covers, underlined.
     fn view_cell(&self, terminal: &Terminal, row: usize, col: usize) -> (Cell, Style) {
-        if let Some(preedit) = &self.applied_preedit
+        if let Some(preedit) = &self.pane.applied_preedit
             && preedit.row == row
             && let Some(cell) = col
                 .checked_sub(preedit.col)
@@ -1310,19 +1581,19 @@ impl GridRenderer {
     /// Adds to the rows to rebuild the ones whose matches of a search changed, and takes
     /// the new matches as the ones the rows are built with.
     fn collect_search_rows(&mut self, terminal: &Terminal) {
-        terminal.fill_search_rows(&mut self.wanted_search);
-        if self.wanted_search.is_empty() && self.applied_search.is_empty() {
+        terminal.fill_search_rows(&mut self.pane.wanted_search);
+        if self.pane.wanted_search.is_empty() && self.pane.applied_search.is_empty() {
             return;
         }
         let empty = Vec::new();
         for row in 0..self.settings.rows {
-            let wanted = self.wanted_search.get(row).unwrap_or(&empty);
-            let applied = self.applied_search.get(row).unwrap_or(&empty);
+            let wanted = self.pane.wanted_search.get(row).unwrap_or(&empty);
+            let applied = self.pane.applied_search.get(row).unwrap_or(&empty);
             if wanted != applied && !self.dirty_rows.contains(&row) {
                 self.dirty_rows.push(row);
             }
         }
-        std::mem::swap(&mut self.applied_search, &mut self.wanted_search);
+        std::mem::swap(&mut self.pane.applied_search, &mut self.pane.wanted_search);
     }
 
     /// Changes the backgrounds of the matches of a search and of the current one. Every
@@ -1330,7 +1601,7 @@ impl GridRenderer {
     pub fn set_search_colors(&mut self, matches: Rgb, current: Rgb) {
         if self.search_colors != (matches, current) {
             self.search_colors = (matches, current);
-            self.force_all = true;
+            self.invalidate_all();
         }
     }
 
@@ -1338,7 +1609,7 @@ impl GridRenderer {
     /// more, or is now. A cursor that only blinks changes nothing here.
     fn collect_break_rows(&mut self, terminal: &Terminal) {
         let wanted = self.wanted_breaks(terminal);
-        if wanted == self.applied_breaks {
+        if wanted == self.pane.applied_breaks {
             return;
         }
         let rows = (0..self.settings.rows).filter(|row| {
@@ -1349,19 +1620,19 @@ impl GridRenderer {
                     .copied()
                     .collect::<Vec<_>>()
             };
-            of_row(&wanted) != of_row(&self.applied_breaks)
+            of_row(&wanted) != of_row(&self.pane.applied_breaks)
         });
         for row in rows.collect::<Vec<_>>() {
             if !self.dirty_rows.contains(&row) {
                 self.dirty_rows.push(row);
             }
         }
-        self.applied_breaks = wanted;
+        self.pane.applied_breaks = wanted;
     }
 
     fn collect_dirty_rows(&mut self, terminal: &Terminal) {
         self.dirty_rows.clear();
-        if self.force_all {
+        if self.pane.force_all {
             self.dirty_rows.extend(0..self.settings.rows);
         } else {
             self.dirty_rows.extend(terminal.damaged_rows());
@@ -1381,20 +1652,22 @@ impl GridRenderer {
         }
     }
 
-    /// The instance of the cursor buffer to draw in this frame, given the last `prepare`
-    /// and the current focus and blink level. `None` when the cursor is not drawn.
-    fn cursor_instance(&self) -> Option<u32> {
-        if !self.cursor_visible {
+    /// The instance of the cursor buffer of the pane `view` to draw in this frame, given
+    /// its last `prepare` and the current focus and blink level. `None` when the cursor
+    /// is not drawn.
+    fn cursor_instance_of(&self, view: &PaneView) -> Option<u32> {
+        if !view.cursor_visible {
             return None;
         }
         let CursorState { focused, level } = self.cursor_state;
+        let focused = focused && view.active;
         // Without focus the cursor is a steady outline, and a steady cursor is full size.
-        let step = if focused && self.cursor_blinks {
+        let step = if focused && view.cursor_blinks {
             cursor_step(level)
         } else {
             CURSOR_STEPS
         };
-        let animated = self.cursor_key.is_some_and(|key| key.animated);
+        let animated = view.cursor_key.is_some_and(|key| key.animated);
         match step {
             0 => None,
             step if step >= CURSOR_STEPS || !animated => Some(0),
@@ -1421,6 +1694,7 @@ impl GridRenderer {
         let (default_fg, default_bg) = self.default_colors();
         let (_, mut style) = self.view_cell(terminal, row, col);
         if self
+            .pane
             .applied_link
             .iter()
             .any(|(r, first, last)| *r == row && (*first..=*last).contains(&col))
@@ -1431,6 +1705,7 @@ impl GridRenderer {
         }
         let mut look = CellLook::new(style, default_fg, default_bg, &settings.palette);
         let selected = self
+            .pane
             .applied_selection
             .get(row)
             .copied()
@@ -1442,7 +1717,7 @@ impl GridRenderer {
         }
         // A match of a search goes over the selection; its text takes the background
         // color, to read over the bright highlight.
-        let found = self.applied_search.get(row).and_then(|ranges| {
+        let found = self.pane.applied_search.get(row).and_then(|ranges| {
             ranges
                 .iter()
                 .find(|(first, last, _)| (*first..=*last).contains(&col))
@@ -1473,7 +1748,7 @@ impl GridRenderer {
             self.glyph_slot(queue, &glyphs, look.face, degrade)?
         };
         let bg_alpha = if look.default_bg {
-            veil_alpha(self.settings.opacity, self.reversed)
+            veil_alpha(self.settings.opacity, self.pane.reversed)
         } else {
             255
         };
@@ -1561,14 +1836,15 @@ impl GridRenderer {
             if self.run_chars.iter().any(|ch| !matches!(ch, ' ' | '\0')) {
                 self.run_breaks.clear();
                 self.run_breaks.extend(
-                    self.applied_breaks
+                    self.pane
+                        .applied_breaks
                         .iter()
                         .filter(|(r, c)| *r == row && (start..end).contains(c))
                         .map(|(_, c)| c - start),
                 );
                 // A ligature that crosses an edge of the selection is drawn apart.
                 self.run_edges.clear();
-                if let Some(Some((first, last))) = self.applied_selection.get(row) {
+                if let Some(Some((first, last))) = self.pane.applied_selection.get(row) {
                     self.run_edges.extend(
                         [*first, *last + 1]
                             .into_iter()
@@ -1577,7 +1853,7 @@ impl GridRenderer {
                     );
                 }
                 // And one that crosses the edge of a match of a search.
-                if let Some(ranges) = self.applied_search.get(row) {
+                if let Some(ranges) = self.pane.applied_search.get(row) {
                     self.run_edges.extend(
                         ranges
                             .iter()
@@ -1612,10 +1888,11 @@ impl GridRenderer {
         self.shape_row(terminal, row);
         for col in 0..self.settings.cols {
             let instance = self.cell_instance(queue, terminal, (row, col), None, false, degrade)?;
-            instance.write(&mut self.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
+            instance
+                .write(&mut self.pane.row_bytes[col * INSTANCE_SIZE..(col + 1) * INSTANCE_SIZE]);
         }
         let offset = (row * self.settings.cols * INSTANCE_SIZE) as u64;
-        queue.write_buffer(&self.instance_buffer, offset, &self.row_bytes);
+        queue.write_buffer(&self.pane.instance_buffer, offset, &self.pane.row_bytes);
         #[cfg(test)]
         {
             self.stats.rows_rebuilt += 1;
@@ -1664,7 +1941,7 @@ impl GridRenderer {
         }
         // A wide character is covered on both cells, except by a bar, which only marks
         // the left edge.
-        self.cursor_instances = 1;
+        self.pane.cursor_instances = 1;
         if key.wide && draw != CursorDraw::Bar {
             let right_draw = match draw {
                 CursorDraw::Hollow => CursorDraw::HollowRight,
@@ -1683,10 +1960,10 @@ impl GridRenderer {
             let mut right_bytes = [0u8; INSTANCE_SIZE];
             right.write(&mut right_bytes);
             bytes.extend_from_slice(&right_bytes);
-            self.cursor_instances = 2;
+            self.pane.cursor_instances = 2;
         }
-        queue.write_buffer(&self.cursor_buffer, 0, &bytes);
-        self.cursor_key = Some(key);
+        queue.write_buffer(&self.pane.cursor_buffer, 0, &bytes);
+        self.pane.cursor_key = Some(key);
         #[cfg(test)]
         {
             self.stats.cursor_writes += 1;
@@ -1695,18 +1972,35 @@ impl GridRenderer {
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[self.layer_offset(Layer::Grid)]);
-        pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-        pass.draw(0..6, 0..(self.settings.rows * self.settings.cols) as u32);
-        if let Some(instance) = self.cursor_instance() {
-            pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
-            let count = if instance == 0 {
-                self.cursor_instances
+        for view in self.parked.iter().chain(std::iter::once(&self.pane)) {
+            let (rows, cols) = if std::ptr::eq(view, &self.pane) {
+                (self.settings.rows, self.settings.cols)
             } else {
-                1
+                view.size
             };
-            pass.draw(0..6, instance..instance + count);
+            let Some((x, y, width, height)) = self.scissor_of(view) else {
+                continue;
+            };
+            pass.set_scissor_rect(x, y, width, height);
+            pass.set_bind_group(0, &self.bind_group, &[self.slot_offset(view)]);
+            pass.set_vertex_buffer(0, view.instance_buffer.slice(..));
+            pass.draw(0..6, 0..(rows * cols) as u32);
+            if let Some(instance) = self.cursor_instance_of(view) {
+                pass.set_vertex_buffer(0, view.cursor_buffer.slice(..));
+                let count = if instance == 0 {
+                    view.cursor_instances
+                } else {
+                    1
+                };
+                pass.draw(0..6, instance..instance + count);
+            }
         }
+        let (width, height) = self.surface_size;
+        pass.set_scissor_rect(0, 0, width, height);
+        self.frames.draw(pass);
+        // The notice is over the pane with the focus, whose block is the one bound last.
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[self.slot_offset(&self.pane)]);
         if self.notice.is_some()
             && self.notice_instances > 0
             && let Some(buffer) = &self.notice_buffer
@@ -3174,7 +3468,7 @@ mod gpu_tests {
         };
         harness.grid.set_blink_style(BlinkStyle::Expand);
         let full = harness.frame_after("\x1b[1 q漢\x1b[1;1H");
-        assert!(!harness.grid.cursor_key.unwrap().animated);
+        assert!(!harness.grid.pane.cursor_key.unwrap().animated);
         // Halfway through a transition it is still full size; only off is off.
         harness.grid.set_cursor_level(0.5);
         assert_eq!(harness.frame().pixels, full.pixels);
@@ -3189,19 +3483,19 @@ mod gpu_tests {
         };
         harness.grid.set_blink_style(BlinkStyle::Expand);
         let _ = harness.frame_after("a漢\x1b[1;1H");
-        assert!(harness.grid.cursor_key.unwrap().animated);
+        assert!(harness.grid.pane.cursor_key.unwrap().animated);
         let _ = harness.frame_after("\x1b[1;2H");
-        assert!(!harness.grid.cursor_key.unwrap().animated);
-        assert!(harness.grid.cursor_key.unwrap().wide);
+        assert!(!harness.grid.pane.cursor_key.unwrap().animated);
+        assert!(harness.grid.pane.cursor_key.unwrap().wide);
     }
 
     #[test]
     fn without_wide_characters_the_cursor_is_as_before() {
         let mut harness = harness!(4, 20);
         let _ = harness.frame_after("abc\x1b[1;2H");
-        let key = harness.grid.cursor_key.unwrap();
+        let key = harness.grid.pane.cursor_key.unwrap();
         assert!(!key.wide);
-        assert_eq!(harness.grid.cursor_instances, 1);
+        assert_eq!(harness.grid.pane.cursor_instances, 1);
     }
 
     fn all_equal(cell: &[Pixel], color: Rgb) -> bool {
@@ -3401,6 +3695,143 @@ mod gpu_tests {
         }
         // The glyphs that no longer fit degrade to blank cells instead of failing.
         assert!(all_equal(&frame.cell(23, 78), BACKGROUND));
+    }
+
+    // --- panes (H13.1: R11, R14, R16) ---
+
+    /// Splits the harness grid of `rows` × `2 * half` into two panes side by side, 1 on
+    /// the left and 2 on the right, with `focused` typed into. The harness terminal is
+    /// the focused one; the other is returned.
+    fn two_panes(harness: &mut Harness, rows: usize, half: usize, focused: u64) -> Terminal {
+        let (x, y) = harness.grid.grid_origin();
+        let x = x - harness.grid.sidebar_width();
+        let left = PaneLayout {
+            id: 1,
+            origin: (x, y),
+            rows,
+            cols: half,
+        };
+        let right = PaneLayout {
+            id: 2,
+            origin: (x + half as u32 * harness.metrics.width, y),
+            rows,
+            cols: half,
+        };
+        harness.terminal.resize(rows, half);
+        harness
+            .grid
+            .set_panes(&harness.device, &harness.queue, &[left, right], focused);
+        Terminal::new(rows, half)
+    }
+
+    #[test]
+    fn each_pane_draws_its_own_terminal_in_its_place() {
+        let mut harness = harness!(4, 20);
+        let mut other = two_panes(&mut harness, 4, 10, 1);
+        harness.feed("left");
+        Processor::new().advance(&mut other, b"right");
+        harness.grid.prepare_pane(&harness.queue, 2, &mut other);
+        let frame = harness.frame();
+        // `l` of the left pane at its first column, `r` of the right one at column 10.
+        assert!(ink(&frame.cell(0, 0)) > 0);
+        assert!(ink(&frame.cell(0, 10)) > 0);
+        // Past the text of each, nothing.
+        assert_eq!(ink(&frame.cell(1, 5)), 0);
+        assert_eq!(ink(&frame.cell(0, 16)), 0);
+        assert_eq!(harness.grid.pane.id, 1);
+        assert_eq!(harness.grid.parked.len(), 1);
+    }
+
+    #[test]
+    fn only_the_pane_with_the_focus_has_the_cursor_of_the_window() {
+        let mut harness = harness!(4, 20);
+        let mut other = two_panes(&mut harness, 4, 10, 2);
+        harness.grid.prepare_pane(&harness.queue, 1, &mut other);
+        harness.frame();
+        assert_eq!(harness.grid.pane.id, 2);
+        assert!(harness.grid.pane.cursor_key.unwrap().focused);
+        let parked = &harness.grid.parked[0];
+        assert_eq!(parked.id, 1);
+        assert!(!parked.cursor_key.unwrap().focused);
+    }
+
+    #[test]
+    fn moving_the_focus_keeps_each_pane_with_its_buffers() {
+        let mut harness = harness!(4, 20);
+        two_panes(&mut harness, 4, 10, 1);
+        let (x, y) = harness.grid.grid_origin();
+        let x = x - harness.grid.sidebar_width();
+        let panes = [
+            PaneLayout {
+                id: 1,
+                origin: (x, y),
+                rows: 4,
+                cols: 10,
+            },
+            PaneLayout {
+                id: 2,
+                origin: (x + 10 * harness.metrics.width, y),
+                rows: 4,
+                cols: 10,
+            },
+        ];
+        harness
+            .grid
+            .set_panes(&harness.device, &harness.queue, &panes, 2);
+        assert_eq!(harness.grid.pane.id, 2);
+        assert!(harness.grid.pane.active);
+        assert_eq!(harness.grid.parked[0].id, 1);
+        assert!(!harness.grid.parked[0].active);
+        let (x, y) = panes[1].origin;
+        assert_eq!(
+            harness.grid.grid_origin(),
+            (x + harness.grid.sidebar_width(), y)
+        );
+        // Closing pane 1 lets its buffers go.
+        harness
+            .grid
+            .set_panes(&harness.device, &harness.queue, &panes[1..], 2);
+        assert!(harness.grid.parked.is_empty());
+    }
+
+    #[test]
+    fn a_gliding_pane_draws_only_the_part_it_has_reached() {
+        let mut harness = harness!(4, 20);
+        let mut other = two_panes(&mut harness, 4, 10, 1);
+        Processor::new().advance(&mut other, b"right");
+        harness.grid.prepare_pane(&harness.queue, 2, &mut other);
+        assert!(ink(&harness.frame().cell(0, 10)) > 0);
+        // Pane 2 still has no width: nothing of it is drawn, pane 1 is drawn whole.
+        let (x, y) = harness.grid.parked[0].origin.unwrap();
+        harness
+            .grid
+            .set_pane_clips(&[(2, [x as f32, y as f32, 0.0, 100.0])]);
+        harness.feed("left");
+        let frame = harness.frame();
+        assert_eq!(ink(&frame.cell(0, 10)), 0);
+        assert!(ink(&frame.cell(0, 0)) > 0);
+        // Without clips, all of it again.
+        harness.grid.set_pane_clips(&[]);
+        assert!(ink(&harness.frame().cell(0, 10)) > 0);
+    }
+
+    #[test]
+    fn the_border_of_a_pane_is_drawn_around_it() {
+        let mut harness = harness!(4, 20);
+        let (width, height) = harness.size;
+        let red = Rgb::from_hex(0xff0000);
+        harness.grid.set_pane_frames(&[PaneFrame {
+            rect: [0.0, 0.0, width as f32, height as f32],
+            color: red,
+            width: 2.0,
+            radius: 8.0,
+        }]);
+        let frame = harness.frame();
+        // On the line at the middle of the left edge; inside, the background.
+        assert_eq!(frame.at(0, height / 2), pixel(red));
+        assert_eq!(frame.at(width / 2, height / 2), pixel(BACKGROUND));
+        // The rounded corner leaves its very corner out.
+        assert_eq!(frame.at(0, 0), pixel(BACKGROUND));
     }
 
     // --- colors and styles ---
@@ -4662,7 +5093,7 @@ mod gpu_tests {
         harness.frame();
         harness.feed("one\r\n\x1b[41mtwo\x1b[0m");
         let partial = harness.frame();
-        harness.grid.force_all = true;
+        harness.grid.pane.force_all = true;
         let full = harness.frame();
         assert_eq!(partial.pixels, full.pixels);
     }
@@ -5092,7 +5523,7 @@ mod gpu_tests {
         harness.frame_after("┌─┐\r\n┌─┐\r\n┌─┐");
         let slots = harness.grid.atlas.slot_count();
         assert!(slots >= 3);
-        harness.grid.force_all = true;
+        harness.grid.pane.force_all = true;
         harness.frame();
         assert_eq!(harness.grid.atlas.slot_count(), slots);
         harness.feed("\x1b[H\x1b[2J┌─┐┌─┐");
@@ -5271,7 +5702,7 @@ mod gpu_tests {
         harness.grid.reset_stats();
         // An atlas reset (as a full atlas does) gives the glyphs other slots.
         harness.grid.atlas.reset();
-        harness.grid.force_all = true;
+        harness.grid.pane.force_all = true;
         let frame = harness.frame();
         assert_eq!(harness.grid.stats().notice_writes, 1);
         assert!(
@@ -5491,7 +5922,7 @@ mod gpu_tests {
         let left = harness.grid.tab_bar_left();
         harness.frame();
         harness.grid.set_sidebar_overlay(Some(200.0));
-        assert!(!harness.grid.force_all, "the grid is not drawn again");
+        assert!(!harness.grid.pane.force_all, "the grid is not drawn again");
         assert_eq!(
             harness.grid.sidebar_width(),
             72,
@@ -5853,7 +6284,7 @@ mod gpu_tests {
         let before = harness.frame();
         harness.grid.reset_stats();
         harness.grid.atlas.reset();
-        harness.grid.force_all = true;
+        harness.grid.pane.force_all = true;
         let after = harness.frame();
         assert_eq!(harness.grid.stats().tab_bar_writes, 1);
         assert_eq!(after.pixels, before.pixels);

@@ -1862,6 +1862,59 @@ mod tests {
 
     // --- working-directory (H10.3: R5) ---
 
+    // --- pane borders (H13.1: R15) ---
+
+    #[test]
+    fn the_border_of_the_panes_has_its_defaults_and_ranges() {
+        let config = Config::default();
+        assert!(config.pane_border);
+        assert_eq!(config.pane_border_color, None);
+        assert_eq!(config.pane_border_inactive_color, None);
+        assert_eq!(
+            (
+                config.pane_border_width,
+                config.pane_border_radius,
+                config.pane_gap
+            ),
+            (1.0, 8.0, 4.0)
+        );
+        let (config, warnings) = parse(
+            "pane-border = false\npane-border-color = #ff0000\npane-border-inactive-color = #00ff00\npane-border-width = 2.5\npane-border-radius = 0\npane-gap = 12\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!config.pane_border);
+        assert!(config.pane_border_color.is_some());
+        assert!(config.pane_border_inactive_color.is_some());
+        assert_eq!(
+            (
+                config.pane_border_width,
+                config.pane_border_radius,
+                config.pane_gap
+            ),
+            (2.5, 0.0, 12.0)
+        );
+        for wrong in [
+            "pane-border-width = 0",
+            "pane-border-width = 9",
+            "pane-border-radius = 25",
+            "pane-gap = -1",
+            "pane-gap = 33",
+        ] {
+            let (_, warnings) = parse(&format!("{wrong}\n"));
+            assert_eq!(warnings.len(), 1, "{wrong}");
+        }
+        let template = default_template();
+        for line in [
+            "\npane-border = true\n",
+            "\n# pane-border-color = #565f89\n",
+            "\npane-border-width = 1\n",
+            "\npane-border-radius = 8\n",
+            "\npane-gap = 4\n",
+        ] {
+            assert!(template.contains(line), "{line:?}");
+        }
+    }
+
     // --- quit-after-last-window-closed (H12.5: R9) ---
 
     #[test]
