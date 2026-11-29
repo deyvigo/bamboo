@@ -34,6 +34,8 @@ pub enum Action {
     /// Closes the active pane, asking first when a program other than the shell runs in
     /// it; the last pane of a tab closes the tab.
     ClosePane,
+    /// Gives the focus to the pane next to the active one on this side, if there is one.
+    FocusPane(PaneSide),
     /// Opens a window of the sidebar with a tab of its own and makes it the active one.
     NewWorkspace,
     /// Closes the active window of the sidebar and its tabs, asking first when a program
@@ -92,6 +94,15 @@ impl Action {
                 | Self::SelectCommandOutput
         )
     }
+}
+
+/// A side of the active pane, for [`Action::FocusPane`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PaneSide {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 /// A key that can be part of a keybinding.
@@ -371,6 +382,26 @@ impl Keybinds {
                 None,
                 Action::SplitRight,
             ),
+            (
+                Trigger::new(Left, M::CMD_CTRL),
+                Some(Trigger::new(Left, M::CTRL_ALT)),
+                Action::FocusPane(PaneSide::Left),
+            ),
+            (
+                Trigger::new(Right, M::CMD_CTRL),
+                Some(Trigger::new(Right, M::CTRL_ALT)),
+                Action::FocusPane(PaneSide::Right),
+            ),
+            (
+                Trigger::new(Up, M::CMD_CTRL),
+                Some(Trigger::new(Up, M::CTRL_ALT)),
+                Action::FocusPane(PaneSide::Up),
+            ),
+            (
+                Trigger::new(Down, M::CMD_CTRL),
+                Some(Trigger::new(Down, M::CTRL_ALT)),
+                Action::FocusPane(PaneSide::Down),
+            ),
             (Trigger::new(Char(']'), M::CMD_SHIFT), None, Action::NextTab),
             (
                 Trigger::new(Char('['), M::CMD_SHIFT),
@@ -577,6 +608,7 @@ impl Keybinds {
             let text = match action {
                 Action::SendText(bytes) => bytes.to_vec(),
                 Action::GotoTab(n) | Action::GotoWorkspace(n) => n.to_be_bytes().to_vec(),
+                Action::FocusPane(side) => vec![*side as u8],
                 // Backwards before forwards.
                 Action::JumpToPrompt(n) => (i32::from(*n) + 0x8000).to_be_bytes().to_vec(),
                 _ => Vec::new(),
@@ -1288,6 +1320,23 @@ mod tests {
         }
         assert!(!Action::CloseWorkspace.main_screen_only());
         assert!(!Action::RenameWorkspace.main_screen_only());
+    }
+
+    #[test]
+    fn the_focus_moves_between_panes_with_cmd_ctrl_arrows() {
+        use BindKey::{Down, Left, Right, Up};
+        let linux = Keybinds::defaults(Platform::Linux);
+        for (key, side) in [
+            (Left, PaneSide::Left),
+            (Right, PaneSide::Right),
+            (Up, PaneSide::Up),
+            (Down, PaneSide::Down),
+        ] {
+            let wanted = Some(Action::FocusPane(side));
+            assert_eq!(get(&mac(), key, BindMods::CMD_CTRL), wanted);
+            assert_eq!(get(&linux, key, BindMods::CTRL_ALT), wanted);
+        }
+        assert!(!Action::FocusPane(PaneSide::Up).main_screen_only());
     }
 
     #[test]

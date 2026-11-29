@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use bamboo_font::Font;
 use bamboo_input::{
     Action, BindMods, ExtendAction, Key, KeypadKey, Modifiers, MouseButton, OptionAsMeta, Outcome,
-    Sequencer, Trigger,
+    PaneSide, Sequencer, Trigger,
 };
 use bamboo_render::{
     BAR_TEXT_SCALE, Preedit, Rgb, SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TabEdit, TabHover,
@@ -18,8 +18,9 @@ use bamboo_render::{
 };
 use bamboo_term::{Link, SelectionMove, Terminal};
 use bamboo_ui::{
-    Direction, Dock, EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit,
-    SidebarWidth, StripBar, StripOptions, TabStrip, Tabs, on_sidebar_edge,
+    Direction, Divider, Dock, EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_EDGE_GRAB_PT,
+    SIDEBAR_WIDTH_PT, Side, SidebarHit, SidebarWidth, StripBar, StripOptions, TabStrip, Tabs,
+    on_sidebar_edge,
 };
 use winit::{
     application::ApplicationHandler,
@@ -142,6 +143,18 @@ impl PaneGlide {
     }
 }
 
+/// Lines between panes being dragged (H13.2): the one under the pointer with the left
+/// button, or the nearest edges of the pane under it with the right one and the modifier
+/// of [`resize_modifier`].
+struct PaneDrag {
+    /// Each line, with where it was when the drag started.
+    lines: Vec<(Divider, f32)>,
+    /// Where the pointer was then.
+    start: (f64, f64),
+    /// The button that holds them.
+    button: MouseButton,
+}
+
 /// The smallest a pane gets: a split that would leave less is not made (H13.1 R4).
 const MIN_PANE_ROWS: usize = 3;
 const MIN_PANE_COLS: usize = 10;
@@ -211,8 +224,11 @@ struct Gui {
     last_sidebar_click: Option<(Instant, usize)>,
     /// The entry being dragged along the sidebar while the left button is held.
     entry_drag: Option<usize>,
-    /// The pointer is on the edge of the sidebar: it shows the cursor that resizes.
-    on_edge: bool,
+    /// The pointer is on the edge of the sidebar or on a line between panes: the cursor
+    /// that resizes it shows.
+    on_edge: Option<CursorIcon>,
+    /// The lines between panes being dragged while a button is held (H13.2).
+    pane_drag: Option<PaneDrag>,
     /// The terminal of the active tab, the one drawn and typed into.
     terminal: SharedTerminal,
     /// The id the next session gets.
@@ -511,7 +527,8 @@ impl Gui {
             next_window: 1,
             last_sidebar_click: None,
             entry_drag: None,
-            on_edge: false,
+            on_edge: None,
+            pane_drag: None,
             terminal,
             next_session: 1,
             places,
@@ -1194,17 +1211,192 @@ impl Gui {
             )
     }
 
-    /// Shows the cursor that resizes while the pointer is on the edge of the sidebar.
+    /// Shows the cursor that resizes while the pointer is on the edge of the sidebar or
+    /// on a line between panes, or one of them is dragged.
     fn update_edge_cursor(&mut self) {
-        let on_edge = self.sidebar_drag || self.pointer_on_edge();
+        let resize = |direction| match direction {
+            Direction::Right => CursorIcon::ColResize,
+            Direction::Down => CursorIcon::RowResize,
+        };
+        let on_edge = if self.sidebar_drag || self.pointer_on_edge() {
+            Some(CursorIcon::ColResize)
+        } else if let Some(drag) = &self.pane_drag {
+            Some(match drag.lines.as_slice() {
+                [(divider, _)] => resize(divider.direction()),
+                _ => CursorIcon::Move,
+            })
+        } else {
+            self.divider_under_pointer()
+                .map(|divider| resize(divider.direction()))
+        };
         if on_edge != self.on_edge {
             self.on_edge = on_edge;
-            self.window.set_cursor(if on_edge {
-                CursorIcon::ColResize
-            } else {
-                CursorIcon::Default
-            });
+            self.window
+                .set_cursor(on_edge.unwrap_or(CursorIcon::Default));
         }
+    }
+
+    /// The line between two panes of the active tab under the pointer, which can be
+    /// dragged (H13.2 R5).
+    fn divider_under_pointer(&self) -> Option<Divider> {
+        if !self.pointer_inside || self.on_sidebar() || self.on_tab_bar() {
+            return None;
+        }
+        let tab = self.tabs.active().filter(|tab| tab.panes() > 1)?;
+        let (gap, _) = self.pane_room();
+        let grab = SIDEBAR_EDGE_GRAB_PT * self.window.scale_factor() as f32;
+        let point = (self.position.0 as f32, self.position.1 as f32);
+        tab.tree.divider_at(self.terminal_area(), gap, point, grab)
+    }
+
+    /// Starts dragging `dividers` with `button`, from where the pointer is.
+    fn start_pane_drag(&mut self, dividers: Vec<Divider>, button: MouseButton) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let area = self.terminal_area();
+        let (gap, _) = self.pane_room();
+        let lines: Vec<(Divider, f32)> = dividers
+            .into_iter()
+            .filter_map(|divider| {
+                let at = tab.tree.divider_position(&divider, area, gap)?;
+                Some((divider, at))
+            })
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        self.close_search();
+        self.pane_glide = None;
+        self.pane_drag = Some(PaneDrag {
+            lines,
+            start: self.position,
+            button,
+        });
+        self.update_edge_cursor();
+    }
+
+    /// The pointer moved with lines between panes held: each moves as much as the
+    /// pointer, as far as the panes on both sides fit (H13.2 R6, R7).
+    fn drag_pane_divider(&mut self) {
+        let Some(drag) = &self.pane_drag else {
+            return;
+        };
+        let moved = (
+            (self.position.0 - drag.start.0) as f32,
+            (self.position.1 - drag.start.1) as f32,
+        );
+        let targets: Vec<(Divider, f32)> = drag
+            .lines
+            .iter()
+            .map(|(divider, from)| {
+                let by = match divider.direction() {
+                    Direction::Right => moved.0,
+                    Direction::Down => moved.1,
+                };
+                (divider.clone(), from + by)
+            })
+            .collect();
+        self.move_pane_dividers(&targets);
+    }
+
+    /// Moves each line to its position, as far as the panes fit, and gives each pane the
+    /// grid of its new size right away (H13.2 R8).
+    fn move_pane_dividers(&mut self, targets: &[(Divider, f32)]) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let area = self.terminal_area();
+        let (gap, _) = self.pane_room();
+        let fits = |rect: bamboo_ui::Rect| {
+            let (rows, cols) = self.pane_grid(rect);
+            rows >= MIN_PANE_ROWS && cols >= MIN_PANE_COLS
+        };
+        let mut tree = tab.tree.clone();
+        let mut moved = false;
+        for (divider, position) in targets {
+            moved |= tree.drag(divider, area, gap, *position, fits);
+        }
+        if !moved {
+            return;
+        }
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.tree = tree;
+        }
+        self.layout_panes();
+    }
+
+    /// The lines between panes are let go.
+    fn end_pane_drag(&mut self) {
+        if self.pane_drag.take().is_some() {
+            self.update_edge_cursor();
+        }
+    }
+
+    /// Whether the modifier that resizes the pane under the pointer is held, and no
+    /// other: `cmd` on macOS, `alt` on Linux (H13.2 R11).
+    fn resize_modifier(&self) -> bool {
+        let mods = self.modifiers;
+        let (wanted, other) = if cfg!(target_os = "macos") {
+            (mods.super_key(), mods.alt_key())
+        } else {
+            (mods.alt_key(), mods.super_key())
+        };
+        wanted && !other && !mods.control_key() && !mods.shift_key()
+    }
+
+    /// The pane under the pointer, when the active tab has more than one and the
+    /// pointer is on the terminal: the one the modifier resizes.
+    fn resizable_pane_under_pointer(&self) -> Option<SessionId> {
+        if !self.pointer_inside || self.on_sidebar() || self.on_tab_bar() {
+            return None;
+        }
+        self.tabs.active().filter(|tab| tab.panes() > 1)?;
+        self.pane_under_pointer()
+    }
+
+    /// The lines on the edges of the pane `id` nearest to the pointer.
+    fn edge_dividers_under_pointer(&self, id: SessionId) -> Vec<Divider> {
+        let Some(tab) = self.tabs.active() else {
+            return Vec::new();
+        };
+        let (gap, _) = self.pane_room();
+        let point = (self.position.0 as f32, self.position.1 as f32);
+        tab.tree
+            .edge_dividers(id, self.terminal_area(), gap, point)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The wheel with the modifier over a pane moves its nearest lines with the fingers:
+    /// the vertical one sideways, the horizontal one up and down (H13.2 R11).
+    fn resize_with_wheel(&mut self, id: SessionId, delta: MouseScrollDelta) {
+        let (dx, dy) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => {
+                let metrics = self.renderer.cell_metrics();
+                (x * metrics.width as f32, y * metrics.height as f32)
+            }
+            MouseScrollDelta::PixelDelta(position) => (position.x as f32, position.y as f32),
+        };
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let area = self.terminal_area();
+        let (gap, _) = self.pane_room();
+        let targets: Vec<(Divider, f32)> = self
+            .edge_dividers_under_pointer(id)
+            .into_iter()
+            .filter_map(|divider| {
+                let by = match divider.direction() {
+                    Direction::Right => dx,
+                    Direction::Down => dy,
+                };
+                let at = tab.tree.divider_position(&divider, area, gap)?;
+                (by != 0.0).then_some((divider, at + by))
+            })
+            .collect();
+        self.move_pane_dividers(&targets);
     }
 
     /// The display's scale factor changed: rebuild the font and recompute the grid.
@@ -1500,8 +1692,7 @@ impl Gui {
         let focused = tab.tree.focused();
         let rects = tab.tree.rects(area, gap);
         let mut layouts = Vec::with_capacity(rects.len());
-        self.pane_rects.clone_from(&rects);
-        for (id, rect) in rects {
+        for &(id, rect) in &rects {
             let content = rect.inset(border);
             let (rows, cols) = self.pane_grid(rect);
             // The renderer counts from the edge of the sidebar, which can glide.
@@ -1515,6 +1706,7 @@ impl Gui {
                 cols,
             });
         }
+        self.pane_rects = rects;
         if let Some(tab) = self.tabs.active_mut() {
             for layout in &layouts {
                 if let Some(session) = tab.session_mut(layout.id) {
@@ -1626,6 +1818,7 @@ impl Gui {
             return;
         };
         debug_assert_eq!(session.id, id);
+        self.pane_drag = None;
         let old = self.tabs.active().map(|tab| tab.tree.focused());
         if let Some(tab) = self.tabs.active_mut() {
             tab.tree = tree;
@@ -1638,6 +1831,26 @@ impl Gui {
             gone: None,
         });
         self.pane_focus_moved(old);
+    }
+
+    /// Gives the focus to the pane next to the focused one on `side`, if there is one
+    /// (H13.2 R2, R3).
+    fn focus_pane_on(&mut self, side: PaneSide) {
+        let side = match side {
+            PaneSide::Left => Side::Left,
+            PaneSide::Right => Side::Right,
+            PaneSide::Up => Side::Up,
+            PaneSide::Down => Side::Down,
+        };
+        let (gap, _) = self.pane_room();
+        let area = self.terminal_area();
+        if let Some(id) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.tree.neighbor(area, gap, side))
+        {
+            self.focus_pane(id);
+        }
     }
 
     /// Gives the focus to the pane `id` of the active tab, as a click on it does.
@@ -1709,6 +1922,8 @@ impl Gui {
         let Some(session) = tab.remove(id) else {
             return;
         };
+        // The line being dragged may be gone with the pane.
+        self.pane_drag = None;
         drop(session);
         self.pane_glide = Some(PaneGlide {
             start: Instant::now(),
@@ -1775,6 +1990,7 @@ impl Gui {
     fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
+            self.end_pane_drag();
             self.cancel_sequence();
             self.end_peek();
             self.cancel_preedit();
@@ -2052,6 +2268,7 @@ impl Gui {
     /// Before another window is shown: the name being edited is kept, the tab shown is
     /// left, and the tabs go back to their window.
     fn leave_window(&mut self) {
+        self.pane_drag = None;
         self.latency.discard();
         self.finish_rename();
         self.close_search();
@@ -2189,6 +2406,9 @@ impl Gui {
     /// focus in the window, the tab left and the tab shown learn it if they asked
     /// (`?1004`).
     fn show_active_tab(&mut self, previous: Option<usize>) {
+        // A line being dragged belongs to the tab left; its panes take their size when
+        // it shows again.
+        self.pane_drag = None;
         self.cancel_sequence();
         // A key waiting for its echo belongs to the tab left.
         self.latency.discard();
@@ -3105,7 +3325,7 @@ impl Gui {
         }
         self.renderer
             .set_link_hover(link.as_ref().map_or(&[][..], |link| &link.cells));
-        if !self.on_edge {
+        if self.on_edge.is_none() {
             self.window.set_cursor(if link.is_some() {
                 CursorIcon::Pointer
             } else {
@@ -3429,6 +3649,7 @@ impl Gui {
             Action::SplitRight => self.split_pane(Some(Direction::Right)),
             Action::SplitDown => self.split_pane(Some(Direction::Down)),
             Action::ClosePane => self.close_pane(),
+            Action::FocusPane(side) => self.focus_pane_on(*side),
             Action::SendText(bytes) => {
                 self.show_what_is_typed();
                 self.write_to_shell(bytes);
@@ -3579,6 +3800,10 @@ impl Gui {
             self.drag_sidebar();
             return;
         }
+        if self.pane_drag.is_some() {
+            self.drag_pane_divider();
+            return;
+        }
         self.update_bar_hover();
         self.update_link();
         if self.bar_drag.is_some() {
@@ -3656,6 +3881,41 @@ impl Gui {
                 }
                 _ => {}
             }
+            // Then a line between panes: it neither focuses, selects nor reaches the
+            // program (H13.2 R9).
+            if state == ElementState::Pressed
+                && self.renaming.is_none()
+                && let Some(divider) = self.divider_under_pointer()
+            {
+                self.start_pane_drag(vec![divider], MouseButton::Left);
+                return;
+            }
+        }
+        // The right button with the modifier drags the nearest edges of the pane under
+        // the pointer (H13.2 R11).
+        if button == MouseButton::Right
+            && state == ElementState::Pressed
+            && self.pane_drag.is_none()
+            && self.renaming.is_none()
+            && self.resize_modifier()
+            && let Some(id) = self.resizable_pane_under_pointer()
+        {
+            let dividers = self.edge_dividers_under_pointer(id);
+            self.start_pane_drag(dividers, MouseButton::Right);
+            return;
+        }
+        if state == ElementState::Released
+            && self
+                .pane_drag
+                .as_ref()
+                .is_some_and(|drag| drag.button == button)
+        {
+            self.end_pane_drag();
+            return;
+        }
+        if self.pane_drag.is_some() {
+            // Other buttons while a line is held do nothing.
+            return;
         }
         let on_sidebar = self.on_sidebar();
         let on_bar = self.on_tab_bar();
@@ -3768,6 +4028,12 @@ impl Gui {
     }
 
     fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.resize_modifier()
+            && let Some(id) = self.resizable_pane_under_pointer()
+        {
+            self.resize_with_wheel(id, delta);
+            return;
+        }
         if self.on_sidebar() {
             self.sidebar_wheel(delta);
             return;
