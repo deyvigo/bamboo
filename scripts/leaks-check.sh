@@ -4,7 +4,7 @@
 # printed.
 #   scripts/leaks-check.sh [path/to/bamboo-bench]
 bench=${1:-target/release/bamboo-bench}
-for phase in one-session per-session history open-close; do
+for phase in one-session per-session history open-close per-pane pane-open-close; do
     if report=$(leaks --atExit -- "$bench" memory-phase "$phase" 2>&1); then
         echo "$phase: $(echo "$report" | grep -E "leaks for")"
     else

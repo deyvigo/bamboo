@@ -23,6 +23,7 @@ Como usuario, quiero moverme entre paneles con el teclado y cambiar su tamaño c
 ### H13.3 Presupuesto
 Como usuario, quiero que cada panel cuente como una pestaña en el presupuesto de memoria.
 - **CA**: cada panel adicional ≤ 2 MB; los paneles no visibles no mantienen buffers de render.
+- **Nota**: spec: [H13.3](../specs/H13.3-pane-budget/spec.md).
 
 ## Control de memoria
 - Verificar con `bamboo-bench` abriendo y cerrando paneles repetidamente.
