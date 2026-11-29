@@ -33,6 +33,19 @@ Bamboo es un emulador de terminal escrito en Rust, pensado para ser rápido, con
 
 El desarrollo es **incremental**: cada incremento termina con una demo ejecutable y un control de memoria. Nunca se rompe lo que ya funcionaba. Ver [roadmap.md](roadmap.md).
 
+## Instalación (macOS)
+
+```
+scripts/bundle.sh --install
+```
+
+Construye el binario `release`, arma `target/Bamboo.app` con su icono, la firma y la copia a `/Applications` ([H12.3](specs/H12.3-app-bundle/spec.md)). Sin `--install` solo deja el paquete en `target/`. Si Bamboo está abierto, hay que cerrarlo con `cmd+q` para usar el nuevo.
+
+- **Firma**: sin cuenta de Apple Developer se firma *ad hoc*. En el Mac donde se construye abre sin avisos. En otro, macOS no puede verificar al autor: hay que permitirla una vez en Ajustes del Sistema › Privacidad y seguridad › «Abrir igualmente». Con un Developer ID, `BAMBOO_SIGN_IDENTITY="Developer ID Application: …" scripts/bundle.sh` firma con él y el *hardened runtime*; la notarización queda pendiente.
+- **Configuración**: abierta desde el Finder, Spotlight o el Dock, la app no recibe las variables de la shell (`BAMBOO_CONFIG`, `XDG_CONFIG_HOME`), así que lee `~/.config/bamboo/bamboo.conf`.
+- **Icono**: `icon/Bamboo.icns` sale de `icon/bamboo.svg` con `scripts/icon.sh`; hay que ejecutarlo otra vez al cambiar el SVG.
+- El paquete es para Apple Silicon.
+
 ## Plataformas
 
 macOS es la plataforma principal. La arquitectura es multiplataforma y Linux es la segunda plataforma objetivo. En Linux, el modificador `cmd` de los atajos se sustituye por `ctrl+shift`.

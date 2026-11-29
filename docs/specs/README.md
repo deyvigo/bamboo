@@ -95,6 +95,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H11.5 Texto en composición | [H11.5-ime-preedit](H11.5-ime-preedit/spec.md) | Verificada |
 | H12.1 Latencia | [H12.1-latency](H12.1-latency/spec.md) | Verificada |
 | H12.2 Presupuesto de memoria | [H12.2-memory-budget](H12.2-memory-budget/spec.md) | Verificada |
+| H12.3 Instalación | [H12.3-app-bundle](H12.3-app-bundle/spec.md) | Verificada |
 | H12.4 Diagnóstico | [H12.4-diagnostics](H12.4-diagnostics/spec.md) | Verificada |
 | H12.5 Ventana en macOS | [H12.5-macos-window](H12.5-macos-window/spec.md) | Verificada |
 | H12.6 Cursor sin frames | [H12.6-cursor-layer](H12.6-cursor-layer/spec.md) | Verificada |
