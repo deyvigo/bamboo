@@ -13,13 +13,13 @@ use bamboo_render::{
     BAR_TEXT_SCALE, Preedit, Rgb, SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry, TabEdit, TabHover,
 };
 use bamboo_render::{
-    BlinkStyle, GridSettings, Renderer, grid_dimensions, grid_pixel_size, min_window_size,
-    scaled_padding, tab_bar_height,
+    BlinkStyle, GridSettings, PaneFrame, PaneLayout, Renderer, grid_dimensions, grid_pixel_size,
+    min_window_size, scaled_padding, tab_bar_height,
 };
 use bamboo_term::{Link, SelectionMove, Terminal};
 use bamboo_ui::{
-    Dock, EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit, SidebarWidth,
-    StripBar, StripOptions, TabStrip, Tabs, on_sidebar_edge,
+    Direction, Dock, EditKey, EditOutcome, Hit, LineEdit, SIDEBAR_WIDTH_PT, SidebarHit,
+    SidebarWidth, StripBar, StripOptions, TabStrip, Tabs, on_sidebar_edge,
 };
 use winit::{
     application::ApplicationHandler,
@@ -62,6 +62,7 @@ use crate::settings::{
 };
 use crate::state::{self, SavedState};
 use crate::sync::SyncGate;
+use crate::tab::Tab;
 use crate::watcher::{self, ConfigWatcher, Debounce};
 
 /// Grid size of the window when it opens. Afterwards the grid follows the window size.
@@ -102,6 +103,49 @@ fn screen(monitor: MonitorHandle) -> Screen {
     }
 }
 
+/// How long the panes glide to their places after a split or a close (H13.1).
+const PANE_GLIDE: Duration = Duration::from_millis(180);
+
+/// The panes of the active tab gliding from where they were: each terminal already has
+/// its final size, and its border and the part of it drawn move (H13.1).
+struct PaneGlide {
+    start: Instant,
+    /// Where each pane was.
+    from: Vec<(SessionId, bamboo_ui::Rect)>,
+    /// The new pane of a split, which grows from the line of the split.
+    grows: Option<(SessionId, Direction)>,
+    /// Where the closed pane was: its border shrinks to its center.
+    gone: Option<bamboo_ui::Rect>,
+}
+
+impl PaneGlide {
+    /// How far it is at `now`, from 0 to 1, slowing down at the end.
+    fn progress(&self, now: Instant) -> f32 {
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / PANE_GLIDE.as_secs_f32();
+        1.0 - (1.0 - t.min(1.0)).powi(3)
+    }
+
+    /// Where the pane `id`, going to `to`, is drawn at `progress`.
+    fn place(&self, id: SessionId, to: bamboo_ui::Rect, progress: f32) -> bamboo_ui::Rect {
+        let from = self
+            .from
+            .iter()
+            .find(|(pane, _)| *pane == id)
+            .map(|(_, rect)| *rect)
+            .or_else(|| {
+                self.grows
+                    .filter(|(pane, _)| *pane == id)
+                    .map(|(_, direction)| to.collapsed(direction))
+            })
+            .unwrap_or(to);
+        from.lerp(to, progress)
+    }
+}
+
+/// The smallest a pane gets: a split that would leave less is not made (H13.1 R4).
+const MIN_PANE_ROWS: usize = 3;
+const MIN_PANE_COLS: usize = 10;
+
 /// How long the configuration file must stay unchanged before it is read again: one
 /// save makes several events.
 const CONFIG_QUIET: Duration = Duration::from_millis(50);
@@ -141,7 +185,7 @@ struct Gui {
     main_config: Option<PathBuf>,
     renderer: Renderer,
     /// The sessions of the active window of the sidebar, one per tab.
-    tabs: Tabs<Session>,
+    tabs: Tabs<Tab>,
     /// The windows of the sidebar. The active one keeps its tabs in `tabs` while it is
     /// shown, and an empty list here.
     windows: Tabs<WindowSlot>,
@@ -277,6 +321,11 @@ struct Gui {
     /// renderer.
     title_buttons: f32,
     clipboard: SystemClipboard,
+    /// Where each pane of the active tab was last placed (its outer edge, in physical
+    /// pixels of the window), to glide from (H13.1).
+    pane_rects: Vec<(SessionId, bamboo_ui::Rect)>,
+    /// The panes gliding to their places after a split or a close.
+    pane_glide: Option<PaneGlide>,
 }
 
 impl Gui {
@@ -451,7 +500,7 @@ impl Gui {
             missing_fonts,
             main_config,
             renderer,
-            tabs: Tabs::new(first),
+            tabs: Tabs::new(Tab::new(first)),
             windows: Tabs::new(WindowSlot::new(0, None)),
             sidebar_hover: None,
             sidebar: sidebar_width,
@@ -522,12 +571,16 @@ impl Gui {
             movable: true,
             title_buttons,
             clipboard: SystemClipboard::new(),
+            pane_rects: Vec::new(),
+            pane_glide: None,
         };
         gui.update_min_window_size();
         gui.update_refresh();
         if let Some(session) = restored {
             gui.restore_session(session);
         }
+        // The first pane takes its place inside its border (H13.1).
+        gui.layout_panes();
         gui.refresh_sidebar();
         gui.set_movable(false);
         Ok(gui)
@@ -551,7 +604,7 @@ impl Gui {
     /// reaches the tabs in the background too.
     fn each_terminal(&self, mut apply: impl FnMut(&mut Terminal)) {
         let others = self.windows.iter().flat_map(|slot| slot.tabs.iter());
-        for session in self.tabs.iter().chain(others) {
+        for session in self.tabs.iter().chain(others).flat_map(Tab::sessions) {
             apply(&mut lock(&session.terminal));
         }
     }
@@ -790,7 +843,11 @@ impl Gui {
             self.update_min_window_size();
             self.update_grid(self.window.inner_size());
         }
+        let relayout = changes.panes || changes.colors;
         self.settings = new;
+        if relayout {
+            self.layout_panes();
+        }
         if changes.sidebar_visible {
             self.set_sidebar_hidden(!self.settings.sidebar_visible);
         }
@@ -820,14 +877,34 @@ impl Gui {
             return;
         }
         self.size_changed = false;
+        // The panes without the focus first, each with its own terminal (H13.1).
+        let others: Vec<(SessionId, SharedTerminal)> = self
+            .tabs
+            .active()
+            .map(|tab| {
+                let focused = tab.tree.focused();
+                tab.sessions()
+                    .filter(|session| session.id != focused)
+                    .map(|session| (session.id, Arc::clone(&session.terminal)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let several = !others.is_empty();
+        for (id, terminal) in others {
+            self.renderer.update_pane(id, &mut lock(&terminal));
+        }
         // The terminal is locked only while the instances are built, not while the
         // frame is presented, so the reader thread never waits for the display.
         let cursor = {
             let mut terminal = lock(&self.terminal);
-            // A program can change the columns (DECCOLM) without the window changing;
-            // the renderer and the shell follow before the frame is built.
             let size = (terminal.rows(), terminal.cols());
-            if size != self.grid {
+            if size != self.grid && several {
+                // Among panes the size is the one of its pane: a program that changes
+                // the columns (DECCOLM) does not move the others.
+                terminal.resize(self.grid.0, self.grid.1);
+            } else if size != self.grid {
+                // A program can change the columns (DECCOLM) without the window changing;
+                // the renderer and the shell follow before the frame is built.
                 self.renderer.resize_grid(size.0, size.1);
                 if let Some(session) = self.tabs.active_mut() {
                     if let Err(error) = session.pty.resize(pty_size(size.0, size.1)) {
@@ -1200,7 +1277,7 @@ impl Gui {
                 })
             })
             .flat_map(|tabs| tabs.iter())
-            .filter_map(|session| session.pty.foreground_process())
+            .flat_map(Tab::running)
             .collect()
     }
 
@@ -1289,7 +1366,7 @@ impl Gui {
                                 &is_dir,
                             )
                         });
-                        self.spawn_session_in(cwd)
+                        self.spawn_session_in(cwd).map(Tab::new)
                     }
                 };
                 let Some(mut session) = session else {
@@ -1360,24 +1437,294 @@ impl Gui {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let (rows, cols) = grid_dimensions(
-            (
-                size.width.saturating_sub(self.renderer.sidebar_width()),
-                size.height.saturating_sub(self.renderer.tab_bar_height()),
-            ),
+        let before = self.grid;
+        // Only the active tab: the others take the size when they are shown again.
+        self.layout_panes();
+        if self.grid != before {
+            tracing::info!(rows = self.grid.0, cols = self.grid.1, "terminal resized");
+        }
+    }
+
+    /// Where the terminal goes in the window, in physical pixels: right of the sidebar
+    /// and below the tab bar. Its panes share it (H13.1).
+    fn terminal_area(&self) -> bamboo_ui::Rect {
+        let size = self.window.inner_size();
+        let left = self.renderer.sidebar_width() as f32;
+        let top = self.renderer.tab_bar_height() as f32;
+        bamboo_ui::Rect {
+            x: left,
+            y: top,
+            width: (size.width as f32 - left).max(0.0),
+            height: (size.height as f32 - top).max(0.0),
+        }
+    }
+
+    /// The room around each pane and the width of its border, in physical pixels.
+    fn pane_room(&self) -> (f32, f32) {
+        let scale = self.window.scale_factor() as f32;
+        let style = self.settings.panes;
+        let border = if style.border {
+            (style.width_pt * scale).round().max(1.0)
+        } else {
+            0.0
+        };
+        ((style.gap_pt * scale).round(), border)
+    }
+
+    /// The rows and the columns of a pane whose outer edge is `rect`.
+    fn pane_grid(&self, rect: bamboo_ui::Rect) -> (usize, usize) {
+        let (_, border) = self.pane_room();
+        let content = rect.inset(border);
+        grid_dimensions(
+            (content.width as u32, content.height as u32),
             self.renderer.cell_metrics(),
             self.renderer.padding(),
-        );
-        if (rows, cols) == self.grid {
+        )
+    }
+
+    /// Places the panes of the active tab (H13.1): each takes its part of the terminal,
+    /// its grid, the size of its terminal and its shell, and its border. The grid of the
+    /// focused pane is the one the pointer and the keys work on.
+    fn layout_panes(&mut self) {
+        let size = self.window.inner_size();
+        // A minimized window reports a zero size.
+        if size.width == 0 || size.height == 0 {
             return;
         }
-        // Only the active tab: the others take the size when they are shown again.
-        if let Some(session) = self.tabs.active_mut() {
-            session.resize((rows, cols));
+        let area = self.terminal_area();
+        let (gap, border) = self.pane_room();
+        let padding = self.renderer.padding();
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let focused = tab.tree.focused();
+        let rects = tab.tree.rects(area, gap);
+        let mut layouts = Vec::with_capacity(rects.len());
+        self.pane_rects.clone_from(&rects);
+        for (id, rect) in rects {
+            let content = rect.inset(border);
+            let (rows, cols) = self.pane_grid(rect);
+            // The renderer counts from the edge of the sidebar, which can glide.
+            layouts.push(PaneLayout {
+                id,
+                origin: (
+                    (content.x - area.x).round() as u32 + padding.0,
+                    content.y.round() as u32 + padding.1,
+                ),
+                rows,
+                cols,
+            });
         }
-        self.renderer.resize_grid(rows, cols);
-        self.grid = (rows, cols);
-        tracing::info!(rows, cols, "terminal resized");
+        if let Some(tab) = self.tabs.active_mut() {
+            for layout in &layouts {
+                if let Some(session) = tab.session_mut(layout.id) {
+                    session.resize((layout.rows, layout.cols));
+                }
+            }
+        }
+        self.renderer.set_panes(&layouts, focused);
+        self.paint_panes(Instant::now());
+        if let Some(layout) = layouts.iter().find(|layout| layout.id == focused) {
+            self.grid = (layout.rows, layout.cols);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Gives the renderer the borders of the panes and, while they glide, the part of
+    /// each that is drawn. Returns whether they still glide.
+    fn paint_panes(&mut self, now: Instant) -> bool {
+        let area = self.terminal_area();
+        let (_, border) = self.pane_room();
+        let style = self.settings.panes;
+        let (active, inactive) = self
+            .renderer
+            .pane_border_colors(style.color, style.inactive);
+        let radius = style.radius_pt * self.window.scale_factor() as f32;
+        let focused = self.tabs.active().map(|tab| tab.tree.focused());
+        let progress = self.pane_glide.as_ref().map(|glide| glide.progress(now));
+        if progress.is_some_and(|progress| progress >= 1.0) {
+            self.pane_glide = None;
+        }
+        let glide = self.pane_glide.as_ref();
+        let progress = progress.unwrap_or(1.0);
+        // The renderer counts from the edge of the sidebar, which can glide.
+        let relative = |rect: bamboo_ui::Rect| [rect.x - area.x, rect.y, rect.width, rect.height];
+        let frame = |rect: bamboo_ui::Rect, color| PaneFrame {
+            rect: relative(rect),
+            color,
+            width: border,
+            radius,
+        };
+        let mut frames = Vec::new();
+        let mut clips = Vec::new();
+        for &(id, to) in &self.pane_rects {
+            let rect = glide.map_or(to, |glide| glide.place(id, to, progress));
+            if border > 0.0 && rect.width > 2.0 * border && rect.height > 2.0 * border {
+                let color = if Some(id) == focused {
+                    active
+                } else {
+                    inactive
+                };
+                frames.push(frame(rect, color));
+            }
+            if glide.is_some() {
+                clips.push((id, relative(rect.inset(border))));
+            }
+        }
+        if let Some(gone) = glide.and_then(|glide| glide.gone) {
+            let rect = gone.lerp(gone.shrunk(), progress);
+            if border > 0.0 && rect.width > 2.0 * border && rect.height > 2.0 * border {
+                frames.push(frame(rect, inactive));
+            }
+        }
+        self.renderer.set_pane_frames(&frames);
+        self.renderer.set_pane_clips(&clips);
+        self.pane_glide.is_some()
+    }
+
+    /// Moves the gliding panes on; gives when the next frame of it is due.
+    pub fn advance_pane_glide(&mut self) -> Option<Instant> {
+        self.pane_glide.as_ref()?;
+        let now = Instant::now();
+        let gliding = self.paint_panes(now);
+        self.window.request_redraw();
+        gliding.then(|| now + BAR_SCROLL_FRAME)
+    }
+
+    /// The pane of the active tab under the pointer, if it is on the terminal.
+    fn pane_under_pointer(&self) -> Option<SessionId> {
+        let tab = self.tabs.active()?;
+        let (gap, _) = self.pane_room();
+        let point = (self.position.0 as f32, self.position.1 as f32);
+        tab.tree.pane_at(self.terminal_area(), gap, point)
+    }
+
+    /// Splits the focused pane: `None` along its longer side (H13.1 R1). The new pane
+    /// starts its shell in the directory of the focused one and gets the focus.
+    fn split_pane(&mut self, direction: Option<Direction>) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let area = self.terminal_area();
+        let (gap, _) = self.pane_room();
+        let id = self.next_session;
+        let mut tree = tab.tree.clone();
+        let fits = |rect: bamboo_ui::Rect| {
+            let (rows, cols) = self.pane_grid(rect);
+            rows >= MIN_PANE_ROWS && cols >= MIN_PANE_COLS
+        };
+        let Ok(direction) = tree.split(id, direction, area, gap, fits) else {
+            if let Some(duration) = self.settings.notice_duration {
+                self.notices
+                    .flash("Too small to split", Instant::now(), duration);
+                self.refresh_notice();
+            }
+            return;
+        };
+        let cwd = self.start_directory(true);
+        let Some(session) = self.spawn_session_in(cwd) else {
+            return;
+        };
+        debug_assert_eq!(session.id, id);
+        let old = self.tabs.active().map(|tab| tab.tree.focused());
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.tree = tree;
+            tab.add(session);
+        }
+        self.pane_glide = Some(PaneGlide {
+            start: Instant::now(),
+            from: self.pane_rects.clone(),
+            grows: Some((id, direction)),
+            gone: None,
+        });
+        self.pane_focus_moved(old);
+    }
+
+    /// Gives the focus to the pane `id` of the active tab, as a click on it does.
+    fn focus_pane(&mut self, id: SessionId) {
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let old = tab.tree.focused();
+        if old == id || !tab.tree.focus(id) {
+            return;
+        }
+        self.pane_focus_moved(Some(old));
+    }
+
+    /// The focus of the active tab went from the pane `old` (if it is still open) to
+    /// another: what belonged to the old one ends, the new one is typed into, and the
+    /// panes are placed again (their borders change color).
+    fn pane_focus_moved(&mut self, old: Option<SessionId>) {
+        self.cancel_sequence();
+        self.latency.discard();
+        self.close_search();
+        self.cancel_preedit();
+        if self.focused
+            && let Some(old) = old
+            && let Some(session) = self.tabs.active().and_then(|tab| tab.session(old))
+        {
+            report_focus(session, false);
+        }
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        self.terminal = Arc::clone(&tab.terminal);
+        if self.focused {
+            report_focus(tab, true);
+        }
+        self.sync.reset();
+        self.pointer = Pointer::default();
+        self.selector = Selector::default();
+        self.link = None;
+        self.layout_panes();
+        self.refresh_tab_bar();
+        self.restart_blink();
+        self.window.request_redraw();
+    }
+
+    /// Closes the focused pane, asking first when a program runs in it; the last one
+    /// closes the tab (H13.1 R6, R7).
+    fn close_pane(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        if tab.panes() == 1 {
+            self.close_tab();
+            return;
+        }
+        if closing::should_close(tab.pty.foreground_process(), dialog::confirm_close_pane) {
+            let id = tab.tree.focused();
+            self.remove_pane(id);
+        }
+    }
+
+    /// Takes the pane `id` out of the active tab, which has others: its neighbor grows
+    /// into its place, and its shell gets `SIGHUP` as the session goes.
+    fn remove_pane(&mut self, id: SessionId) {
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let had_focus = tab.tree.focused() == id;
+        let Some(session) = tab.remove(id) else {
+            return;
+        };
+        drop(session);
+        self.pane_glide = Some(PaneGlide {
+            start: Instant::now(),
+            from: self.pane_rects.clone(),
+            grows: None,
+            gone: self
+                .pane_rects
+                .iter()
+                .find(|(pane, _)| *pane == id)
+                .map(|(_, rect)| *rect),
+        });
+        if had_focus {
+            self.pane_focus_moved(None);
+        } else {
+            self.layout_panes();
+        }
     }
 
     /// Whether the cursor needs a timer: it is visible, blinks, and the window has focus.
@@ -1459,38 +1806,38 @@ impl Gui {
     /// The session `id` wrote output: its replies go to its shell, and the frame is drawn
     /// again only if it is the one shown.
     fn session_output(&mut self, id: SessionId) {
-        let Some(index) = self.tabs.position(|session| session.id == id) else {
+        let Some(index) = self.tabs.position(|tab| tab.contains(id)) else {
             self.background_output(id);
             return;
         };
-        if let Some(session) = self.tabs.get(index) {
-            // The flag goes down before the replies are taken, so a reply left by the
-            // reader right after raises a new event instead of being lost.
-            session.output_pending.store(false, Ordering::Release);
-            session.flush_replies();
-        }
         let now = Instant::now();
         let active = index == self.tabs.active_index();
-        if active {
-            self.latency.output_arrived(now);
-        }
         let mut marked = false;
-        if let Some(session) = self.tabs.get_mut(index) {
-            session.title_due.get_or_insert(now + TITLE_DELAY);
-            if !active
-                && !session.activity
-                && !session.restored
-                && activity::marks(now, session.left_at)
-            {
-                session.activity = true;
+        let mut focused = false;
+        if let Some(tab) = self.tabs.get_mut(index) {
+            focused = active && tab.tree.focused() == id;
+            if let Some(session) = tab.session_mut(id) {
+                // The flag goes down before the replies are taken, so a reply left by the
+                // reader right after raises a new event instead of being lost.
+                session.output_pending.store(false, Ordering::Release);
+                session.flush_replies();
+                session.title_due.get_or_insert(now + TITLE_DELAY);
+            }
+            if !active && !tab.activity && !tab.restored && activity::marks(now, tab.left_at) {
+                tab.activity = true;
                 marked = true;
             }
+        }
+        if focused {
+            self.latency.output_arrived(now);
         }
         if marked {
             self.refresh_tab_bar();
         }
         if active {
-            self.restart_blink();
+            if focused {
+                self.restart_blink();
+            }
             self.window.request_redraw();
         }
     }
@@ -1504,16 +1851,18 @@ impl Gui {
             let Some(slot) = self.windows.get_mut(window) else {
                 continue;
             };
-            let Some(index) = slot.tabs.position(|session| session.id == id) else {
+            let Some(index) = slot.tabs.position(|tab| tab.contains(id)) else {
                 continue;
             };
             let mut marked = false;
-            if let Some(session) = slot.tabs.get_mut(index) {
-                session.output_pending.store(false, Ordering::Release);
-                session.flush_replies();
-                session.title_due.get_or_insert(now + TITLE_DELAY);
-                if !session.activity && !session.restored && activity::marks(now, session.left_at) {
-                    session.activity = true;
+            if let Some(tab) = slot.tabs.get_mut(index) {
+                if let Some(session) = tab.session_mut(id) {
+                    session.output_pending.store(false, Ordering::Release);
+                    session.flush_replies();
+                    session.title_due.get_or_insert(now + TITLE_DELAY);
+                }
+                if !tab.activity && !tab.restored && activity::marks(now, tab.left_at) {
+                    tab.activity = true;
                     marked = true;
                 }
             }
@@ -1534,48 +1883,27 @@ impl Gui {
                 continue;
             };
             for index in 0..slot.tabs.len() {
-                let Some(session) = slot.tabs.get_mut(index) else {
+                let Some(tab) = slot.tabs.get_mut(index) else {
                     continue;
                 };
-                match session.title_due {
-                    Some(due) if due <= now => {
-                        session.title_due = None;
-                        let folder = session.folder.clone();
-                        if let Some(title) = session.make_title(
-                            &self.settings.tab_title,
-                            index,
-                            self.home.as_deref(),
-                        ) && title != session.title
-                        {
-                            session.title = title;
-                            changed = true;
-                        }
-                        changed |= session.folder != folder;
-                    }
-                    Some(due) => next = Some(next.map_or(due, |next| next.min(due))),
-                    None => {}
+                let (tab_changed, due) =
+                    tab.advance_titles(&self.settings.tab_title, index, self.home.as_deref(), now);
+                changed |= tab_changed;
+                if let Some(due) = due {
+                    next = Some(next.map_or(due, |next| next.min(due)));
                 }
             }
         }
         (changed, next)
     }
 
-    /// Makes the title of the tab at `index` again. Returns whether it changed.
+    /// Makes the titles of the panes of the tab at `index` again. Returns whether any
+    /// changed.
     fn update_tab_title(&mut self, index: usize) -> bool {
-        let Some(session) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get_mut(index) else {
             return false;
         };
-        let folder = session.folder.clone();
-        let Some(title) = session.make_title(&self.settings.tab_title, index, self.home.as_deref())
-        else {
-            return false;
-        };
-        if title == session.title {
-            // The sidebar shows its folder.
-            return session.folder != folder;
-        }
-        session.title = title;
-        true
+        tab.update_titles(&self.settings.tab_title, index, self.home.as_deref())
     }
 
     /// Makes the titles of every tab again, when the format or the positions change.
@@ -1595,16 +1923,14 @@ impl Gui {
         let mut changed = false;
         let mut next: Option<Instant> = None;
         for index in 0..self.tabs.len() {
-            let Some(session) = self.tabs.get_mut(index) else {
+            let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
-            match session.title_due {
-                Some(due) if due <= now => {
-                    session.title_due = None;
-                    changed |= self.update_tab_title(index);
-                }
-                Some(due) => next = Some(next.map_or(due, |next| next.min(due))),
-                None => {}
+            let (tab_changed, due) =
+                tab.advance_titles(&self.settings.tab_title, index, self.home.as_deref(), now);
+            changed |= tab_changed;
+            if let Some(due) = due {
+                next = Some(next.map_or(due, |next| next.min(due)));
             }
         }
         let (background, due) = self.advance_background_titles(now);
@@ -1672,7 +1998,7 @@ impl Gui {
             return;
         };
         let previous = self.tabs.active_index();
-        self.tabs.push(session);
+        self.tabs.push(Tab::new(session));
         // A new tab can change the `{index}` of none of the others, but makes its own.
         self.update_tab_titles();
         self.show_active_tab(Some(previous));
@@ -1701,7 +2027,7 @@ impl Gui {
         let id = self.next_window;
         self.next_window += 1;
         self.windows.push(WindowSlot::new(id, last));
-        self.tabs = Tabs::new(session);
+        self.tabs = Tabs::new(Tab::new(session));
         self.enter_window();
     }
 
@@ -1766,7 +2092,16 @@ impl Gui {
     /// The shell of the session `id` ended: its tab closes, and its window with its last
     /// tab. Returns whether any tab is left.
     fn close_session(&mut self, id: SessionId) -> bool {
-        if let Some(index) = self.tabs.position(|session| session.id == id) {
+        if let Some(index) = self.tabs.position(|tab| tab.contains(id)) {
+            // A pane among others closes alone (H13.1 R8).
+            if self.tabs.get(index).is_some_and(|tab| tab.panes() > 1) {
+                if index == self.tabs.active_index() {
+                    self.remove_pane(id);
+                } else if let Some(tab) = self.tabs.get_mut(index) {
+                    drop(tab.remove(id));
+                }
+                return true;
+            }
             // Its shell has exited, so dropping the session does not wait for it.
             return self.remove_tab(index);
         }
@@ -1776,12 +2111,18 @@ impl Gui {
                 .windows
                 .get(window)?
                 .tabs
-                .position(|session| session.id == id)?;
+                .position(|tab| tab.contains(id))?;
             Some((window, index))
         });
         if let Some((window, index)) = found
             && let Some(slot) = self.windows.get_mut(window)
         {
+            if let Some(tab) = slot.tabs.get_mut(index)
+                && tab.panes() > 1
+            {
+                drop(tab.remove(id));
+                return !self.tabs.is_empty();
+            }
             drop(slot.tabs.remove(index));
             if slot.tabs.is_empty() {
                 drop(self.windows.remove(window));
@@ -1802,10 +2143,17 @@ impl Gui {
     /// Closes the tab at `index`, asking first when a program other than the shell runs
     /// in its foreground.
     fn close_tab_at(&mut self, index: usize) {
-        let Some(session) = self.tabs.get(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if closing::should_close(session.pty.foreground_process(), dialog::confirm_close_tab) {
+        // Every pane of it ends (H13.1 R7).
+        let running = tab.running();
+        let close = match running.as_slice() {
+            [] => true,
+            [one] => closing::should_close(Some(one.clone()), dialog::confirm_close_tab),
+            _ => closing::should_close_all(&running, dialog::confirm_close_tab_detail),
+        };
+        if close {
             self.remove_tab(index);
         }
     }
@@ -1856,13 +2204,17 @@ impl Gui {
         {
             report_focus(session, false);
         }
-        let grid = self.grid;
         let Some(session) = self.tabs.active_mut() else {
             return;
         };
-        session.resize(grid);
         session.activity = false;
         session.restored = false;
+        // Its panes take their places and sizes, once, without gliding.
+        self.pane_glide = None;
+        self.layout_panes();
+        let Some(session) = self.tabs.active() else {
+            return;
+        };
         self.terminal = Arc::clone(&session.terminal);
         self.sync.reset();
         if self.focused {
@@ -2094,10 +2446,7 @@ impl Gui {
         } else {
             &slot.tabs
         };
-        let running: Vec<_> = tabs
-            .iter()
-            .filter_map(|session| session.pty.foreground_process())
-            .collect();
+        let running: Vec<_> = tabs.iter().flat_map(Tab::running).collect();
         if !closing::should_close_all(&running, dialog::confirm_close_space) {
             return;
         }
@@ -3076,6 +3425,10 @@ impl Gui {
                 }
             }
             Action::Paste => self.paste_clipboard(),
+            Action::Split => self.split_pane(None),
+            Action::SplitRight => self.split_pane(Some(Direction::Right)),
+            Action::SplitDown => self.split_pane(Some(Direction::Down)),
+            Action::ClosePane => self.close_pane(),
             Action::SendText(bytes) => {
                 self.show_what_is_typed();
                 self.write_to_shell(bytes);
@@ -3306,6 +3659,22 @@ impl Gui {
         }
         let on_sidebar = self.on_sidebar();
         let on_bar = self.on_tab_bar();
+        if state == ElementState::Pressed
+            && !on_sidebar
+            && !on_bar
+            && self.renaming.is_none()
+            && let Some(id) = self.pane_under_pointer()
+            && self
+                .tabs
+                .active()
+                .is_some_and(|tab| tab.tree.focused() != id)
+        {
+            // A click on another pane gives it the focus and does nothing else: its
+            // release is swallowed like one on the bar (H13.1 R9).
+            self.focus_pane(id);
+            self.bar_press = true;
+            return;
+        }
         if state == ElementState::Pressed && !on_sidebar && !on_bar {
             // A click on the terminal ends a search.
             self.close_search();
@@ -3405,6 +3774,37 @@ impl Gui {
         }
         if self.on_tab_bar() {
             self.bar_wheel(delta);
+            return;
+        }
+        if let Some(id) = self.pane_under_pointer()
+            && let Some(tab) = self.tabs.active()
+            && tab.tree.focused() != id
+        {
+            // Over a pane without the focus the wheel goes through its history; its
+            // program gets the mouse once it has the focus (H13.1 R10).
+            let Some(terminal) = tab.session(id).map(|session| Arc::clone(&session.terminal))
+            else {
+                return;
+            };
+            let (lines, notch) = match delta {
+                MouseScrollDelta::LineDelta(_, y) => (y, true),
+                MouseScrollDelta::PixelDelta(position) => {
+                    let height = self.renderer.cell_metrics().height.max(1);
+                    ((position.y / f64::from(height)) as f32, false)
+                }
+            };
+            let (modes, alternate) = {
+                let terminal = lock(&terminal);
+                (terminal.input_modes(), terminal.alternate_screen())
+            };
+            if pointer::wheel_scrolls_history(modes, alternate) {
+                let rows = self.pointer.wheel(pointer::history_rows(lines, notch));
+                if let Some(action) = pointer::wheel_action(rows)
+                    && pointer::apply_scroll(action, &mut lock(&terminal))
+                {
+                    self.window.request_redraw();
+                }
+            }
             return;
         }
         let (lines, notch) = match delta {
@@ -3552,7 +3952,7 @@ struct WindowSlot {
     /// What tells it apart while the windows move or close.
     id: u64,
     /// Its tabs, while it is not the one shown.
-    tabs: Tabs<Session>,
+    tabs: Tabs<Tab>,
     /// The color of its icon, picked when it opens.
     icon: Rgb,
     /// The name it was given, shown instead of the folder of its active tab.
@@ -4025,6 +4425,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_sync(),
             gui.advance_frame(),
             gui.advance_autoscroll(),
+            gui.advance_pane_glide(),
         ]
         .into_iter()
         .flatten()

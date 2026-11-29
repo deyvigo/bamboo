@@ -151,6 +151,43 @@ impl Renderer {
         self.grid.resize_grid(&self.device, rows, cols);
     }
 
+    /// Places the panes of the tab shown and their sizes (H13.1); `focused` is the one
+    /// typed into. Resize each terminal to its size before the next update.
+    pub fn set_panes(&mut self, panes: &[crate::PaneLayout], focused: u64) {
+        self.grid
+            .set_panes(&self.device, &self.queue, panes, focused);
+    }
+
+    /// Uploads what changed in the terminal of the pane `id` without the focus. Call it
+    /// for each such pane before [`Self::update`] with the focused one.
+    pub fn update_pane(&mut self, id: u64, terminal: &mut Terminal) {
+        if self.configured {
+            self.grid.prepare_pane(&self.queue, id, terminal);
+        }
+    }
+
+    /// Holds the cells of the pane `id` during a synchronized update of its program.
+    pub fn set_pane_held(&mut self, id: u64, held: bool) {
+        self.grid.set_pane_held(id, held);
+    }
+
+    /// The colors of the borders of the panes, the focused one first: those asked for,
+    /// or the border of the active tab and that mixed with the background.
+    pub fn pane_border_colors(&self, active: Option<Rgb>, inactive: Option<Rgb>) -> (Rgb, Rgb) {
+        self.grid.pane_border_colors(active, inactive)
+    }
+
+    /// Draws the cells of the panes listed only inside their rectangles, while the panes
+    /// glide (H13.1); none draws them whole.
+    pub fn set_pane_clips(&mut self, clips: &[(u64, [f32; 4])]) {
+        self.grid.set_pane_clips(clips);
+    }
+
+    /// The borders of the panes; none takes them away.
+    pub fn set_pane_frames(&mut self, frames: &[crate::PaneFrame]) {
+        self.grid.set_pane_frames(frames);
+    }
+
     /// Shows the tabs `labels` in the bar above the grid, `active` being the one drawn.
     /// The bar is built again on the next frame only when something changed.
     pub fn set_tab_bar(&mut self, labels: &[&str], active: usize) {

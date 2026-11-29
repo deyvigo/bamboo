@@ -54,6 +54,31 @@ pub fn confirm_close_tab(program: Option<&str>) -> bool {
     }
 }
 
+/// Asks whether to close a pane where `program` still runs, which closing ends (H13.1).
+/// `true` is «Close». It blocks until the user answers.
+pub fn confirm_close_pane(program: Option<&str>) -> bool {
+    confirm_close("Close this pane?", &crate::closing::running_detail(program))
+}
+
+/// Asks whether to close a tab whose panes run programs; `detail` says which (H13.1).
+pub fn confirm_close_tab_detail(detail: &str) -> bool {
+    confirm_close("Close this tab?", detail)
+}
+
+/// Asks `message`, with `detail` below, and «Close» and «Cancel». `true` is «Close».
+fn confirm_close(message: &str, detail: &str) -> bool {
+    // SAFETY: as in `confirm_paste`.
+    unsafe {
+        let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+        let _: () = msg_send![&*alert, setMessageText: ns_string(message)];
+        let _: () = msg_send![&*alert, setInformativeText: ns_string(detail)];
+        let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Close")];
+        let _: Option<&AnyObject> = msg_send![&*alert, addButtonWithTitle: ns_string("Cancel")];
+        let response: isize = msg_send![&*alert, runModal];
+        response == FIRST_BUTTON
+    }
+}
+
 /// Asks whether to close a window of the sidebar where programs still run, which closing
 /// ends; `detail` says which. `true` is «Close». It blocks until the user answers.
 pub fn confirm_close_space(detail: &str) -> bool {

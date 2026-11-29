@@ -30,20 +30,11 @@ pub struct Session {
     pub shell: String,
     /// The title made for its tab (`tab-title-format`, or the title its program set).
     pub title: String,
-    /// The name given to its tab by hand, shown instead of the title.
-    pub name: Option<String>,
     /// The text last looked for in its terminal, shown again when the search opens.
     pub search_text: String,
     /// The last folder of its directory, for the sidebar: `~`, `dev`. Empty until the
     /// system tells it.
     pub folder: String,
-    /// It wrote something while in the background: its tab has the line of activity.
-    pub activity: bool,
-    /// It was opened again in the background when Bamboo opened (H11.3) and has not
-    /// been shown yet: its shell starting is not activity.
-    pub restored: bool,
-    /// When its tab last stopped being the active one.
-    pub left_at: Option<Instant>,
     /// When its title is to be made again, after it wrote output.
     pub title_due: Option<Instant>,
     /// Which title of its program the tab shows.
@@ -107,11 +98,7 @@ impl Session {
             id,
             title: shell.clone(),
             folder: String::new(),
-            name: None,
             search_text: String::new(),
-            activity: false,
-            restored: false,
-            left_at: None,
             shell,
             title_due: None,
             program_title: ProgramTitle::default(),
@@ -134,11 +121,6 @@ impl Session {
             tracing::warn!(%error, "failed to resize the shell's terminal");
         }
         self.grid = grid;
-    }
-
-    /// What its tab shows: the name given by hand, or the title.
-    pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.title)
     }
 
     /// The title of its tab with `format`, at position `index` from 0, or `None` while
@@ -168,6 +150,23 @@ impl Session {
             shell: &self.shell,
         };
         Some(format.tab_title(&vars))
+    }
+
+    /// Makes its title again (see [`Self::make_title`]). Returns whether the title or
+    /// the folder changed.
+    pub fn update_title(
+        &mut self,
+        format: &TitleFormat,
+        index: usize,
+        home: Option<&Path>,
+    ) -> bool {
+        let folder = self.folder.clone();
+        let Some(title) = self.make_title(format, index, home) else {
+            return false;
+        };
+        let changed = title != self.title || self.folder != folder;
+        self.title = title;
+        changed
     }
 
     pub fn write_all(&self, bytes: &[u8]) {

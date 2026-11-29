@@ -5,6 +5,7 @@
 //! [`TabStrip`], so they always agree.
 
 mod edit;
+mod panes;
 mod sidebar;
 mod sidebar_width;
 mod stack;
@@ -13,6 +14,7 @@ mod tabs;
 mod title;
 
 pub use edit::{EDIT_MAX_CHARS, EditKey, EditMods, EditOutcome, LineEdit};
+pub use panes::{Direction, PaneId, PaneTree, SplitError};
 pub use sidebar::{
     EntryPlace, Rect, SIDEBAR_GAP_PT, SIDEBAR_MARGIN_PT, SIDEBAR_PADDING_PT, SIDEBAR_RADIUS_PT,
     SIDEBAR_WIDTH_PT, Sidebar, SidebarBar, SidebarHit,

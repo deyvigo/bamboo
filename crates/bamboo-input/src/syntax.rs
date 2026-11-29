@@ -157,6 +157,26 @@ const ACTIONS: &[(&str, Action, &str)] = &[
         "Edits the name of the active tab in the bar",
     ),
     (
+        "split",
+        Action::Split,
+        "Splits the active pane in two along its longer side; the new pane gets the focus",
+    ),
+    (
+        "split_right",
+        Action::SplitRight,
+        "Splits the active pane with the new one on its right",
+    ),
+    (
+        "split_down",
+        Action::SplitDown,
+        "Splits the active pane with the new one below",
+    ),
+    (
+        "close_pane",
+        Action::ClosePane,
+        "Closes the active pane, asking first if a program is running; the last one closes the tab",
+    ),
+    (
         "new_workspace",
         Action::NewWorkspace,
         "Opens a new window in the sidebar, with a tab of its own",

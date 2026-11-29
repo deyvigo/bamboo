@@ -802,6 +802,102 @@ pub(crate) static KEYS: &[Key] = &[
         },
     },
     Key {
+        name: "pane-border",
+        description: "Whether each pane of a tab is drawn inside a rounded border, also when it is the only one.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "true or false",
+        template: "pane-border = true",
+        apply: |config, value| {
+            config.pane_border = boolean(value)?;
+            Ok(())
+        },
+        reset: |config| config.pane_border = Config::default().pane_border,
+        show: |config| vec![config.pane_border.to_string()],
+    },
+    Key {
+        name: "pane-border-color",
+        description: "The border of the pane with the focus. Without it, the one of the active tab (tab-bar-border).",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# pane-border-color = #565f89",
+        apply: |config, value| {
+            config.pane_border_color = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.pane_border_color = None,
+        show: |config| {
+            config
+                .pane_border_color
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        },
+    },
+    Key {
+        name: "pane-border-inactive-color",
+        description: "The border of the panes without the focus. Without it, pane-border-color mixed with the background.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "#rrggbb",
+        template: "# pane-border-inactive-color = #2a2e42",
+        apply: |config, value| {
+            config.pane_border_inactive_color = Some(color(value)?);
+            Ok(())
+        },
+        reset: |config| config.pane_border_inactive_color = None,
+        show: |config| {
+            config
+                .pane_border_inactive_color
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        },
+    },
+    Key {
+        name: "pane-border-width",
+        description: "How thick the border of a pane is, in points.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0.5 to 8",
+        template: "pane-border-width = 1",
+        apply: |config, value| {
+            config.pane_border_width = number(value, 0.5..=8.0)?;
+            Ok(())
+        },
+        reset: |config| config.pane_border_width = Config::default().pane_border_width,
+        show: |config| vec![config.pane_border_width.to_string()],
+    },
+    Key {
+        name: "pane-border-radius",
+        description: "The radius of the corners of a pane, in points; 0 makes them square.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 24",
+        template: "pane-border-radius = 8",
+        apply: |config, value| {
+            config.pane_border_radius = number(value, 0.0..=24.0)?;
+            Ok(())
+        },
+        reset: |config| config.pane_border_radius = Config::default().pane_border_radius,
+        show: |config| vec![config.pane_border_radius.to_string()],
+    },
+    Key {
+        name: "pane-gap",
+        description: "The room around each pane, in points: the same between two panes as to the edges of the terminal.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a number from 0 to 32",
+        template: "pane-gap = 4",
+        apply: |config, value| {
+            config.pane_gap = number(value, 0.0..=32.0)?;
+            Ok(())
+        },
+        reset: |config| config.pane_gap = Config::default().pane_gap,
+        show: |config| vec![config.pane_gap.to_string()],
+    },
+    Key {
         name: "window-padding-x",
         description: "The horizontal window padding, in points.",
         reload: Reload::Live,

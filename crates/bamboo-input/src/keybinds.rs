@@ -25,6 +25,15 @@ pub enum Action {
     GotoTab(u16),
     /// Edits the name of the active tab in the bar.
     RenameTab,
+    /// Splits the active pane along its longer side; the new pane gets the focus.
+    Split,
+    /// Splits the active pane with the new one on its right.
+    SplitRight,
+    /// Splits the active pane with the new one below.
+    SplitDown,
+    /// Closes the active pane, asking first when a program other than the shell runs in
+    /// it; the last pane of a tab closes the tab.
+    ClosePane,
     /// Opens a window of the sidebar with a tab of its own and makes it the active one.
     NewWorkspace,
     /// Closes the active window of the sidebar and its tabs, asking first when a program
@@ -343,7 +352,25 @@ impl Keybinds {
         // `ctrl+shift+,`, so opening the configuration is `ctrl+,` there.
         let rows: Vec<(Trigger, Option<Trigger>, Action)> = vec![
             (Trigger::new(Char('t'), M::CMD), None, Action::NewTab),
-            (Trigger::new(Char('w'), M::CMD), None, Action::CloseTab),
+            (Trigger::new(Char('w'), M::CMD), None, Action::ClosePane),
+            // `cmd+alt+w` would be `ctrl+alt+shift+w` on Linux, which closes the window.
+            (
+                Trigger::new(Char('w'), M::CMD_ALT),
+                Some(Trigger::new(Char('w'), M::CTRL_ALT)),
+                Action::CloseTab,
+            ),
+            (Trigger::new(Char('d'), M::CMD), None, Action::Split),
+            // `cmd+shift+d` would be `ctrl+shift+d` on Linux, which is `split` there.
+            (
+                Trigger::new(Char('d'), M::CMD_SHIFT),
+                Some(Trigger::new(Char('d'), M::CTRL_ALT)),
+                Action::SplitDown,
+            ),
+            (
+                Trigger::new(Char('d'), M::CMD_ALT),
+                None,
+                Action::SplitRight,
+            ),
             (Trigger::new(Char(']'), M::CMD_SHIFT), None, Action::NextTab),
             (
                 Trigger::new(Char('['), M::CMD_SHIFT),
@@ -975,7 +1002,9 @@ mod tests {
         for platform in [Platform::MacOs, Platform::Linux] {
             let binds = Keybinds::defaults(platform);
             assert!(!binds.is_empty());
-            assert!(binds.heap_bytes() <= 4096, "{}", binds.heap_bytes());
+            // Under 8 KiB: the map of the first steps doubled its buckets with the
+            // shortcuts of the panes (H13.1).
+            assert!(binds.heap_bytes() <= 8192, "{}", binds.heap_bytes());
         }
     }
 
@@ -1247,7 +1276,7 @@ mod tests {
             shift: true,
             ..BindMods::NONE
         };
-        assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::CloseTab));
+        assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::ClosePane));
         for platform in [Platform::MacOs, Platform::Linux] {
             let binds = Keybinds::defaults(platform);
             assert!(
@@ -1304,9 +1333,9 @@ mod tests {
         assert!(!Action::ToggleSidebar.main_screen_only());
         assert_eq!(
             get(&mac(), Char('w'), BindMods::CMD),
-            Some(Action::CloseTab)
+            Some(Action::ClosePane)
         );
-        assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::CloseTab));
+        assert_eq!(get(&linux, Char('w'), ctrl_shift), Some(Action::ClosePane));
         assert!(!Action::CloseTab.main_screen_only());
     }
 

@@ -16,7 +16,7 @@ Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre ses
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `window-save-state`, `quit-after-last-window-closed`, `log-level`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `window-save-state`, `quit-after-last-window-closed`, `pane-border`, `pane-border-color`, `pane-border-inactive-color`, `pane-border-width`, `pane-border-radius`, `pane-gap`, `log-level`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -86,6 +86,12 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `tab-min-width` | entero | `12` | Lo más estrecha que se hace una pestaña, en celdas (de 4 a 24); con más pestañas de las que caben, la barra se desplaza y las que salen se apilan en los bordes ([H8.7](specs/H8.7-many-tabs/spec.md), [H8.8](specs/H8.8-tab-bar-style/spec.md)) |
 | `tab-bar-background` | color | un tono del fondo hacia el texto (8 %) | Zona de pestañas, la píldora de arriba de la ventana ([H8.8](specs/H8.8-tab-bar-style/spec.md)) |
 | `tab-bar-border` | color | el texto al 40 % sobre el fondo | Borde de la pestaña activa y aro de la `×` bajo el puntero ([H8.8](specs/H8.8-tab-bar-style/spec.md)) |
+| `pane-border` | `true` \| `false` | `true` | Dibuja cada panel dentro de un borde redondeado, también si es el único de la pestaña ([H13.1](specs/H13.1-split-panes/spec.md)). Se aplica al guardar |
+| `pane-border-color` | color | el de `tab-bar-border` | Borde del panel con el foco. Se aplica al guardar |
+| `pane-border-inactive-color` | color | `pane-border-color` al 40 % sobre el fondo | Borde de los paneles sin foco. Se aplica al guardar |
+| `pane-border-width` | número de 0.5 a 8 (puntos) | `1` | Grosor del borde. Se aplica al guardar |
+| `pane-border-radius` | número de 0 a 24 (puntos) | `8` | Radio de las esquinas; `0` las deja rectas. Se aplica al guardar |
+| `pane-gap` | número de 0 a 32 (puntos) | `4` | Espacio alrededor de cada panel: el mismo entre dos paneles que hasta el borde del terminal. `window-padding-x/y` queda dentro del borde, entre él y el texto. Se aplica al guardar |
 | `tab-bar-opacity` | número de 0 a 1 | la mitad de transparente que `background-opacity` | Opacidad de la zona de pestañas. Con la ventana translúcida, lo que deja ver de detrás; con la ventana opaca, cuánto de su color se pone sobre el del terminal ([H8.8](specs/H8.8-tab-bar-style/spec.md)) |
 | `tab-activity-color` | color | color 4 de la paleta | Línea bajo una pestaña en segundo plano que escribió algo desde la última vez que se vio ([H8.6](specs/H8.6-tab-activity/spec.md)), y a la derecha de la entrada de la barra lateral de una ventana oculta con alguna pestaña así ([H10.4](specs/H10.4-window-activity/spec.md)) |
 | `tab-show-close-button` | `always` \| `hover` \| `never` | `hover` | Botón de cerrar |

@@ -28,6 +28,7 @@ mod settings;
 mod shared;
 mod state;
 mod sync;
+mod tab;
 mod watcher;
 
 use winit::event_loop::{ControlFlow, EventLoop};

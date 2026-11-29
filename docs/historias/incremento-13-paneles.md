@@ -10,6 +10,7 @@
 Como usuario, quiero dividir una pestaña en paneles horizontales o verticales.
 - **CA**: acciones `split_right`, `split_down` y `close_pane`.
 - **CA**: cada panel es una sesión independiente que hereda el directorio actual.
+- **Nota**: además, `split` divide como el diseño *dwindle* de Hyprland, y cada panel lleva un borde redondeado configurable. Spec: [H13.1](../specs/H13.1-split-panes/spec.md).
 
 ### H13.2 Mover y redimensionar
 Como usuario, quiero moverme entre paneles y cambiar su tamaño con el teclado.

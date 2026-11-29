@@ -194,7 +194,7 @@ pub(super) struct TabBar {
     /// The tab under the pointer, which shows its `×`.
     hover: Option<TabHover>,
     /// What the configuration sets of the bar.
-    style: TabBarStyle,
+    pub(super) style: TabBarStyle,
     /// The shortcut of each tab, in the order of the labels.
     shortcuts: Vec<Option<String>>,
     /// Which tabs have the line of activity, and its color.
@@ -1841,7 +1841,7 @@ impl GridRenderer {
         self.bar_gpu.bind_group = None;
         self.tab_bar.transition = None;
         self.tab_bar.dirty = true;
-        self.force_all = true;
+        self.invalidate_all();
         self.write_uniforms(queue);
     }
 
@@ -1887,7 +1887,7 @@ impl GridRenderer {
         if self.tab_bar.sidebar_pt != width_pt {
             self.tab_bar.sidebar_pt = width_pt;
             self.tab_bar.dirty = true;
-            self.force_all = true;
+            self.invalidate_all();
             self.write_uniforms(queue);
         }
     }
