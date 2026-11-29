@@ -23,5 +23,5 @@ Spec: [spec.md](spec.md) · Diseño: [diseno.md](diseno.md)
 
 **Cierre**
 - [x] Documentación: `memoria.md`, historia, tabla de specs (R11)
-- [ ] Marcar H12.2 como verificada en la spec, `specs/README.md` y este archivo
-- [ ] fmt, clippy, test y CI en verde
+- [x] Marcar H12.2 como verificada en la spec, `specs/README.md` y este archivo
+- [x] fmt, clippy, test y CI en verde

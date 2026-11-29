@@ -2,7 +2,7 @@
 
 Historia: [incremento-12-release.md](../../historias/incremento-12-release.md#h122-presupuesto-de-memoria)
 
-**Estado: En curso**
+**Estado: Verificada**
 
 ## Alcance
 Cerrar el presupuesto de [memoria.md](../../memoria.md) para la v0.1: medir todos sus escenarios con la versión actual (tras H12.1, que cambió la presentación a `Immediate`), corregir lo que no cumpla, dejar en la CI una medida automática de memoria que falle con una regresión de más del 10 %, comprobar que no hay fugas y decidir el asignador. Hoy hay dos excepciones aceptadas que esta historia revisa: el parpadeo con foco (74–80 MB, H2.2) y abrir y cerrar pestañas (+13,5 % en la lectura baja, H8.2).
@@ -48,11 +48,11 @@ Cerrar el presupuesto de [memoria.md](../../memoria.md) para la v0.1: medir todo
 | CA | Req. | Verificación | Estado |
 |---|---|---|---|
 | Se cumplen los objetivos de `memoria.md` | R1, R7–R9 | `bamboo-bench memory` y medida manual en la app (`script-fp.sh`), registradas en `memoria.md` | Pasa con dos excepciones aprobadas (parpadeo con foco, abrir y cerrar); números en `memoria.md` |
-| `bamboo-bench` en la CI; +10 % de RSS la falla | R2, R3 | Tests de la comparación con la base (por fase, límite del 10 %, archivo mal formado). Comprobación: con la base rebajada a mano, la CI falla | Pasa: tests de la comparación y `--check` con la base rebajada falla; la base se toma de la CI |
+| `bamboo-bench` en la CI; +10 % de RSS la falla | R2, R3 | Tests de la comparación con la base (por fase, límite del 10 %, archivo mal formado). Comprobación: con la base rebajada a mano, la CI falla | Pasa: tests de la comparación y `--check` con la base rebajada falla; base tomada de la CI (`macos-latest`) y job `memory` en verde |
 | Sin fugas en `dhat` ni en Leaks | R4–R6 | Test de `dhat` (R5); `leaks --atExit` en la CI; `leaks` manual en la app | Pasa: `dhat`, `leaks-check.sh` 0 fugas; en la app, 288 de macOS (`AppIntents`), ninguna de Bamboo |
 | Decisión documentada sobre el asignador | R10 | Números de las dos variantes en `memoria.md` | Hecho: el del sistema |
 | Documentación | R11 | `memoria.md`, historia, tabla de specs | Hecho |
-| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | fmt, clippy y test en verde; CI al subir |
+| Calidad | todos | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` y CI en verde | Pasa: fmt, clippy, test y CI en verde (también el job `memory`) |
 
 ## Decisiones (aprobadas por el usuario)
 1. **Primero medir, luego corregir**, como en H12.1: el cambio a `Immediate` puede haber movido los números. Lo que se corrija se añade a la spec antes del código.
