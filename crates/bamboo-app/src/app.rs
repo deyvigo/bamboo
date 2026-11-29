@@ -121,6 +121,9 @@ pub enum UserEvent {
     ConfigChanged,
     /// `SIGUSR2`: read the configuration again right away.
     ReloadConfig,
+    /// The Dock icon was clicked, or Bamboo opened again while it runs (H12.5): a new
+    /// window without one, the one there is to the front otherwise.
+    Reopen,
 }
 
 fn lock(terminal: &SharedTerminal) -> MutexGuard<'_, Terminal> {
@@ -1149,8 +1152,8 @@ impl Gui {
     }
 
     /// Saves the size and the place of the window, unless it is in full screen, and the
-    /// width of the sidebar, for the next time Bamboo opens.
-    fn save_state(&self) {
+    /// width of the sidebar, for the next time a window opens (H9.6, H9.9).
+    fn save_window(&self) {
         let scale_factor = self.window.scale_factor();
         let (window, position) = if self.window.fullscreen().is_none() {
             let size = self.window.inner_size().to_logical::<f32>(scale_factor);
@@ -1174,7 +1177,37 @@ impl Gui {
             sidebar_width: Some(self.sidebar.expanded()),
             sidebar_folded: Some(self.sidebar.folded()),
         });
+    }
+
+    /// Saves the window and, with `window-save-state = always`, its spaces and tabs:
+    /// what Bamboo does when it ends.
+    fn save_state(&self) {
+        self.save_window();
         self.save_session();
+    }
+
+    /// What a program running in the foreground of any tab of any space is, to ask
+    /// before the window closes with them (H12.5 R2).
+    fn running_programs(&self) -> Vec<bamboo_pty::ForegroundProcess> {
+        let active = self.windows.active_index();
+        (0..self.windows.len())
+            .filter_map(|index| {
+                let slot = self.windows.get(index)?;
+                Some(if index == active {
+                    &self.tabs
+                } else {
+                    &slot.tabs
+                })
+            })
+            .flat_map(|tabs| tabs.iter())
+            .filter_map(|session| session.pty.foreground_process())
+            .collect()
+    }
+
+    /// Brings the window to the front, out of the Dock if it was minimized (H12.5 R7).
+    fn bring_to_front(&self) {
+        self.window.set_minimized(false);
+        self.window.focus_window();
     }
 
     /// With `window-save-state = always`, saves the windows and their tabs for the next
@@ -3756,7 +3789,10 @@ pub struct App {
     warnings: Vec<bamboo_config::Warning>,
     /// The files the configuration read at startup; the first is the main one.
     config_files: Vec<PathBuf>,
+    /// The window, `None` while Bamboo sits in the Dock without one (H12.5).
     gui: Option<Gui>,
+    /// Whether the handler of the Dock icon is in place.
+    reopen_installed: bool,
     error: Option<anyhow::Error>,
 }
 
@@ -3773,21 +3809,14 @@ impl App {
             warnings,
             config_files,
             gui: None,
+            reopen_installed: false,
             error: None,
         }
     }
 
-    /// Returns the error that stopped the application, if any.
-    pub fn into_result(self) -> anyhow::Result<()> {
-        self.error.map_or(Ok(()), Err)
-    }
-}
-
-impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gui.is_some() {
-            return;
-        }
+    /// Opens the window: with what was read at startup the first time, and reading the
+    /// configuration again afterwards (H12.5 R5).
+    fn open_window(&mut self, event_loop: &ActiveEventLoop) {
         match Gui::new(
             event_loop,
             self.proxy.clone(),
@@ -3803,17 +3832,81 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    /// Reads the configuration again for a new window, as at startup.
+    fn reread_config(&mut self) {
+        let loaded = bamboo_config::read_config();
+        for warning in &loaded.warnings {
+            tracing::warn!("configuration: {warning}");
+        }
+        if let Some(config) = &loaded.config {
+            self.settings = Settings::from_config(config);
+        }
+        crate::logging::set_level(&self.settings.log_level);
+        self.warnings = loaded.warnings;
+        self.config_files = loaded.files;
+    }
+
+    /// Closes the window with its spaces and their shells (H12.5 R1–R4): what it looked
+    /// like is kept, what it had is not, and Bamboo stays in the Dock unless
+    /// `quit-after-last-window-closed` says to end it.
+    fn close_window(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(gui) = self.gui.take() else {
+            return;
+        };
+        gui.save_window();
+        session_state::remove();
+        gui.latency.report();
+        // The configuration of the window, which may have changed since startup.
+        self.settings = gui.settings.clone();
+        // Dropping the `Gui` closes the window, ends the shells and lets go of the GPU.
+        drop(gui);
+        match closing::after_close(self.settings.quit_after_last_window_closed) {
+            closing::AfterClose::Quit => event_loop.exit(),
+            closing::AfterClose::StayInDock => {
+                tracing::info!("window closed: Bamboo stays in the Dock");
+            }
+        }
+    }
+
+    /// Returns the error that stopped the application, if any.
+    pub fn into_result(self) -> anyhow::Result<()> {
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.reopen_installed {
+            self.reopen_installed = true;
+            crate::reopen::install(self.proxy.clone());
+        }
+        if self.gui.is_some() {
+            return;
+        }
+        self.open_window(event_loop);
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::ShellExited(id, status) => {
                 log_shell_exit(status);
-                let open = self.gui.as_mut().is_some_and(|gui| gui.close_session(id));
-                if !open {
-                    // Dropping the `Gui` on the way out cleans up what the shells left
-                    // behind.
-                    event_loop.exit();
+                // Without a window, it is a shell of the one that closed.
+                let Some(gui) = self.gui.as_mut() else {
+                    return;
+                };
+                if !gui.close_session(id) {
+                    // The shell of the last tab: the window closes with it.
+                    self.close_window(event_loop);
                 }
             }
+            UserEvent::Reopen => match self.gui.as_ref() {
+                Some(gui) => gui.bring_to_front(),
+                None => {
+                    tracing::info!("reopen: a new window");
+                    self.reread_config();
+                    self.open_window(event_loop);
+                }
+            },
             UserEvent::ConfigChanged => {
                 if let Some(gui) = self.gui.as_mut() {
                     // The flag goes down first, like `output_pending`: a change right
@@ -3843,7 +3936,14 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // As closing every space: a program running in one is asked about.
+                let running = gui.running_programs();
+                if closing::should_close_all(&running, dialog::confirm_close_space) {
+                    self.close_window(event_loop);
+                }
+                return;
+            }
             WindowEvent::Resized(_) => gui.sync_size(),
             WindowEvent::Moved(_) => gui.update_refresh(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -3891,7 +3991,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // `close_tab` on the last tab leaves the window empty: it closes with it.
         if gui.tabs.is_empty() {
-            event_loop.exit();
+            self.close_window(event_loop);
         }
     }
 

@@ -23,6 +23,22 @@ pub fn running_detail(program: Option<&str>) -> String {
     }
 }
 
+/// What closing the window does (H12.5): Bamboo stays in the Dock without one, as
+/// other macOS applications, unless `quit-after-last-window-closed` says to end it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterClose {
+    StayInDock,
+    Quit,
+}
+
+pub fn after_close(quit_after_last_window_closed: bool) -> AfterClose {
+    if quit_after_last_window_closed {
+        AfterClose::Quit
+    } else {
+        AfterClose::StayInDock
+    }
+}
+
 /// Whether to close a window whose tabs have `running` in their foreground, one per tab
 /// where a program other than the shell runs. `confirm` asks the user with what the
 /// question says, and is only called when one runs.
@@ -142,5 +158,11 @@ mod tests {
             all_running_detail(&[None]),
             "A program is still running in it and will be ended."
         );
+    }
+
+    #[test]
+    fn closing_the_window_keeps_bamboo_in_the_dock_unless_asked() {
+        assert_eq!(after_close(false), AfterClose::StayInDock);
+        assert_eq!(after_close(true), AfterClose::Quit);
     }
 }

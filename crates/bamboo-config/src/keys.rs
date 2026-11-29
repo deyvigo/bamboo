@@ -939,6 +939,20 @@ pub(crate) static KEYS: &[Key] = &[
         },
     },
     Key {
+        name: "quit-after-last-window-closed",
+        description: "Whether closing the window ends Bamboo. With false, as other macOS applications do, Bamboo stays in the Dock without a window, and clicking its icon opens a new one.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "true or false",
+        template: "quit-after-last-window-closed = false",
+        apply: |config, value| {
+            config.quit_after_last_window_closed = boolean(value)?;
+            Ok(())
+        },
+        reset: |config| config.quit_after_last_window_closed = false,
+        show: |config| vec![config.quit_after_last_window_closed.to_string()],
+    },
+    Key {
         name: "log-level",
         description: "What Bamboo writes to its log (~/Library/Logs/Bamboo/bamboo.log): a level (trace, debug, info, warn, error, off), parts of Bamboo with their level (`bamboo_term::unsupported=debug`), or both separated by commas. The variable BAMBOO_LOG, when set, takes its place.",
         reload: Reload::Live,

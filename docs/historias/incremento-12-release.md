@@ -21,6 +21,7 @@ Como usuario, quiero que Bamboo cumpla el presupuesto de memoria completo.
 ### H12.3 Instalación
 Como usuario, quiero instalar Bamboo como aplicación.
 - **CA**: `Bamboo.app` firmada, con terminfo incluido y scripts de integración dentro del paquete.
+- **Pendiente de [H12.5](../specs/H12.5-macos-window/spec.md) (R6)**: comprobar con el `.app` que abrirlo desde Spotlight, Finder u `open -a Bamboo` sin ventana abre una (evento «reopen») y con ventana la trae al frente, sin lanzar un segundo proceso. Con el binario suelto no se puede probar.
 
 ### H12.4 Diagnóstico
 Como usuario, quiero logs de diagnóstico.
@@ -32,7 +33,7 @@ Como usuario de macOS, quiero que cerrar la ventana se comporte como en el resto
 - **CA**: hacer clic en el icono del Dock sin ventanas abiertas crea una ventana nueva.
 - **CA**: sin ventanas, se liberan la superficie y los recursos de GPU para mantener la memoria baja.
 - **CA**: opción `quit-after-last-window-closed` (por defecto `false` en macOS) para quien prefiera terminar al cerrar la última ventana.
-- **Nota**: hasta entonces, cerrar la ventana termina el proceso (decisión tomada en [H0.2](../specs/H0.2-native-window/diseno.md)).
+- **Nota**: hasta entonces, cerrar la ventana terminaba el proceso (decisión tomada en [H0.2](../specs/H0.2-native-window/diseno.md)). Spec: [H12.5](../specs/H12.5-macos-window/spec.md).
 
 ### H12.6 Cursor sin frames (posterior a la v0.1)
 Como usuario, quiero que el cursor parpadee sin que Bamboo retenga memoria gráfica.
