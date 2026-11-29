@@ -159,14 +159,45 @@ impl Selector {
     }
 }
 
+/// How often the view moves while a selection is dragged above or below the text, with
+/// the pointer still or moving.
+pub const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The most rows the view moves at each step, far from the text.
+pub const AUTOSCROLL_MAX_ROWS: usize = 10;
+
+/// How many rows the view moves at each step of a drag with the pointer `y` physical
+/// pixels down the window: none over the text, one just above or below it, and one more
+/// for each row farther away, up to [`AUTOSCROLL_MAX_ROWS`].
+pub fn autoscroll_rows(y: f64, cell_height: u32, top: u32, rows: usize) -> usize {
+    if cell_height == 0 {
+        return 0;
+    }
+    let top = f64::from(top);
+    let bottom = top + (rows as u32 * cell_height) as f64;
+    let beyond = if y < top {
+        top - y
+    } else if y >= bottom {
+        y - bottom
+    } else {
+        return 0;
+    };
+    (1 + (beyond / f64::from(cell_height)) as usize).min(AUTOSCROLL_MAX_ROWS)
+}
+
 /// Moves the free end of the selection to `cell`. Above or below the text it also moves
-/// the view one row towards the older or the newer output (nothing on the alternate
+/// the view `rows` rows towards the older or the newer output (nothing on the alternate
 /// screen, which has no history). Says whether anything changed.
-pub fn drag_selection(terminal: &mut Terminal, cell: (usize, usize), edge: Edge) -> bool {
+pub fn drag_selection(
+    terminal: &mut Terminal,
+    cell: (usize, usize),
+    edge: Edge,
+    rows: usize,
+) -> bool {
     let scrolled = match edge {
+        _ if rows == 0 => false,
         Edge::Inside => false,
-        Edge::Above => terminal.scroll_up(1),
-        Edge::Below => terminal.scroll_down(1),
+        Edge::Above => terminal.scroll_up(rows),
+        Edge::Below => terminal.scroll_down(rows),
     };
     let moved = terminal.select_update(cell.0, cell.1);
     scrolled || moved
@@ -823,14 +854,14 @@ mod tests {
     fn dragging_above_the_text_moves_the_view_back_a_row_and_extends_the_selection() {
         let mut terminal = history_terminal();
         terminal.select_start(SelectionKind::Line, 0, 0);
-        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above));
+        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above, 1));
         assert_eq!(terminal.display_offset(), 1);
-        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above));
+        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above, 1));
         assert_eq!(terminal.display_offset(), 2);
         let text = terminal.selection_text().unwrap();
         assert_eq!(text.lines().count(), 3, "{text:?}");
         // Below it comes back.
-        assert!(drag_selection(&mut terminal, (3, 0), Edge::Below));
+        assert!(drag_selection(&mut terminal, (3, 0), Edge::Below, 1));
         assert_eq!(terminal.display_offset(), 1);
     }
 
@@ -838,9 +869,35 @@ mod tests {
     fn dragging_inside_changes_only_when_the_selection_does() {
         let mut terminal = history_terminal();
         terminal.select_start(SelectionKind::Simple, 0, 0);
-        assert!(drag_selection(&mut terminal, (0, 1), Edge::Inside));
-        assert!(!drag_selection(&mut terminal, (0, 1), Edge::Inside));
+        assert!(drag_selection(&mut terminal, (0, 1), Edge::Inside, 0));
+        assert!(!drag_selection(&mut terminal, (0, 1), Edge::Inside, 0));
         assert_eq!(terminal.display_offset(), 0);
+    }
+
+    #[test]
+    fn the_view_moves_faster_the_farther_the_pointer_is_from_the_text() {
+        // Rows of 20 px from y = 30 to y = 90.
+        let rows = |y| autoscroll_rows(y, 20, 30, 3);
+        assert_eq!(rows(30.0), 0);
+        assert_eq!(rows(89.0), 0);
+        assert_eq!(rows(29.0), 1);
+        assert_eq!(rows(90.0), 1);
+        assert_eq!(rows(9.0), 2);
+        assert_eq!(rows(-60.0), 5);
+        assert_eq!(rows(130.0), 3);
+        assert_eq!(rows(10_000.0), AUTOSCROLL_MAX_ROWS);
+        assert_eq!(autoscroll_rows(0.0, 0, 30, 3), 0);
+    }
+
+    #[test]
+    fn a_step_far_from_the_text_moves_several_rows() {
+        let mut terminal = history_terminal();
+        terminal.select_start(SelectionKind::Simple, 0, 0);
+        assert!(drag_selection(&mut terminal, (0, 0), Edge::Above, 3));
+        assert_eq!(terminal.display_offset(), 3);
+        // Moving the end without a step does not scroll.
+        assert!(!drag_selection(&mut terminal, (0, 0), Edge::Above, 0));
+        assert_eq!(terminal.display_offset(), 3);
     }
 
     #[test]
@@ -848,7 +905,7 @@ mod tests {
         let mut terminal = history_terminal();
         bamboo_term::Processor::new().advance(&mut terminal, b"\x1b[?1049h");
         terminal.select_start(SelectionKind::Line, 1, 0);
-        drag_selection(&mut terminal, (0, 0), Edge::Above);
+        drag_selection(&mut terminal, (0, 0), Edge::Above, 1);
         assert_eq!(terminal.display_offset(), 0);
     }
 }

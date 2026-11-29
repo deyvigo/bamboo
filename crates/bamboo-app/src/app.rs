@@ -235,6 +235,9 @@ struct Gui {
     last_present: Option<Instant>,
     /// At most one frame per refresh, unless urgent (H12.1 R9).
     pacer: FramePacer,
+    /// When the view moves next while a selection is dragged above or below the text,
+    /// with the pointer still or not (H6.2 R9).
+    autoscroll_at: Option<Instant>,
     /// The window changed size: the next frame is drawn at once.
     size_changed: bool,
     key_showed_cursor: bool,
@@ -498,6 +501,7 @@ impl Gui {
             latency: Probe::default(),
             last_present: None,
             pacer: FramePacer::default(),
+            autoscroll_at: None,
             size_changed: false,
             key_showed_cursor: false,
             link: None,
@@ -2647,6 +2651,45 @@ impl Gui {
         self.latency.key_sent(Instant::now());
     }
 
+    /// While a selection is dragged above or below the text, moves the view and the end
+    /// of the selection at each step, faster the farther the pointer is, also with the
+    /// pointer still. Gives when the next step is.
+    fn advance_autoscroll(&mut self) -> Option<Instant> {
+        let due = self.autoscroll_at?;
+        let now = Instant::now();
+        if !self.selector.dragging() {
+            self.autoscroll_at = None;
+            return None;
+        }
+        if now < due {
+            return Some(due);
+        }
+        let metrics = self.renderer.cell_metrics();
+        let origin = self.renderer.grid_origin();
+        let (cell, edge) = pointer::drag_target(
+            self.position,
+            (metrics.width, metrics.height),
+            origin,
+            self.grid,
+        );
+        let rows = pointer::autoscroll_rows(self.position.1, metrics.height, origin.1, self.grid.0);
+        let changed = {
+            let mut terminal = lock(&self.terminal);
+            edge != pointer::Edge::Inside
+                && !terminal.alternate_screen()
+                && pointer::drag_selection(&mut terminal, cell, edge, rows)
+        };
+        if !changed {
+            // Over the text, at an end of the history, or with nothing to scroll: the
+            // next move outside starts it again.
+            self.autoscroll_at = None;
+            return None;
+        }
+        self.window.request_redraw();
+        self.autoscroll_at = Some(now + pointer::AUTOSCROLL_INTERVAL);
+        self.autoscroll_at
+    }
+
     /// Draws the frame that waited for its refresh, when it is due. Gives when that is.
     fn advance_frame(&mut self) -> Option<Instant> {
         if self.pacer.take_due(Instant::now()) {
@@ -3167,8 +3210,14 @@ impl Gui {
                 self.renderer.grid_origin(),
                 self.grid,
             );
-            if pointer::drag_selection(&mut lock(&self.terminal), cell, edge) {
+            // Above or below the text the view moves on a timer, not with the moves.
+            if pointer::drag_selection(&mut lock(&self.terminal), cell, edge, 0) {
                 self.window.request_redraw();
+            }
+            if edge == pointer::Edge::Inside {
+                self.autoscroll_at = None;
+            } else if self.autoscroll_at.is_none() {
+                self.autoscroll_at = Some(Instant::now());
             }
         }
         // Over the sidebar, also while it peeks over the grid, the program hears nothing.
@@ -3308,7 +3357,10 @@ impl Gui {
                 lock(&self.terminal).select_start(kind, cell.0, cell.1);
                 self.window.request_redraw();
             }
-            ElementState::Released => self.selector.release(),
+            ElementState::Released => {
+                self.selector.release();
+                self.autoscroll_at = None;
+            }
         }
     }
 
@@ -3871,6 +3923,7 @@ impl ApplicationHandler<UserEvent> for App {
             gui.advance_peek(),
             gui.advance_sync(),
             gui.advance_frame(),
+            gui.advance_autoscroll(),
         ]
         .into_iter()
         .flatten()
