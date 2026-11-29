@@ -227,7 +227,7 @@ struct Gui {
     /// The input method is off while `cmd` is held, after a composition was cancelled
     /// for a shortcut: it comes back when `cmd` is released.
     ime_paused: bool,
-    /// How long typed keys take to be seen, with `RUST_LOG=bamboo_app::latency=debug`
+    /// How long typed keys take to be seen, with `BAMBOO_LOG=bamboo_app::latency=debug`
     /// (H12.1).
     latency: Probe,
     /// When the last frame was handed to macOS, and whether a key just showed the
@@ -580,6 +580,7 @@ impl Gui {
             size_after_reload(self.config_font_size, file_size, self.settings.font_size_pt);
         let bar_size_changed = file_size != self.config_font_size;
         self.config_font_size = file_size;
+        crate::logging::set_level(&new.log_level);
         let changes = self.apply_settings(new);
         if bar_size_changed
             || changes.bar_font_family

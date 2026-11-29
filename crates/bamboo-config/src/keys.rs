@@ -47,6 +47,26 @@ pub(crate) struct Key {
 
 /// Keys of `configuracion.md` that Bamboo does not apply yet. They are accepted and ignored
 /// without a warning, so a file copied from the documentation does not fill the log.
+/// Whether `value` is a log filter as `BAMBOO_LOG` takes it: directives separated by
+/// commas, each a level or `target=level`, where a target is a Rust path.
+pub fn valid_log_filter(value: &str) -> bool {
+    const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
+    let level = |text: &str| LEVELS.contains(&text.to_ascii_lowercase().as_str());
+    let target = |text: &str| {
+        !text.is_empty()
+            && text.split("::").all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    };
+    !value.is_empty()
+        && value
+            .split(',')
+            .all(|directive| match directive.trim().split_once('=') {
+                Some((name, value)) => target(name.trim()) && level(value.trim()),
+                None => level(directive.trim()),
+            })
+}
+
 pub(crate) const PENDING: &[&str] = &[
     "tab-bar-height",
     "tab-show-close-button",
@@ -917,6 +937,23 @@ pub(crate) static KEYS: &[Key] = &[
                 blur => blur.to_string(),
             }]
         },
+    },
+    Key {
+        name: "log-level",
+        description: "What Bamboo writes to its log (~/Library/Logs/Bamboo/bamboo.log): a level (trace, debug, info, warn, error, off), parts of Bamboo with their level (`bamboo_term::unsupported=debug`), or both separated by commas. The variable BAMBOO_LOG, when set, takes its place.",
+        reload: Reload::Live,
+        file_level: false,
+        values: "a level, target=level, or several separated by commas",
+        template: "log-level = info",
+        apply: |config, value| {
+            if !valid_log_filter(value) {
+                return Err(Invalid);
+            }
+            config.log_level = value.to_owned();
+            Ok(())
+        },
+        reset: |config| config.log_level = "info".to_string(),
+        show: |config| vec![config.log_level.clone()],
     },
     Key {
         name: "window-save-state",

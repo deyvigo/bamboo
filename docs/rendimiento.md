@@ -14,10 +14,10 @@ tecla ──shell──► salida ──Bamboo──► frame entregado a macOS 
 
 ## Cómo medir
 
-**En la app**: con `RUST_LOG=bamboo_app::latency=debug`, Bamboo escribe en el registro, cada 200 teclas y al cerrarse, la mediana, p95, p99 y el máximo de los tramos *shell*, *Bamboo* y el total:
+**En la app**: con `BAMBOO_LOG=bamboo_app::latency=debug`, Bamboo escribe en el registro, cada 200 teclas y al cerrarse, la mediana, p95, p99 y el máximo de los tramos *shell*, *Bamboo* y el total:
 
 ```
-RUST_LOG=bamboo_app::latency=debug cargo run --release -p bamboo-app
+BAMBOO_LOG=bamboo_app::latency=debug cargo run --release -p bamboo-app
 ```
 
 Cuentan las teclas escritas en la shell de la pestaña que se ve (no los atajos, ni la búsqueda, ni renombrar). Una tecla sin eco en un segundo (una contraseña) no cuenta.

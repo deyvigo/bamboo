@@ -185,6 +185,8 @@ pub struct Config {
     pub working_directory: WorkingDirectory,
     /// `window-save-state`.
     pub save_state: SaveState,
+    /// `log-level`: what Bamboo logs, as `BAMBOO_LOG` takes it.
+    pub log_level: String,
     pub shell_integration: ShellIntegration,
 }
 
@@ -265,6 +267,7 @@ impl Default for Config {
             tab_title_format: bamboo_ui::DEFAULT_TITLE_FORMAT.to_string(),
             working_directory: WorkingDirectory::Inherit,
             save_state: SaveState::Never,
+            log_level: "info".to_string(),
             shell_integration: ShellIntegration::Auto,
         }
     }

@@ -85,6 +85,8 @@ pub struct Settings {
     /// Whether the windows and tabs are saved when Bamboo closes and opened again
     /// (`window-save-state`); read when it closes and when it opens.
     pub save_state: SaveState,
+    /// What is logged (`log-level`), unless `BAMBOO_LOG` says; applied when it changes.
+    pub log_level: String,
     /// Whether a new session gets the zsh integration; read when one opens.
     pub shell_integration: ShellIntegration,
 }
@@ -349,6 +351,7 @@ impl Settings {
             sidebar_visible: config.sidebar_visible,
             working_directory: config.working_directory.clone(),
             save_state: config.save_state,
+            log_level: config.log_level.clone(),
             shell_integration: config.shell_integration,
         }
     }

@@ -16,7 +16,7 @@ Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre ses
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `window-save-state`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `window-save-state`, `log-level`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -74,6 +74,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `window-padding-x` | entero | `8` | Margen horizontal |
 | `window-padding-y` | entero | `6` | Margen vertical |
 | `window-save-state` | `always` \| `never` | `never` | Con `always`, al cerrar Bamboo se guardan los espacios de la barra lateral y sus pestañas (nombres, colores, carpetas, activos) y al abrirlo se vuelven a crear, cada pestaña con una shell nueva en su carpeta ([H11.3](specs/H11.3-restore-state/spec.md)). Con `never` no se guarda nada y se borra lo guardado. El tamaño y el sitio de la ventana se recuerdan siempre |
+| `log-level` | nivel, `objetivo=nivel` o varios separados por comas | `info` | Qué escribe Bamboo en su registro (ver [Diagnóstico](#diagnóstico)). `BAMBOO_LOG`, si está, gana. Se aplica al guardar el archivo ([H12.4](specs/H12.4-diagnostics/spec.md)) |
 
 ### Pestañas
 
@@ -124,6 +125,22 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `keybind` | `atajo=acción`, `atajo=unbind` o `clear` (repetible) | Ver [atajos.md](atajos.md). Redefine, desactiva o quita atajos; `atajo=send_text:<texto>` escribe texto en el shell (con escapes `\xNN`, `\n`, `\r`, `\t`, `\\`, ver [Enviar texto](atajos.md#enviar-texto)); se aplica al guardar |
 | `notice-duration` | duración de `0` a `10s` (`ms` o `s`; sin unidad, milisegundos), defecto `500ms` | Lo que dura un aviso breve abajo a la derecha de la ventana («Copied»). `0` no muestra ninguno; el de una secuencia de atajos pendiente se ve igual. Ver [atajos.md](atajos.md#avisos). Se aplica al guardar |
 | `keybind-sequence-timeout` | duración de `0` a `60s` (`ms` o `s`; sin unidad, milisegundos), defecto `1000ms` | Espera máxima entre pasos de una secuencia de atajos; `0` espera sin límite. Si se agota, las teclas pulsadas van al programa. Se aplica al guardar |
+
+## Diagnóstico
+
+Bamboo escribe su registro en `~/Library/Logs/Bamboo/bamboo.log` (Console.app lo lista en *Informes de registro*) y, si se abrió desde una terminal, también en ella. Al arrancar, el registro anterior pasa a `bamboo.previous.log`, así que el de una sesión que falló sigue ahí al volver a abrir. Cada archivo se corta en 10 MB. Un `panic` queda escrito con su mensaje y la línea del código. Ningún nivel registra lo que se escribe en la terminal ni lo que muestran los programas ([H12.4](specs/H12.4-diagnostics/spec.md)).
+
+Qué se registra lo eligen la clave `log-level` o la variable `BAMBOO_LOG`, que gana sobre la clave. Las dos aceptan:
+
+| Valor | Qué registra |
+|---|---|
+| `info` (por defecto) | Arranque, fuentes, GPU, avisos y errores |
+| `debug`, `trace` | Todo, con más detalle; `warn`, `error` u `off`, menos |
+| `bamboo_term::unsupported=debug` | Además, las secuencias que Bamboo ignora ([integración con zsh](integracion-zsh.md)) |
+| `bamboo_app::latency=debug` | Además, la latencia de tecleo ([rendimiento](rendimiento.md)) |
+| `warn,bamboo_app::latency=debug` | Varios, separados por comas |
+
+Abriendo Bamboo con Spotlight o desde el Dock no llegan las variables de la shell: basta con `log-level` en `bamboo.conf`, que cambia el registro en cuanto se guarda. Desde una terminal: `BAMBOO_LOG=debug bamboo`. Un valor que no se entiende se avisa y deja `info`. `RUST_LOG` no se lee.
 
 ## Comandos de línea
 

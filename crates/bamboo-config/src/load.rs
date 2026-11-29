@@ -1862,6 +1862,38 @@ mod tests {
 
     // --- working-directory (H10.3: R5) ---
 
+    // --- log-level (H12.4: R2b) ---
+
+    #[test]
+    fn the_log_level_takes_levels_and_targets() {
+        assert_eq!(Config::default().log_level, "info");
+        for value in [
+            "debug",
+            "OFF",
+            "bamboo_term::unsupported=debug",
+            "info, bamboo_app::latency=debug",
+        ] {
+            let (config, warnings) = parse(&format!("log-level = {value}\n"));
+            assert!(warnings.is_empty(), "{value}: {warnings:?}");
+            assert_eq!(config.log_level, value, "{value}");
+        }
+        for wrong in [
+            "loud", "bamboo=", "=debug", "a::=info", "debug,", "a b=info",
+        ] {
+            assert_eq!(
+                only_warning(&format!("log-level = {wrong}")),
+                format!(
+                    "`log-level` expects a level, target=level, or several separated by commas, found `{wrong}`"
+                ),
+                "{wrong}"
+            );
+        }
+        let (config, _) = parse("log-level = debug\nlog-level =\n");
+        assert_eq!(config.log_level, "info");
+        assert!(default_template().contains("\nlog-level = info\n"));
+        assert!(effective(&Config::default()).contains("log-level = info\n"));
+    }
+
     // --- window-save-state (H11.3: R1) ---
 
     #[test]

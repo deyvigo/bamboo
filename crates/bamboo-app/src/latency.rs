@@ -1,6 +1,6 @@
 //! How long a typed key takes to be seen (H12.1): from the key to the output of the
 //! shell, and from that output to the frame handed to macOS. The samples go to fixed
-//! histograms, written to the log with `RUST_LOG=bamboo_app::latency=debug`.
+//! histograms, written to the log with `BAMBOO_LOG=bamboo_app::latency=debug`.
 
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ const BUCKETS: usize = 200;
 /// A key whose shell answers later than this had no echo (a password, a key a program
 /// reads without showing it): it is not a sample.
 pub const NO_ECHO: Duration = Duration::from_secs(1);
-/// Where the measures are logged (`RUST_LOG=bamboo_app::latency=debug`); the binary is
+/// Where the measures are logged (`BAMBOO_LOG=bamboo_app::latency=debug`); the binary is
 /// called `bamboo`, so it is written out.
 const TARGET: &str = "bamboo_app::latency";
 /// How many samples between two reports in the log.

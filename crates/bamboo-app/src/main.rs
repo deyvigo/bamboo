@@ -11,6 +11,7 @@ mod dialog;
 mod directory;
 mod latency;
 mod links;
+mod logging;
 mod menu;
 mod notices;
 mod pacing;
@@ -49,13 +50,14 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
 
-    init_logging();
+    logging::init();
 
     let loaded = bamboo_config::read_config();
     for warning in &loaded.warnings {
         tracing::warn!("configuration: {warning}");
     }
     let settings = settings::Settings::from_config(&loaded.config.unwrap_or_default());
+    logging::set_level(&settings.log_level);
 
     let event_loop = EventLoop::<app::UserEvent>::with_user_event().build()?;
     // Redraw only on demand: no continuous render loop.
@@ -69,35 +71,4 @@ fn main() -> anyhow::Result<()> {
     );
     event_loop.run_app(&mut app)?;
     app.into_result()
-}
-
-/// Logs to stderr at the `info` level, plus what `RUST_LOG` adds in the form
-/// `target=level,…` (for example `bamboo_term::unsupported=debug`). A `RUST_LOG` that does
-/// not parse is reported and ignored.
-fn init_logging() {
-    use tracing_subscriber::filter::{LevelFilter, Targets};
-    use tracing_subscriber::prelude::*;
-
-    let mut filter = Targets::new().with_default(LevelFilter::INFO);
-    let mut invalid = None;
-    if let Ok(value) = std::env::var("RUST_LOG")
-        && !value.is_empty()
-    {
-        match value.parse::<Targets>() {
-            Ok(extra) => {
-                if let Some(level) = extra.default_level() {
-                    filter = filter.with_default(level);
-                }
-                filter = filter.with_targets(extra);
-            }
-            Err(error) => invalid = Some(error),
-        }
-    }
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
-        .with(filter)
-        .init();
-    if let Some(error) = invalid {
-        tracing::warn!(%error, "RUST_LOG: ignored");
-    }
 }

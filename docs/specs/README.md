@@ -94,6 +94,7 @@ historia → spec → diseño → tareas → implementación → verificación
 | H11.5 Texto en composición | [H11.5-ime-preedit](H11.5-ime-preedit/spec.md) | Verificada |
 | H12.1 Latencia | [H12.1-latency](H12.1-latency/spec.md) | Verificada |
 | H12.2 Presupuesto de memoria | [H12.2-memory-budget](H12.2-memory-budget/spec.md) | Verificada |
+| H12.4 Diagnóstico | [H12.4-diagnostics](H12.4-diagnostics/spec.md) | Verificada |
 
 ### Estados
 
