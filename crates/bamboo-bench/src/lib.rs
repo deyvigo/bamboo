@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+pub mod memory;
+
 /// The sample under which `percent` of `sorted` are (nearest rank); `None` if empty.
 pub fn percentile(sorted: &[Duration], percent: f64) -> Option<Duration> {
     let rank = (sorted.len() as f64 * percent / 100.0).ceil() as usize;

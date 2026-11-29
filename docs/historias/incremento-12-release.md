@@ -34,5 +34,11 @@ Como usuario de macOS, quiero que cerrar la ventana se comporte como en el resto
 - **CA**: opción `quit-after-last-window-closed` (por defecto `false` en macOS) para quien prefiera terminar al cerrar la última ventana.
 - **Nota**: hasta entonces, cerrar la ventana termina el proceso (decisión tomada en [H0.2](../specs/H0.2-native-window/diseno.md)).
 
+### H12.6 Cursor sin frames (posterior a la v0.1)
+Como usuario, quiero que el cursor parpadee sin que Bamboo retenga memoria gráfica.
+- **CA**: el parpadeo lo anima Core Animation (una capa sobre la ventana), sin presentar frames de Metal mientras no cambia nada más.
+- **CA**: con la ventana enfocada y el cursor parpadeando, el `footprint` queda como sin foco (hoy 82 frente a 40 MB, excepción de [H2.2](../specs/H2.2-cursor/spec.md) revisada en [H12.2](../specs/H12.2-memory-budget/spec.md)).
+- **CA**: se conservan las formas del cursor, el estilo `expand` y sus colores.
+
 ## Control de memoria
 - Medición final con 1, 10 y 50 pestañas y tras cerrarlas todas; registrar en [memoria.md](../memoria.md).
