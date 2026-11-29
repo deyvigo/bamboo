@@ -40,6 +40,7 @@ Como usuario, quiero que el cursor parpadee sin que Bamboo retenga memoria gráf
 - **CA**: el parpadeo lo anima Core Animation (una capa sobre la ventana), sin presentar frames de Metal mientras no cambia nada más.
 - **CA**: con la ventana enfocada y el cursor parpadeando, el `footprint` queda como sin foco (hoy 82 frente a 40 MB, excepción de [H2.2](../specs/H2.2-cursor/spec.md) revisada en [H12.2](../specs/H12.2-memory-budget/spec.md)).
 - **CA**: se conservan las formas del cursor, el estilo `expand` y sus colores.
+- **Nota**: solo en macOS; en Linux el cursor sigue parpadeando con frames. Spec: [H12.6](../specs/H12.6-cursor-layer/spec.md).
 
 ## Control de memoria
 - Medición final con 1, 10 y 50 pestañas y tras cerrarlas todas; registrar en [memoria.md](../memoria.md).

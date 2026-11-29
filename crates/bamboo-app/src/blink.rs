@@ -11,9 +11,9 @@ pub const EXPAND_TRANSITION: Duration = Duration::from_millis(150);
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 /// How long without activity (keys, output, focus) before the cursor stops blinking and
-/// stays on. `None` blinks forever. Presenting a frame every interval keeps the GPU's
-/// working memory resident (about 42 MB), so the configuration file will let the user
-/// set a timeout (`cursor-blink-timeout`).
+/// stays on. `None` blinks forever. On macOS an idle cursor blinks in a layer of its own
+/// without frames (H12.6); elsewhere presenting a frame every interval keeps the GPU's
+/// working memory resident, which a timeout (`cursor-blink-timeout`) would release.
 pub const BLINK_TIMEOUT: Option<Duration> = None;
 
 /// The blink phase of the cursor, when it flips next and, optionally, when it gives up.
@@ -53,8 +53,8 @@ impl Blink {
         }
     }
 
-    /// Whether the cursor is in the "on" phase. The app reads [`Self::level`] instead.
-    #[cfg(test)]
+    /// Whether the cursor is in the "on" phase. The app draws [`Self::level`]; it reads
+    /// this to hand the cursor to its layer when it goes off (H12.6).
     pub fn is_on(&self) -> bool {
         self.on
     }

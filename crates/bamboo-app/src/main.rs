@@ -7,6 +7,7 @@ mod clipboard;
 mod closing;
 mod commands;
 mod composing;
+mod cursor_layer;
 mod dialog;
 mod directory;
 mod latency;

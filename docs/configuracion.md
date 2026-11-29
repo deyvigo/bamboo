@@ -260,7 +260,7 @@ cursor-blink-style = expand
 
 - **`blink`** (el defecto) enciende y apaga el cursor cada 530 ms.
 - **`expand`** hace que, en cada cambio de fase, el cursor se encoja hasta desaparecer desde su centro y vuelva a crecer, en una transición suave de 150 ms. Con el bloque y la barra se anima el alto; con el subrayado, el ancho. El resto de la fase el cursor queda quieto.
-- **Qué cuesta `expand`:** mientras el cursor parpadea con la ventana con foco, Bamboo dibuja unos 17 frames por segundo durante las transiciones. Medido en reposo: ≈ 3 % de un núcleo, frente a ≈ 0,3 % de `blink`. La memoria no cambia. Sin foco, con el cursor oculto o fijo, el coste es cero.
+- **Qué cuesta `expand`:** en macOS, nada: en reposo el parpadeo lo anima Core Animation con los dos estilos, sin que Bamboo dibuje frames ([H12.6](specs/H12.6-cursor-layer/spec.md)). En Linux, mientras el cursor parpadea con la ventana con foco, Bamboo dibuja unos 17 frames por segundo durante las transiciones: ≈ 3 % de un núcleo, frente a ≈ 0,3 % de `blink`, con la misma memoria. Sin foco, con el cursor oculto o fijo, el coste es cero.
 - **Sin parpadeo no se anima nada:** con `cursor-blink = false`, o con un cursor fijo que pide un programa (`DECSCUSR`), el estilo no tiene efecto. El estilo solo se elige aquí: un programa cambia la forma y si parpadea, no el estilo.
 - **Al guardar el archivo** el cursor vuelve a tamaño completo y el parpadeo se reinicia con el estilo nuevo.
 

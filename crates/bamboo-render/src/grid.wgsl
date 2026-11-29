@@ -13,7 +13,12 @@ struct Uniforms {
     baseline: u32,
     cursor_color: u32, // 0xAABBGGRR
     background: u32,   // 0xAABBGGRR, the terminal background
+    flags: u32,        // CURSOR_ONLY
 };
+
+// Draws only what the cursor paints, transparent elsewhere: the block with its glyph, or
+// the strokes of the bar and the underline. For the cursor layer of macOS (H12.6).
+const CURSOR_ONLY: u32 = 1u;
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -195,6 +200,7 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
         color = mix(unpack(u.cursor_color), unpack(u.background), coverage);
         alpha = 1.0;
     }
+    var cursor_hit = false;
     if cursor >= 2u && inside {
         let t = thickness();
         let bottom = p.y >= u.cell.y - t;
@@ -216,7 +222,13 @@ fn fs_main(frag: VertexOutput) -> @location(0) vec4<f32> {
         if hit {
             color = unpack(u.cursor_color);
             alpha = 1.0;
+            cursor_hit = true;
         }
+    }
+    // Only the cursor instances are drawn in this mode; code 0 is the block, whose cell
+    // is the cursor as a whole.
+    if (u.flags & CURSOR_ONLY) != 0u && cursor >= 2u && !cursor_hit {
+        return vec4<f32>(0.0);
     }
     return vec4<f32>(color, alpha);
 }
