@@ -1862,6 +1862,17 @@ mod tests {
 
     // --- working-directory (H10.3: R5) ---
 
+    // --- quit-after-last-window-closed (H12.5: R9) ---
+
+    #[test]
+    fn closing_the_window_keeps_bamboo_unless_the_file_says_otherwise() {
+        assert!(!Config::default().quit_after_last_window_closed);
+        let (config, warnings) = parse("quit-after-last-window-closed = true\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.quit_after_last_window_closed);
+        assert!(default_template().contains("\nquit-after-last-window-closed = false\n"));
+    }
+
     // --- log-level (H12.4: R2b) ---
 
     #[test]

@@ -187,6 +187,8 @@ pub struct Config {
     pub save_state: SaveState,
     /// `log-level`: what Bamboo logs, as `BAMBOO_LOG` takes it.
     pub log_level: String,
+    /// `quit-after-last-window-closed`: closing the window ends Bamboo.
+    pub quit_after_last_window_closed: bool,
     pub shell_integration: ShellIntegration,
 }
 
@@ -268,6 +270,7 @@ impl Default for Config {
             working_directory: WorkingDirectory::Inherit,
             save_state: SaveState::Never,
             log_level: "info".to_string(),
+            quit_after_last_window_closed: false,
             shell_integration: ShellIntegration::Auto,
         }
     }

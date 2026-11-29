@@ -30,6 +30,8 @@ Centralizadas en `[workspace.dependencies]`:
 ## Comportamiento al cerrar la ventana
 Por ahora, cerrar la ventana (X roja) termina el proceso con código 0, tal como pide la historia. **No** es la convención de macOS, donde la X cierra la ventana y la aplicación sigue en el Dock hasta `cmd+q`. Se decidió dejarlo así en este incremento por simplicidad (sin proceso residente ni gestión de reapertura desde el Dock) y se registra la deuda en [H12.5](../../historias/incremento-12-release.md#h125-comportamiento-de-ventana-en-macos).
 
+> **Superado** por [H12.5](../H12.5-macos-window/spec.md): la X cierra la ventana y Bamboo sigue en el Dock.
+
 ## Pantalla completa
 `cmd+ctrl+f` no está en el alcance de H0.2. En macOS ese atajo lo suele aportar el menú «Ver», que winit no crea. Se añadió como acción `toggle_fullscreen` en [H7.7](../H7.7-fullscreen/spec.md) (pantalla completa nativa; `f11` en Linux).
 

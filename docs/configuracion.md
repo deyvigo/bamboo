@@ -16,7 +16,7 @@ Aparte de la configuración, Bamboo guarda al cerrarse lo que recuerda entre ses
 
 ### Qué se aplica hoy
 
-El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `window-save-state`, `log-level`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
+El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en caliente](#recarga-en-caliente)). De las claves de abajo se aplican `theme`, `include`, `font-size`, `background`, `foreground`, `cursor-color`, `palette`, `window-padding-x`, `window-padding-y`, `cursor-style`, `cursor-blink`, `cursor-blink-style`, `background-opacity`, `background-blur`, `font-features`, `font-ligatures-cursor`, `font-weight`, `font-weight-bold`, `line-height`, `letter-spacing`, `scrollback-lines`, `scrollback-limit`, `selection-background`, `search-background`, `search-current-background`, `window-save-state`, `quit-after-last-window-closed`, `log-level`, `paste-warn-lines`, `bar-font-family` y `font-family` (todas sus líneas). El resto se acepta y se ignora.
 
 ## Sintaxis
 
@@ -74,6 +74,7 @@ El archivo se lee al arrancar y de nuevo cada vez que se guarda (ver [Recarga en
 | `window-padding-x` | entero | `8` | Margen horizontal |
 | `window-padding-y` | entero | `6` | Margen vertical |
 | `window-save-state` | `always` \| `never` | `never` | Con `always`, al cerrar Bamboo se guardan los espacios de la barra lateral y sus pestañas (nombres, colores, carpetas, activos) y al abrirlo se vuelven a crear, cada pestaña con una shell nueva en su carpeta ([H11.3](specs/H11.3-restore-state/spec.md)). Con `never` no se guarda nada y se borra lo guardado. El tamaño y el sitio de la ventana se recuerdan siempre |
+| `quit-after-last-window-closed` | `true` \| `false` | `false` | Con `false`, como en el resto de apps de macOS, cerrar la ventana la quita y Bamboo sigue en el Dock; un clic en su icono abre una nueva. Con `true`, cerrar la ventana termina Bamboo. Se aplica al cerrar la ventana ([H12.5](specs/H12.5-macos-window/spec.md)) |
 | `log-level` | nivel, `objetivo=nivel` o varios separados por comas | `info` | Qué escribe Bamboo en su registro (ver [Diagnóstico](#diagnóstico)). `BAMBOO_LOG`, si está, gana. Se aplica al guardar el archivo ([H12.4](specs/H12.4-diagnostics/spec.md)) |
 
 ### Pestañas

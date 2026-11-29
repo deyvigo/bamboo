@@ -87,6 +87,8 @@ pub struct Settings {
     pub save_state: SaveState,
     /// What is logged (`log-level`), unless `BAMBOO_LOG` says; applied when it changes.
     pub log_level: String,
+    /// Closing the window ends Bamboo (`quit-after-last-window-closed`, H12.5).
+    pub quit_after_last_window_closed: bool,
     /// Whether a new session gets the zsh integration; read when one opens.
     pub shell_integration: ShellIntegration,
 }
@@ -352,6 +354,7 @@ impl Settings {
             working_directory: config.working_directory.clone(),
             save_state: config.save_state,
             log_level: config.log_level.clone(),
+            quit_after_last_window_closed: config.quit_after_last_window_closed,
             shell_integration: config.shell_integration,
         }
     }

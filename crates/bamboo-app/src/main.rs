@@ -20,6 +20,7 @@ mod peek;
 mod placement;
 mod pointer;
 mod renaming;
+mod reopen;
 mod searching;
 mod session;
 mod session_state;
