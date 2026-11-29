@@ -236,6 +236,8 @@ struct Gui {
     pointer_icon: CursorIcon,
     /// The pointer is over the `+` that opens a tab, which shows its border.
     new_tab_hover: bool,
+    /// When `toggle_fullscreen` asked for a change the system may still be animating.
+    fullscreen_since: Option<Instant>,
     /// The lines between panes being dragged while a button is held (H13.2).
     pane_drag: Option<PaneDrag>,
     /// The terminal of the active tab, the one drawn and typed into.
@@ -545,6 +547,7 @@ impl Gui {
             on_edge: None,
             pointer_icon: CursorIcon::Default,
             new_tab_hover: false,
+            fullscreen_since: None,
             pane_drag: None,
             terminal,
             next_session: 1,
@@ -909,6 +912,14 @@ impl Gui {
         let urgent = self.latency.output().is_some() || self.size_changed;
         if !self.pacer.may_draw(started, urgent) {
             return;
+        }
+        // Entering full screen, the window has its new size before its event arrives:
+        // a frame drawn now would have the old one and show small in the corner until
+        // the next. Only when it grows: leaving full screen, a small frame drawn before
+        // the system's animation shows as a cut, and the big one is what it animates.
+        let size = self.window.inner_size();
+        if grew(self.renderer.surface_size(), (size.width, size.height)) {
+            self.sync_size();
         }
         // The layer is placed from the bottom of the window: a new size moves it.
         if self.size_changed {
@@ -1988,12 +1999,16 @@ impl Gui {
         terminal.cursor_visible() && terminal.cursor_style().blinking
     }
 
-    /// Gives the renderer the cursor level, and asks for a frame when it changed.
+    /// Gives the renderer the cursor level, and asks for a frame when what it draws
+    /// changed: the level of the expand style moves on every turn of the loop, and a
+    /// frame for each one kept the main thread busy (between frames the pacer defers
+    /// them, and each deferred one was asked for again at once).
     fn set_cursor_level(&mut self, level: f32) {
         if level != self.cursor_level {
             self.cursor_level = level;
-            self.renderer.set_cursor_level(level);
-            self.window.request_redraw();
+            if self.renderer.set_cursor_level(level) {
+                self.window.request_redraw();
+            }
         }
     }
 
@@ -3803,11 +3818,21 @@ impl Gui {
     /// Enters full screen on the monitor of the window, or leaves it. The state is the
     /// window's, so the green button of macOS and this action never disagree. On macOS
     /// winit makes it the native full screen, in a space of its own.
-    fn toggle_fullscreen(&self) {
+    /// Enters or leaves full screen, unless the system is still animating the last
+    /// change: winit would keep the request and apply it after, and a few quick presses
+    /// chained entering and leaving with sizes half applied. The green button is off
+    /// during the animation too.
+    fn toggle_fullscreen(&mut self) {
+        let now = Instant::now();
+        if fullscreen_busy(self.fullscreen_since, now) {
+            tracing::debug!("full screen still changing: toggle ignored");
+            return;
+        }
         let next = match self.window.fullscreen() {
             Some(_) => None,
             None => Some(Fullscreen::Borderless(None)),
         };
+        self.fullscreen_since = Some(now);
         self.window.set_fullscreen(next);
     }
 
@@ -4267,6 +4292,21 @@ fn load_bar_font(
 }
 
 /// How long a change of the blink phase takes to show with `style`.
+/// The longest the system takes to animate a change of full screen; past it, a toggle
+/// is taken even if the window never said it shows again.
+const FULLSCREEN_SETTLE: Duration = Duration::from_secs(1);
+
+/// Whether a change of full screen asked for at `since` may still be animating at `now`.
+fn fullscreen_busy(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|since| now.saturating_duration_since(since) < FULLSCREEN_SETTLE)
+}
+
+/// Whether a window of `now` pixels is bigger than a surface of `surface`: as wide and
+/// as tall at least, and not the same.
+fn grew(surface: (u32, u32), now: (u32, u32)) -> bool {
+    now != surface && now.0 >= surface.0 && now.1 >= surface.1
+}
+
 /// The shape of the pointer: the one that resizes on an edge, the hand on a link, the
 /// text cursor over a pane and the arrow elsewhere (H8.11 R6).
 fn pointer_icon(edge: Option<CursorIcon>, link: bool, over_pane: bool) -> CursorIcon {
@@ -4722,7 +4762,11 @@ impl ApplicationHandler<UserEvent> for App {
                 tracing::info!(scale_factor, "scale factor changed");
                 gui.scale_factor_changed(scale_factor);
             }
-            WindowEvent::Occluded(false) => gui.window.request_redraw(),
+            WindowEvent::Occluded(false) => {
+                // The window shows again, also at the end of a change of full screen.
+                gui.fullscreen_since = None;
+                gui.window.request_redraw();
+            }
             WindowEvent::ModifiersChanged(modifiers) => {
                 gui.modifiers = modifiers.state();
                 gui.left_option = modifiers.lalt_state() == ModifiersKeyState::Pressed;
@@ -4850,6 +4894,23 @@ mod option_tests {
             OptionAsAlt::OnlyRight
         );
         assert_eq!(winit_option_as_alt(OptionAsMeta::Both), OptionAsAlt::Both);
+    }
+
+    #[test]
+    fn a_toggle_of_full_screen_waits_for_the_last_one() {
+        let now = Instant::now();
+        assert!(!fullscreen_busy(None, now));
+        assert!(fullscreen_busy(Some(now), now + Duration::from_millis(300)));
+        assert!(!fullscreen_busy(Some(now), now + FULLSCREEN_SETTLE));
+    }
+
+    #[test]
+    fn only_a_window_that_grew_is_resized_before_its_event() {
+        assert!(grew((1904, 1306), (3420, 2146)), "entering full screen");
+        assert!(!grew((3420, 2146), (1904, 1306)), "leaving it");
+        assert!(!grew((1904, 1306), (1904, 1306)));
+        assert!(!grew((1904, 1306), (2000, 1200)), "wider but shorter");
+        assert!(grew((1904, 1306), (1904, 1400)));
     }
 
     #[test]

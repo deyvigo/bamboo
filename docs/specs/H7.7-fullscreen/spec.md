@@ -50,3 +50,11 @@ La acción `toggle_fullscreen` mete la ventana en pantalla completa o la saca. T
 3. **El estado se lee de la ventana** (R4), no se guarda en Bamboo: así el atajo y el botón verde (o el gesto del sistema) nunca se desincronizan.
 4. **Vale en la pantalla alternativa** (R1): pasar a pantalla completa dentro de `vim` es útil, y `cmd+ctrl+f` no es una tecla que use un programa de terminal.
 5. **La rama sale de `main`** (`feat/fullscreen`). H7.6 se deja para después.
+
+## Corrección posterior (rama `fix/fullscreen-resize`)
+Al entrar en pantalla completa, a veces se veía un momento el frame del tamaño anterior, pequeño en la esquina, y luego saltaba al tamaño nuevo. Con trazas se vieron tres causas, corregidas así:
+1. **Un frame con el tamaño viejo**: al entrar, la ventana ya tiene el tamaño nuevo antes de que llegue su evento, y se presentaba un frame con la superficie vieja. Ahora, si al dibujar la ventana es más grande que la superficie, se aplica el tamaño antes de dibujar. Solo cuando crece: al salir, un frame pequeño antes de la animación del sistema se veía como un corte, y el grande es el que el sistema anima.
+2. **Un bucle de redibujo con `cursor-blink-style = expand`**: durante la transición de 150 ms el nivel del cursor cambia en cada vuelta del bucle y cada cambio pedía un frame; el ritmo de la pantalla los aplazaba y se volvían a pedir al momento (unas 49 000 peticiones en unos segundos), ocupando el hilo principal durante la animación. Ahora solo se pide un frame cuando cambia el paso del cursor que se dibuja (16 pasos).
+3. **Pulsaciones rápidas de `cmd+ctrl+f`**: winit guarda la petición que llega durante la animación y la aplica después, encadenando entradas y salidas con tamaños a medias. Ahora `toggle_fullscreen` se ignora hasta que la ventana vuelve a verse tras la animación (o 1 s como mucho), como el botón verde, que el sistema desactiva mientras tanto.
+
+Verificado con tests (crecer o no, el plazo entre cambios, el paso del cursor) y manualmente por el usuario.

@@ -1320,13 +1320,17 @@ impl GridRenderer {
     /// Sets the blink phase. It only decides whether the cursor is drawn: nothing is
     /// uploaded to the GPU, so blinking costs no memory beyond presenting the frame.
     pub fn set_blink_on(&mut self, blink_on: bool) {
-        self.set_cursor_level(if blink_on { 1.0 } else { 0.0 });
+        let _ = self.set_cursor_level(if blink_on { 1.0 } else { 0.0 });
     }
 
     /// Sets how much of the cursor shows while it blinks, from 0 (hidden) to 1 (full
-    /// size). Like [`Self::set_blink_on`], it uploads nothing.
-    pub fn set_cursor_level(&mut self, level: f32) {
+    /// size). Like [`Self::set_blink_on`], it uploads nothing. Returns whether what is
+    /// drawn changes: the cursor is drawn in [`CURSOR_STEPS`] steps, so most changes of
+    /// a level that moves continuously do not need a frame.
+    pub fn set_cursor_level(&mut self, level: f32) -> bool {
+        let before = cursor_step(self.cursor_state.level);
         self.cursor_state.level = level;
+        cursor_step(level) != before
     }
 
     /// Chooses how the cursor blinks. The cursor buffer is rebuilt on the next
@@ -3618,6 +3622,17 @@ mod gpu_tests {
             assert_eq!(at_cell(&frame, 0, col, (width / 2, 0)), outline);
             assert_eq!(at_cell(&frame, 0, col, (width / 2, height - 1)), outline);
         }
+    }
+
+    #[test]
+    fn a_level_asks_for_a_frame_only_when_the_drawn_step_changes() {
+        let mut harness = harness!(4, 20);
+        // Starts at full size: 16 of 16 steps.
+        assert!(!harness.grid.set_cursor_level(0.99), "still step 16");
+        assert!(harness.grid.set_cursor_level(0.5), "step 8");
+        assert!(!harness.grid.set_cursor_level(0.51), "still step 8");
+        assert!(harness.grid.set_cursor_level(0.0), "hidden");
+        assert!(harness.grid.set_cursor_level(1.0), "full again");
     }
 
     #[test]
