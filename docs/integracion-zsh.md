@@ -33,7 +33,7 @@ Plugins y temas contemplados: oh-my-zsh, zinit, powerlevel10k (incluido *instant
 
 `scripts/zsh-plugins.sh omz` y `scripts/zsh-plugins.sh zinit` abren zsh, dentro de Bamboo, con todos esos plugins en un entorno aislado en `$TMPDIR/bamboo-zsh-plugins/`: ni se leen ni se tocan `~/.zshrc`, `~/.p10k.zsh` ni `~/.cache`. Los plugins se clonan la primera vez; `scripts/zsh-plugins.sh clean` lo borra todo. fzf-tab necesita `fzf` instalado.
 
-Para ver qué secuencias ignora Bamboo, se arranca con `RUST_LOG=bamboo_term::unsupported=debug`: cada una se registra en forma legible (`CSI ? 2027 h`, `OSC 4 ?`), sin el texto de los `OSC`.
+Para ver qué secuencias ignora Bamboo, se arranca con `BAMBOO_LOG=bamboo_term::unsupported=debug`: cada una se registra en forma legible (`CSI ? 2027 h`, `OSC 4 ?`), sin el texto de los `OSC`.
 
 ## Inyección no intrusiva
 

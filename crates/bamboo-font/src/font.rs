@@ -1140,7 +1140,8 @@ impl Font {
         {
             return Some(at);
         }
-        tracing::info!(font = font.name(), ?ch, "system fallback font in use");
+        // Not the character: it comes from what the terminal shows (H12.4 R9).
+        tracing::info!(font = font.name(), "system fallback font in use");
         self.sets.push(Slot::System(font));
         Some(self.sets.len() - 1)
     }

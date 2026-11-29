@@ -1,7 +1,7 @@
 //! A record of the sequences the terminal ignores because it does not support them.
 //!
 //! Each one is logged with `tracing` at the `debug` level, with the target
-//! `bamboo_term::unsupported`, so `RUST_LOG=bamboo_term::unsupported=debug` lists what a
+//! `bamboo_term::unsupported`, so `BAMBOO_LOG=bamboo_term::unsupported=debug` lists what a
 //! program asked for and did not get. The sequence is only formatted when that level is
 //! enabled. The text of an `OSC` is never logged, only its number: titles and the like
 //! may carry the user's data.
