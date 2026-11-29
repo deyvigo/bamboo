@@ -42,6 +42,7 @@ use crate::blink::{BLINK_INTERVAL, BLINK_TIMEOUT, Blink, EXPAND_TRANSITION};
 use crate::clipboard::{self, SystemClipboard};
 use crate::closing;
 use crate::composing::{compose, preedit};
+use crate::cursor_layer::CursorLayerHost;
 use crate::dialog;
 use crate::directory::{self, Inherited, Places, is_dir};
 use crate::latency::{self, Probe};
@@ -197,6 +198,10 @@ struct Gui {
     missing_fonts: Vec<String>,
     main_config: Option<PathBuf>,
     renderer: Renderer,
+    /// The layer that blinks the cursor without frames, on macOS (H12.6).
+    cursor_host: Option<CursorLayerHost>,
+    /// What the cursor layer shows, while it shows the cursor instead of the grid.
+    cursor_in_layer: Option<bamboo_render::CursorLayer>,
     /// The sessions of the active window of the sidebar, one per tab.
     tabs: Tabs<Tab>,
     /// The windows of the sidebar. The active one keeps its tabs in `tabs` while it is
@@ -456,6 +461,10 @@ impl Gui {
         )?;
         appearance::set_background(&window, settings.background, settings.opacity);
         appearance::pin_frames_to_top_left(&window);
+        let cursor_host = CursorLayerHost::new(&window, &mut renderer);
+        if cursor_host.is_none() && cfg!(target_os = "macos") {
+            tracing::warn!("no cursor layer: the cursor blinks with frames");
+        }
         if settings.blur > 0 {
             appearance::set_blur(&window, settings.blur);
         }
@@ -516,6 +525,8 @@ impl Gui {
             missing_fonts,
             main_config,
             renderer,
+            cursor_host,
+            cursor_in_layer: None,
             tabs: Tabs::new(Tab::new(first)),
             windows: Tabs::new(WindowSlot::new(0, None)),
             sidebar_hover: None,
@@ -893,6 +904,10 @@ impl Gui {
         if !self.pacer.may_draw(started, urgent) {
             return;
         }
+        // The layer is placed from the bottom of the window: a new size moves it.
+        if self.size_changed {
+            self.leave_cursor_layer();
+        }
         self.size_changed = false;
         // The panes without the focus first, each with its own terminal (H13.1).
         let others: Vec<(SessionId, SharedTerminal)> = self
@@ -943,6 +958,11 @@ impl Gui {
             self.renderer.update(&mut terminal);
             terminal.cursor()
         };
+        // The cursor of this frame is not the one the layer shows: back to the grid,
+        // which draws it in this same frame.
+        if self.cursor_in_layer.is_some() && self.renderer.cursor_layer() != self.cursor_in_layer {
+            self.leave_cursor_layer();
+        }
         self.place_ime(cursor);
         if self.modifiers.super_key() {
             // The text under the pointer may have changed with the output.
@@ -1403,6 +1423,7 @@ impl Gui {
     ///
     /// The window keeps its size; the grid gets more or fewer cells instead.
     fn scale_factor_changed(&mut self, scale_factor: f64) {
+        self.leave_cursor_layer();
         self.renderer.set_scale_factor(scale_factor);
         self.share_cell_pixels();
         self.update_min_window_size();
@@ -1963,8 +1984,56 @@ impl Gui {
     /// Shows the cursor at full size and restarts the blink interval, so it does not
     /// blink while the user types or the program writes.
     fn restart_blink(&mut self) {
+        self.leave_cursor_layer();
         self.blink.reset(Instant::now());
         self.set_cursor_level(1.0);
+    }
+
+    /// Hands the blinking cursor to its layer (H12.6): draws it there, starts the
+    /// animation from the off phase and draws the grid without it. Returns whether it
+    /// did; it does not when there is no layer or the cursor cannot be shown by one.
+    fn enter_cursor_layer(&mut self) -> bool {
+        if self.cursor_host.is_none()
+            || self.pane_glide.is_some()
+            || self.preedit.is_some()
+            || self.terminal_held
+        {
+            return false;
+        }
+        let Some(layer) = self.renderer.cursor_layer() else {
+            return false;
+        };
+        if !self.renderer.present_cursor_layer(layer.rect) {
+            return false;
+        }
+        let Some(host) = &self.cursor_host else {
+            return false;
+        };
+        host.show(
+            layer.rect,
+            self.window.scale_factor(),
+            self.settings.blink_style,
+            layer.horizontal,
+        );
+        self.renderer.set_cursor_in_layer(true);
+        self.cursor_in_layer = Some(layer);
+        self.window.request_redraw();
+        true
+    }
+
+    /// Takes the cursor back from its layer to the grid, at full size, with the blink
+    /// restarted. The layer hides before the next frame draws the cursor.
+    fn leave_cursor_layer(&mut self) {
+        if self.cursor_in_layer.take().is_none() {
+            return;
+        }
+        if let Some(host) = &self.cursor_host {
+            host.hide();
+        }
+        self.renderer.set_cursor_in_layer(false);
+        self.blink.reset(Instant::now());
+        self.set_cursor_level(1.0);
+        self.window.request_redraw();
     }
 
     /// Flips the blink phase when its interval has elapsed, shows the cursor at the level
@@ -1977,8 +2046,18 @@ impl Gui {
     fn advance_blink(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let active = self.blink_active();
+        if self.cursor_in_layer.is_some() {
+            if active {
+                // Core Animation blinks it: nothing to wake up for.
+                return None;
+            }
+            self.leave_cursor_layer();
+        }
         if active && !self.blink.expired(now) {
-            self.blink.tick(now);
+            // The first time it goes off, the layer takes it over.
+            if self.blink.tick(now) && !self.blink.is_on() && self.enter_cursor_layer() {
+                return None;
+            }
         } else {
             self.blink.settle();
         }

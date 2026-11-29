@@ -10,8 +10,8 @@ mod renderer;
 
 pub use color::Rgb;
 pub use grid::{
-    BAR_TEXT_SCALE, PaneFrame, PaneLayout, Preedit, SIDEBAR_ICON_COLORS, SearchBox, SidebarEntry,
-    TabBarStyle, TabEdit, TabHover,
+    BAR_TEXT_SCALE, CursorLayer, PaneFrame, PaneLayout, Preedit, SIDEBAR_ICON_COLORS, SearchBox,
+    SidebarEntry, TabBarStyle, TabEdit, TabHover,
 };
 pub use layout::{
     grid_dimensions, grid_pixel_size, min_window_size, scaled_padding, tab_bar_height,

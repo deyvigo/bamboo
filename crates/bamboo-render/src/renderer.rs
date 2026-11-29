@@ -56,6 +56,11 @@ pub struct Renderer {
     /// How long the last `present` waited for a drawable.
     last_acquire: std::time::Duration,
     grid: GridRenderer,
+    /// Kept to make the surface of the cursor layer (H12.6).
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    /// The surface over the layer that shows the cursor while it blinks, on macOS.
+    cursor_surface: Option<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration)>,
 }
 
 impl Renderer {
@@ -120,6 +125,9 @@ impl Renderer {
             alpha_modes: caps.alpha_modes,
             configured: false,
             last_acquire: std::time::Duration::ZERO,
+            instance,
+            adapter,
+            cursor_surface: None,
         };
         renderer.resize(width, height);
         Ok(renderer)
@@ -525,6 +533,108 @@ impl Renderer {
     /// How long the last [`present`](Self::present) waited for a drawable of the window.
     pub fn last_acquire(&self) -> std::time::Duration {
         self.last_acquire
+    }
+
+    /// Makes the surface the cursor is drawn into while it blinks without frames (H12.6).
+    /// Returns whether it could.
+    ///
+    /// # Safety
+    ///
+    /// `layer` must be a `CAMetalLayer` that lives as long as the renderer.
+    #[cfg(target_os = "macos")]
+    pub unsafe fn attach_cursor_layer(&mut self, layer: *mut std::ffi::c_void) -> bool {
+        // SAFETY: the caller promises a live CAMetalLayer that outlives the surface.
+        let surface = match unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
+        } {
+            Ok(surface) => surface,
+            Err(error) => {
+                tracing::warn!(%error, "failed to create the surface of the cursor layer");
+                return false;
+            }
+        };
+        let caps = surface.get_capabilities(&self.adapter);
+        // Transparent outside the cursor, and the same format as the pipeline.
+        if !caps.formats.contains(&self.config.format)
+            || !caps
+                .alpha_modes
+                .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+        {
+            tracing::warn!("the cursor layer does not support the format of the window");
+            return false;
+        }
+        let config = wgpu::SurfaceConfiguration {
+            alpha_mode: wgpu::CompositeAlphaMode::PostMultiplied,
+            width: 0,
+            height: 0,
+            ..self.config.clone()
+        };
+        self.cursor_surface = Some((surface, config));
+        true
+    }
+
+    /// Where the cursor can be shown by its layer, as of the last update; `None` when it
+    /// cannot (see [`GridRenderer::cursor_layer`]).
+    pub fn cursor_layer(&self) -> Option<crate::CursorLayer> {
+        self.grid.cursor_layer()
+    }
+
+    /// Whether the cursor is shown by its layer: the next frames draw the grid without
+    /// it.
+    pub fn set_cursor_in_layer(&mut self, in_layer: bool) {
+        self.grid.set_cursor_in_layer(in_layer);
+    }
+
+    /// Draws the cursor, as of the last update, into its layer, at the size of `rect`.
+    /// Returns whether it was presented.
+    pub fn present_cursor_layer(&mut self, rect: [u32; 4]) -> bool {
+        let Some((surface, config)) = &mut self.cursor_surface else {
+            return false;
+        };
+        let (width, height) = (rect[2], rect[3]);
+        if width == 0 || height == 0 {
+            return false;
+        }
+        if (config.width, config.height) != (width, height) {
+            config.width = width;
+            config.height = height;
+            surface.configure(&self.device, config);
+        }
+        let frame = match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            _ => {
+                surface.configure(&self.device, config);
+                return false;
+            }
+        };
+        self.grid.prepare_cursor_layer(&self.queue, rect);
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cursor layer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.grid.draw_cursor_layer(&mut pass);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        true
     }
 
     pub fn present(&mut self) -> bool {

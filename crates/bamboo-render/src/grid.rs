@@ -22,7 +22,10 @@ pub(crate) const INSTANCE_SIZE: usize = 20;
 /// The widest a notice gets, in cells, its two spaces included.
 pub(crate) const NOTICE_MAX_CELLS: usize = 32;
 /// Bytes of the uniform block, see `Uniforms` in `grid.wgsl`.
-const UNIFORM_SIZE: usize = 40;
+const UNIFORM_SIZE: usize = 48;
+/// The `flags` of the uniform block that draws only the cursor, see `CURSOR_ONLY` in
+/// `grid.wgsl`.
+const CURSOR_ONLY: u32 = 1;
 
 /// The height of the line of activity under a tab, in points.
 const ACTIVITY_LINE_PT: f64 = 2.0;
@@ -250,23 +253,23 @@ impl CellInstance {
 }
 
 /// Serializes the uniform block: surface, cell and origin in pixels, slots per atlas row,
-/// the baseline row of the cell, and the packed cursor and background colors.
+/// the baseline row of the cell, the packed cursor and background colors, and the flags.
 fn uniform_bytes(
     surface: (u32, u32),
     cell: (u32, u32),
-    origin: (u32, u32),
+    origin: (f32, f32),
     slots_per_row: u32,
     baseline: u32,
-    cursor_color: u32,
-    background: u32,
+    (cursor_color, background): (u32, u32),
+    flags: u32,
 ) -> [u8; UNIFORM_SIZE] {
     let floats = [
         surface.0 as f32,
         surface.1 as f32,
         cell.0 as f32,
         cell.1 as f32,
-        origin.0 as f32,
-        origin.1 as f32,
+        origin.0,
+        origin.1,
     ];
     let mut bytes = [0u8; UNIFORM_SIZE];
     for (index, value) in floats.iter().enumerate() {
@@ -276,6 +279,7 @@ fn uniform_bytes(
     bytes[28..32].copy_from_slice(&baseline.to_le_bytes());
     bytes[32..36].copy_from_slice(&cursor_color.to_le_bytes());
     bytes[36..40].copy_from_slice(&background.to_le_bytes());
+    bytes[40..44].copy_from_slice(&flags.to_le_bytes());
     bytes
 }
 
@@ -326,6 +330,15 @@ pub(crate) struct GridRenderer {
     run_edges: Vec<usize>,
     cursor_state: CursorState,
     blink_style: BlinkStyle,
+    /// The cursor of the pane with the focus is shown by a layer of its own (H12.6): the
+    /// grid draws its cell without it.
+    cursor_in_layer: bool,
+    /// Goes up each time the cursor buffer of the pane with the focus is written, so the
+    /// layer knows it no longer shows the same cursor.
+    cursor_generation: u64,
+    /// The uniform block and bind group that draw the cursor into its layer, made when
+    /// it is first drawn.
+    layer_gpu: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     /// The text of the notice at the bottom right, if there is one.
     notice: Option<String>,
     /// The notice has to be built again before the next draw.
@@ -552,6 +565,19 @@ impl PreeditCells {
     }
 }
 
+/// Where the cursor of the pane with the focus can be shown by a layer of its own
+/// (H12.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorLayer {
+    /// `[x, y, width, height]` in physical pixels of the surface, from its top left.
+    pub rect: [u32; 4],
+    /// Changes when the cursor drawn changes (cell, shape, glyph, colors), even if the
+    /// rect stays.
+    pub generation: u64,
+    /// The cursor is an underline: the expand style animates its width, not its height.
+    pub horizontal: bool,
+}
+
 /// What the instance in the cursor buffer depends on, besides the cell's own content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CursorKey {
@@ -718,6 +744,9 @@ impl GridRenderer {
                 level: 1.0,
             },
             blink_style: BlinkStyle::Blink,
+            cursor_in_layer: false,
+            cursor_generation: 0,
+            layer_gpu: None,
             notice: None,
             notice_dirty: false,
             notice_buffer: None,
@@ -880,11 +909,17 @@ impl GridRenderer {
             let block = uniform_bytes(
                 self.surface_size,
                 cell,
-                self.origin_of(view),
+                {
+                    let (x, y) = self.origin_of(view);
+                    (x as f32, y as f32)
+                },
                 self.atlas.layout().per_row,
                 metrics.baseline,
-                pack_color(self.settings.cursor),
-                pack_color(self.colors_of(view.reversed).1),
+                (
+                    pack_color(self.settings.cursor),
+                    pack_color(self.colors_of(view.reversed).1),
+                ),
+                0,
             );
             let offset = self.slot_offset(view) as usize;
             bytes[offset..offset + UNIFORM_SIZE].copy_from_slice(&block);
@@ -1964,10 +1999,102 @@ impl GridRenderer {
         }
         queue.write_buffer(&self.pane.cursor_buffer, 0, &bytes);
         self.pane.cursor_key = Some(key);
+        self.cursor_generation += 1;
         #[cfg(test)]
         {
             self.stats.cursor_writes += 1;
         }
+    }
+
+    /// Where the cursor of the pane with the focus can be shown by a layer of its own
+    /// (H12.6), as of the last `prepare`. `None` when it cannot: without the focus, with
+    /// the cursor hidden, steady or under a composed text or the notice, or when its cell
+    /// does not show whole in its pane.
+    pub fn cursor_layer(&self) -> Option<CursorLayer> {
+        let view = &self.pane;
+        let key = view.cursor_key?;
+        if !self.cursor_state.focused
+            || !view.active
+            || !view.cursor_visible
+            || !view.cursor_blinks
+            || view.applied_preedit.is_some()
+            || self.notice.is_some()
+            || !key.focused
+        {
+            return None;
+        }
+        let metrics = self.font.cell_metrics();
+        let (x0, y0) = self.origin_of(view);
+        let x = x0 + key.col as u32 * metrics.width;
+        let y = y0 + key.row as u32 * metrics.height;
+        let width = metrics.width * view.cursor_instances;
+        let height = metrics.height;
+        let (left, top, clip_width, clip_height) = self.scissor_of(view)?;
+        let inside = x >= left
+            && y >= top
+            && x + width <= left + clip_width
+            && y + height <= top + clip_height;
+        inside.then_some(CursorLayer {
+            rect: [x, y, width, height],
+            generation: self.cursor_generation,
+            horizontal: key.shape == CursorShape::Underline,
+        })
+    }
+
+    /// Whether the cursor of the pane with the focus is shown by its layer, so the grid
+    /// draws its cell without it. Nothing is uploaded.
+    pub fn set_cursor_in_layer(&mut self, in_layer: bool) {
+        self.cursor_in_layer = in_layer;
+    }
+
+    /// Writes what [`Self::draw_cursor_layer`] needs to draw the cursor at `rect` (from
+    /// [`Self::cursor_layer`]) into a target of that size.
+    pub fn prepare_cursor_layer(&mut self, queue: &wgpu::Queue, rect: [u32; 4]) {
+        let metrics = self.font.cell_metrics();
+        let (x0, y0) = self.origin_of(&self.pane);
+        let block = uniform_bytes(
+            (rect[2], rect[3]),
+            (metrics.width, metrics.height),
+            (x0 as f32 - rect[0] as f32, y0 as f32 - rect[1] as f32),
+            self.atlas.layout().per_row,
+            metrics.baseline,
+            (
+                pack_color(self.settings.cursor),
+                pack_color(self.colors_of(self.pane.reversed).1),
+            ),
+            CURSOR_ONLY,
+        );
+        let buffer = match self.layer_gpu.take() {
+            Some((buffer, _)) => buffer,
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cursor layer uniforms"),
+                size: u64::from(self.uniform_stride),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        queue.write_buffer(&buffer, 0, &block);
+        // Made again each time: the atlas may have been replaced since the last one.
+        let bind_group = Self::create_bind_group(
+            &self.device,
+            &self.bind_group_layout,
+            &buffer,
+            &self.atlas,
+            &self.color_atlas,
+        );
+        self.layer_gpu = Some((buffer, bind_group));
+    }
+
+    /// Draws only the cursor of the pane with the focus, as written by the last
+    /// [`Self::prepare_cursor_layer`], into a pass over a target the size of its rect.
+    pub fn draw_cursor_layer(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some((_, bind_group)) = &self.layer_gpu else {
+            return;
+        };
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bind_group, &[0]);
+        pass.set_vertex_buffer(0, self.pane.cursor_buffer.slice(..));
+        pass.draw(0..6, 0..self.pane.cursor_instances);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -1985,7 +2112,8 @@ impl GridRenderer {
             pass.set_bind_group(0, &self.bind_group, &[self.slot_offset(view)]);
             pass.set_vertex_buffer(0, view.instance_buffer.slice(..));
             pass.draw(0..6, 0..(rows * cols) as u32);
-            if let Some(instance) = self.cursor_instance_of(view) {
+            let in_layer = self.cursor_in_layer && std::ptr::eq(view, &self.pane);
+            if !in_layer && let Some(instance) = self.cursor_instance_of(view) {
                 pass.set_vertex_buffer(0, view.cursor_buffer.slice(..));
                 let count = if instance == 0 {
                     view.cursor_instances
@@ -2174,11 +2302,11 @@ mod tests {
         let bytes = uniform_bytes(
             (1392, 816),
             (17, 33),
-            (16, 12),
+            (16.0, 12.0),
             30,
             26,
-            0xff12_3456,
-            0xff65_4321,
+            (0xff12_3456, 0xff65_4321),
+            CURSOR_ONLY,
         );
         let float =
             |index: usize| f32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
@@ -2190,7 +2318,8 @@ mod tests {
         assert_eq!(&bytes[28..32], &26u32.to_le_bytes());
         assert_eq!(&bytes[32..36], &0xff12_3456u32.to_le_bytes());
         assert_eq!(&bytes[36..40], &0xff65_4321u32.to_le_bytes());
-        assert_eq!(bytes.len(), 40);
+        assert_eq!(&bytes[40..44], &CURSOR_ONLY.to_le_bytes());
+        assert_eq!(bytes.len(), 48);
     }
 }
 
@@ -2339,8 +2468,45 @@ mod gpu_tests {
         /// Draws the terminal the way the app does and reads the pixels back.
         fn frame(&mut self) -> Frame {
             self.grid.prepare(&self.queue, &mut self.terminal);
+            let pixels = self.render(self.size, self.grid.clear_color(), |grid, pass| {
+                grid.draw(pass);
+            });
+            Frame {
+                pixels,
+                width: self.size.0,
+                metrics: self.metrics,
+                // The cells of the grid start below the bar.
+                padding: (self.padding.0, self.padding.1 + self.bar),
+            }
+        }
 
-            let (width, height) = self.size;
+        /// Draws the cursor into a target the size of its layer, as the app does on
+        /// macOS (H12.6); `None` when the cursor cannot go to a layer.
+        fn layer_frame(&mut self) -> Option<(CursorLayer, Frame)> {
+            self.grid.prepare(&self.queue, &mut self.terminal);
+            let layer = self.grid.cursor_layer()?;
+            self.grid.prepare_cursor_layer(&self.queue, layer.rect);
+            let size = (layer.rect[2], layer.rect[3]);
+            let pixels = self.render(size, wgpu::Color::TRANSPARENT, |grid, pass| {
+                grid.draw_cursor_layer(pass);
+            });
+            Some((
+                layer,
+                Frame {
+                    pixels,
+                    width: size.0,
+                    metrics: self.metrics,
+                    padding: (0, 0),
+                },
+            ))
+        }
+
+        fn render(
+            &self,
+            (width, height): (u32, u32),
+            clear: wgpu::Color,
+            draw: impl FnOnce(&GridRenderer, &mut wgpu::RenderPass<'_>),
+        ) -> Vec<u8> {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("test target"),
                 size: wgpu::Extent3d {
@@ -2376,13 +2542,13 @@ mod gpu_tests {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(self.grid.clear_color()),
+                            load: wgpu::LoadOp::Clear(clear),
                             store: wgpu::StoreOp::Store,
                         },
                     })],
                     ..Default::default()
                 });
-                self.grid.draw(&mut pass);
+                draw(&self.grid, &mut pass);
             }
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
@@ -2423,14 +2589,7 @@ mod gpu_tests {
             }
             drop(mapped);
             buffer.unmap();
-
-            Frame {
-                pixels,
-                width,
-                metrics: self.metrics,
-                // The cells of the grid start below the bar.
-                padding: (self.padding.0, self.padding.1 + self.bar),
-            }
+            pixels
         }
     }
 
@@ -4382,6 +4541,133 @@ mod gpu_tests {
 
     fn cursor_pixels(cell: &[Pixel]) -> usize {
         count(cell, CURSOR)
+    }
+
+    // --- the cursor in a layer of its own (H12.6) ---
+
+    /// The pixels of the cells `(row, first..=last)` of `frame`, row by row, as the layer
+    /// over them would hold them.
+    fn cells_pixels(
+        frame: &Frame,
+        row: usize,
+        cols: std::ops::RangeInclusive<usize>,
+    ) -> Vec<Pixel> {
+        let x0 = frame.padding.0 + *cols.start() as u32 * frame.metrics.width;
+        let x1 = frame.padding.0 + (*cols.end() as u32 + 1) * frame.metrics.width;
+        let y0 = frame.padding.1 + row as u32 * frame.metrics.height;
+        (y0..y0 + frame.metrics.height)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .map(|(x, y)| frame.at(x, y))
+            .collect()
+    }
+
+    #[test]
+    fn the_grid_leaves_the_cursor_to_its_layer() {
+        for shape in ["1", "3", "5"] {
+            let mut harness = harness!(4, 12);
+            harness.feed(&format!("Hi\x1b[D\x1b[{shape} q"));
+            harness.grid.set_cursor_in_layer(true);
+            let in_layer = harness.frame();
+            let mut hidden = harness!(4, 12);
+            hidden.feed(&format!("Hi\x1b[D\x1b[{shape} q\x1b[?25l"));
+            assert_eq!(in_layer.pixels, hidden.frame().pixels, "shape {shape}");
+            harness.grid.set_cursor_in_layer(false);
+            assert_eq!(
+                changed_cells(&in_layer, &harness.frame(), 4, 12),
+                [(0, 1)],
+                "shape {shape}: back in the grid"
+            );
+        }
+    }
+
+    #[test]
+    fn the_layer_draws_only_what_the_cursor_paints() {
+        // Blinking block, underline and bar, over a letter and over a wide character.
+        for (text, shape, cols) in [
+            ("Hi\x1b[D", "1", 1..=1),
+            ("Hi\x1b[D", "3", 1..=1),
+            ("Hi\x1b[D", "5", 1..=1),
+            ("\u{6f22}\x1b[1;1H", "1", 0..=1),
+            ("\u{6f22}\x1b[1;1H", "3", 0..=1),
+            ("\u{6f22}\x1b[1;1H", "5", 0..=0),
+        ] {
+            let mut harness = harness!(4, 12);
+            harness.feed(&format!("{text}\x1b[{shape} q"));
+            let grid = harness.frame();
+            let (layer, frame) = harness.layer_frame().expect("the cursor can go to a layer");
+            let (width, height) = (harness.metrics.width, harness.metrics.height);
+            let cells = cols.end() - cols.start() + 1;
+            assert_eq!(
+                layer.rect,
+                [
+                    grid.padding.0 + *cols.start() as u32 * width,
+                    grid.padding.1,
+                    width * cells as u32,
+                    height
+                ],
+                "{text:?} shape {shape}"
+            );
+            assert_eq!(layer.horizontal, shape == "3");
+            let under = cells_pixels(&grid, 0, cols);
+            assert_eq!(frame.pixels.len(), under.len() * 4);
+            for (index, (drawn, wanted)) in frame.pixels.chunks(4).zip(&under).enumerate() {
+                if shape == "1" {
+                    // The block is the whole cell: the same as in the grid.
+                    assert_eq!(drawn, wanted, "{text:?} block at {index}");
+                } else if *wanted == pixel(CURSOR) {
+                    assert_eq!(drawn, pixel(CURSOR), "{text:?} shape {shape} at {index}");
+                } else {
+                    assert_eq!(drawn, [0; 4], "{text:?} shape {shape} at {index}");
+                }
+            }
+            if shape != "1" {
+                assert!(frame.pixels.chunks(4).any(|p| p == pixel(CURSOR)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_cursor_stays_in_the_grid_when_a_layer_cannot_show_it() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[1 q");
+        assert!(harness.layer_frame().is_some(), "a blinking block can");
+
+        harness.feed("\x1b[2 q");
+        assert!(harness.layer_frame().is_none(), "a steady cursor");
+        harness.feed("\x1b[1 q\x1b[?25l");
+        assert!(harness.layer_frame().is_none(), "a hidden cursor");
+        harness.feed("\x1b[?25h");
+        assert!(harness.layer_frame().is_some());
+
+        harness.grid.set_focused(false);
+        assert!(harness.layer_frame().is_none(), "without the focus");
+        harness.grid.set_focused(true);
+
+        harness.grid.set_notice(Some("80x24"));
+        assert!(harness.layer_frame().is_none(), "under the notice");
+        harness.grid.set_notice(None);
+
+        harness.grid.set_preedit(preedit("ka", 2));
+        assert!(harness.layer_frame().is_none(), "with a composed text");
+        harness.grid.set_preedit(None);
+        assert!(harness.layer_frame().is_some());
+    }
+
+    #[test]
+    fn the_generation_of_the_cursor_changes_only_with_the_cursor() {
+        let mut harness = harness!(4, 12);
+        harness.feed("Hi\x1b[1 q");
+        let (first, _) = harness.layer_frame().unwrap();
+        let (again, _) = harness.layer_frame().unwrap();
+        assert_eq!(first, again, "nothing changed");
+        harness.feed("!");
+        let (moved, _) = harness.layer_frame().unwrap();
+        assert_ne!(moved.generation, first.generation);
+        assert_ne!(moved.rect, first.rect);
+        harness.feed("\x1b[D");
+        let (back, _) = harness.layer_frame().unwrap();
+        assert_eq!(back.rect, first.rect);
+        assert_ne!(back.generation, moved.generation, "a new glyph under it");
     }
 
     #[test]
