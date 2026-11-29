@@ -7,7 +7,7 @@ mod mouse;
 mod sequencer;
 mod syntax;
 
-pub use keybinds::{Action, BindKey, BindMods, Keybinds, Lookup, Platform, Trigger};
+pub use keybinds::{Action, BindKey, BindMods, Keybinds, Lookup, PaneSide, Platform, Trigger};
 pub use sequencer::{Outcome, Sequencer};
 pub use syntax::{
     Directive, KeybindEntry, KeybindError, Steps, actions, parse_keybind, parse_sequence,

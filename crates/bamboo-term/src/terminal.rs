@@ -629,6 +629,13 @@ impl Terminal {
         }
         let old_cols = self.cols();
         let reflow = cols != old_cols;
+        // At its prompt, the shell draws it again for the new width: what it drew for
+        // the old one goes, so that re-wrapped it does not stay behind as a copy.
+        let redrawn = if reflow && self.inactive.is_none() {
+            self.clear_prompt()
+        } else {
+            None
+        };
         // Taller with history behind: the rows come back from it, as the text re-wraps.
         let rewrap = reflow || (rows > self.rows() && self.history.len() > 0);
         if self.inactive.is_none() && rewrap {
@@ -674,6 +681,19 @@ impl Terminal {
         }
         self.scroll_top = 0;
         self.scroll_bottom = rows - 1;
+        if let Some(below) = redrawn {
+            // The shell goes back up as many rows as it believes it is below the start
+            // of its prompt: the cursor goes that far below where the prompt starts now.
+            let target = self.cursor.row + below;
+            if target >= rows {
+                self.scroll_region_up(0, target + 1 - rows);
+            }
+            self.cursor = Cursor {
+                row: target.min(rows - 1),
+                col: 0,
+            };
+            self.pending_wrap = false;
+        }
         self.damaged = vec![true; rows];
         self.display_offset = self.display_offset.min(self.history.len());
         if self.display_offset == 0 {
@@ -681,6 +701,35 @@ impl Terminal {
         }
         self.selection = None;
         self.forget_search_match();
+    }
+
+    /// When the cursor is in a prompt (a row marked by `OSC 133;A` above it, with no
+    /// output started since), erases the prompt and what is below it and puts the cursor
+    /// where it started, as the shell will draw it again when it learns the new size.
+    /// Returns how many rows below the start of the prompt the cursor was: the shell
+    /// goes back up that many before drawing.
+    fn clear_prompt(&mut self) -> Option<usize> {
+        let mut start = None;
+        for row in (0..=self.cursor.row).rev() {
+            let marks = self.row_marks(row);
+            if marks & Cell::OUTPUT != 0 {
+                return None;
+            }
+            if marks & Cell::PROMPT != 0 {
+                start = Some(row);
+                break;
+            }
+        }
+        let start = start?;
+        let below = self.cursor.row - start;
+        let blank = Cell::BLANK;
+        for row in start..self.rows() {
+            self.grid.row_mut(row).fill(blank);
+        }
+        self.restore_marks(start, Cell::PROMPT);
+        self.cursor = Cursor { row: start, col: 0 };
+        self.pending_wrap = false;
+        Some(below)
     }
 
     /// Re-wraps the normal screen, which is the active one or the one put aside, and the
@@ -5345,6 +5394,64 @@ mod tests {
         let terminal = term(&format!("abc{A}"));
         assert_eq!(marks(&terminal, 0), Cell::PROMPT);
         assert_eq!(terminal.grid().cell(0, 3).flags, 0);
+    }
+
+    #[test]
+    fn at_a_prompt_a_new_width_erases_it_for_the_shell_to_draw_again() {
+        let mut terminal = Terminal::new(6, 20);
+        feed(
+            &mut terminal,
+            &format!("{A}$ ls\r\n{C}out\r\n{A}~/some/dir $ "),
+        );
+        terminal.resize(6, 10);
+        // What came before stays, re-wrapped; the prompt is gone, its mark kept, and the
+        // cursor is where it starts.
+        assert_eq!(text(&terminal, 0), "$ ls");
+        assert_eq!(text(&terminal, 1), "out");
+        assert_eq!(text(&terminal, 2), "");
+        assert_eq!(text(&terminal, 3), "");
+        assert_eq!(marks(&terminal, 2), Cell::PROMPT);
+        assert_eq!(terminal.cursor(), (2, 0));
+    }
+
+    #[test]
+    fn the_cursor_is_left_as_far_below_the_prompt_as_the_shell_believes() {
+        // A prompt of two rows: the shell goes back up one before drawing it again.
+        let mut terminal = Terminal::new(6, 20);
+        feed(&mut terminal, &format!("out\r\n{A}~/some/dir\r\n$ typed"));
+        terminal.resize(6, 30);
+        assert_eq!(text(&terminal, 1), "");
+        assert_eq!(text(&terminal, 2), "");
+        assert_eq!(terminal.cursor(), (2, 0));
+        // On the last row there is no row below: the screen goes up one.
+        let mut terminal = Terminal::new(3, 20);
+        feed(&mut terminal, &format!("out\r\nmore\r\n{A}~/dir\r\n$ "));
+        assert_eq!(terminal.cursor(), (2, 2));
+        terminal.resize(3, 30);
+        assert_eq!(text(&terminal, 0), "more");
+        assert_eq!(marks(&terminal, 0), 0);
+        assert_eq!(text(&terminal, 1), "");
+        assert_eq!(marks(&terminal, 1), Cell::PROMPT);
+        assert_eq!(terminal.cursor(), (2, 0));
+    }
+
+    #[test]
+    fn a_running_command_or_a_new_height_keeps_the_screen_as_it_is() {
+        // A command runs: its output is not erased.
+        let mut terminal = Terminal::new(6, 20);
+        feed(&mut terminal, &format!("{A}$ ls\r\n{C}output"));
+        terminal.resize(6, 10);
+        assert_eq!(text(&terminal, 1), "output");
+        // Without marks there is no prompt to find.
+        let mut terminal = term("$ plain");
+        terminal.resize(24, 40);
+        assert_eq!(text(&terminal, 0), "$ plain");
+        // Only the height changes: nothing re-wraps, the shell keeps its rows.
+        let mut terminal = Terminal::new(6, 20);
+        feed(&mut terminal, &format!("{A}$ "));
+        terminal.resize(8, 20);
+        assert_eq!(text(&terminal, 0), "$");
+        assert_eq!(terminal.cursor(), (0, 2));
     }
 
     #[test]

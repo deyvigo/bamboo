@@ -11,7 +11,7 @@ Una pestaña se divide en paneles, cada uno con su propia shell. Se divide como 
 | Qué | Dónde |
 |---|---|
 | Moverse entre paneles con el teclado y cambiar su tamaño | [H13.2](../../historias/incremento-13-paneles.md#h132-mover-y-redimensionar) |
-| Arrastrar la línea entre dos paneles con el ratón | No se pide; tras H13.2 si hace falta |
+| Arrastrar la línea entre dos paneles con el ratón | [H13.2](../H13.2-pane-focus-resize/spec.md) |
 | Medir el coste de cada panel y soltar los buffers de los que no se ven | [H13.3](../../historias/incremento-13-paneles.md#h133-presupuesto) (aquí solo no se reservan para pestañas que no se ven) |
 | Restaurar los paneles con `window-save-state` | Decisión 7 |
 | Atenuar el texto de los paneles sin foco, mover un panel a otra pestaña, hacer zoom en uno | No se piden |

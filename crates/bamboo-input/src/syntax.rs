@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::keybinds::{Action, BindKey, BindMods, Trigger};
+use crate::keybinds::{Action, BindKey, BindMods, PaneSide, Trigger};
 
 /// What a `keybind` line does to the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub enum KeybindError {
     TabNumber,
     /// `goto_workspace` without a window number from 1 after the `:`.
     WorkspaceNumber,
+    /// `focus_pane` without `left`, `right`, `up` or `down` after the `:`.
+    PaneSide,
     /// `jump_to_prompt` without a number of prompts other than 0 after the `:`.
     PromptCount,
     /// A `\` followed by something that is not an escape of the text.
@@ -76,6 +78,9 @@ impl fmt::Display for KeybindError {
             }
             Self::WorkspaceNumber => f.write_str(
                 "`goto_workspace` needs a window number from 1, as in `goto_workspace:3`",
+            ),
+            Self::PaneSide => f.write_str(
+                "`focus_pane` needs a side, `left`, `right`, `up` or `down`, as in `focus_pane:left`",
             ),
             Self::PromptCount => f.write_str(
                 "`jump_to_prompt` needs a number of prompts other than 0, as in `jump_to_prompt:-1`",
@@ -296,6 +301,20 @@ const GOTO_WORKSPACE: (&str, &str) = (
     "Shows the window at position <n> in the sidebar, or the last one if there are fewer",
 );
 
+/// How `focus_pane` is listed, with what it does.
+const FOCUS_PANE: (&str, &str) = (
+    "focus_pane:<side>",
+    "Gives the focus to the pane on the left, right, up or down of the active one",
+);
+
+/// The sides of `focus_pane`, as they are written.
+const PANE_SIDES: &[(&str, PaneSide)] = &[
+    ("left", PaneSide::Left),
+    ("right", PaneSide::Right),
+    ("up", PaneSide::Up),
+    ("down", PaneSide::Down),
+];
+
 /// How `jump_to_prompt` is listed, with what it does.
 const JUMP_TO_PROMPT: (&str, &str) = (
     "jump_to_prompt:<n>",
@@ -312,6 +331,7 @@ pub fn actions() -> impl Iterator<Item = (&'static str, &'static str)> {
             let goto = match action {
                 Action::PreviousTab => Some(GOTO_TAB),
                 Action::PreviousWorkspace => Some(GOTO_WORKSPACE),
+                Action::ClosePane => Some(FOCUS_PANE),
                 Action::ScrollToBottom => Some(JUMP_TO_PROMPT),
                 _ => None,
             };
@@ -343,6 +363,7 @@ pub(crate) fn action_rank(action: &Action) -> usize {
         Action::GotoTab(_) => 2 * place(&Action::PreviousTab) + 1,
         Action::GotoWorkspace(_) => 2 * place(&Action::PreviousWorkspace) + 1,
         Action::JumpToPrompt(_) => 2 * place(&Action::ScrollToBottom) + 1,
+        Action::FocusPane(_) => 2 * place(&Action::ClosePane) + 1,
         action => 2 * place(action),
     }
 }
@@ -391,6 +412,18 @@ pub fn parse_keybind(value: &str) -> Result<Option<KeybindEntry>, KeybindError> 
         return Ok(Some(KeybindEntry::Directive(Directive::Bind(
             steps,
             Action::GotoWorkspace(n),
+        ))));
+    }
+    if lower == "focus_pane" {
+        let wanted = argument.map(str::trim).unwrap_or_default();
+        let side = PANE_SIDES
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, side)| *side)
+            .ok_or(KeybindError::PaneSide)?;
+        return Ok(Some(KeybindEntry::Directive(Directive::Bind(
+            steps,
+            Action::FocusPane(side),
         ))));
     }
     if lower == "jump_to_prompt" {
@@ -646,6 +679,13 @@ impl fmt::Display for Action {
         }
         if let Self::GotoWorkspace(n) = self {
             return write!(f, "goto_workspace:{n}");
+        }
+        if let Self::FocusPane(side) = self {
+            let name = PANE_SIDES
+                .iter()
+                .find(|(_, known)| known == side)
+                .map_or("left", |(name, _)| *name);
+            return write!(f, "focus_pane:{name}");
         }
         if let Self::JumpToPrompt(n) = self {
             return write!(f, "jump_to_prompt:{n:+}");
@@ -1150,6 +1190,39 @@ mod tests {
     }
 
     #[test]
+    fn focus_pane_reads_a_side_and_writes_it_back() {
+        for (text, side) in [
+            ("left", PaneSide::Left),
+            ("right", PaneSide::Right),
+            ("up", PaneSide::Up),
+            ("down", PaneSide::Down),
+        ] {
+            let action = bind(&format!("cmd+j=focus_pane:{text}")).1;
+            assert_eq!(action, Action::FocusPane(side));
+            assert_eq!(action.to_string(), format!("focus_pane:{text}"));
+        }
+        assert_eq!(
+            bind("cmd+j=FOCUS_PANE: Left ").1,
+            Action::FocusPane(PaneSide::Left)
+        );
+        for line in [
+            "cmd+j=focus_pane",
+            "cmd+j=focus_pane:",
+            "cmd+j=focus_pane:north",
+            "cmd+j=focus_pane:1",
+        ] {
+            assert_eq!(parse_keybind(line), Err(KeybindError::PaneSide), "{line}");
+        }
+    }
+
+    #[test]
+    fn focus_pane_is_listed_after_close_pane() {
+        let names: Vec<&str> = actions().map(|(name, _)| name).collect();
+        let at = |wanted: &str| names.iter().position(|name| *name == wanted).unwrap();
+        assert_eq!(at("focus_pane:<side>"), at("close_pane") + 1);
+    }
+
+    #[test]
     fn jump_to_prompt_is_listed_after_scroll_to_bottom() {
         let names: Vec<&str> = actions().map(|(name, _)| name).collect();
         let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
@@ -1254,7 +1327,7 @@ mod tests {
     #[test]
     fn every_action_has_a_description_and_reads_back_from_its_name() {
         let listed: Vec<(&str, &str)> = actions().collect();
-        assert_eq!(listed.len(), ACTIONS.len() + 5);
+        assert_eq!(listed.len(), ACTIONS.len() + 6);
         for (name, description) in &listed {
             assert!(!description.is_empty(), "{name}");
             assert!(!description.ends_with('.'), "{name}");

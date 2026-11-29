@@ -13,9 +13,12 @@ Como usuario, quiero dividir una pestaña en paneles horizontales o verticales.
 - **Nota**: además, `split` divide como el diseño *dwindle* de Hyprland, y cada panel lleva un borde redondeado configurable. Spec: [H13.1](../specs/H13.1-split-panes/spec.md).
 
 ### H13.2 Mover y redimensionar
-Como usuario, quiero moverme entre paneles y cambiar su tamaño con el teclado.
-- **CA**: `focus_pane:left|right|up|down` y `resize_pane:±N`.
-- **CA**: el PTY de cada panel se redimensiona al terminar el cambio.
+Como usuario, quiero moverme entre paneles con el teclado y cambiar su tamaño con el ratón.
+- **CA**: `focus_pane:left|right|up|down`.
+- **CA**: el tamaño se cambia arrastrando la línea entre dos paneles, como el borde de la barra lateral (en lugar de `resize_pane:±N`, a petición del usuario).
+- **CA**: el PTY de cada panel se redimensiona con el cambio (a petición del usuario; al principio era al terminar).
+- **CA**: con un modificador, la rueda o el clic derecho arrastrando sobre un panel lo redimensionan.
+- **Nota**: spec: [H13.2](../specs/H13.2-pane-focus-resize/spec.md).
 
 ### H13.3 Presupuesto
 Como usuario, quiero que cada panel cuente como una pestaña en el presupuesto de memoria.

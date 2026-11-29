@@ -194,6 +194,127 @@ impl Node {
     }
 }
 
+/// A side of a pane, where the focus moves to (H13.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The line of a split, which is dragged to resize the panes on its two sides (H13.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Divider {
+    /// From the root down to the split: `false` the first child, `true` the second.
+    path: Vec<bool>,
+    direction: Direction,
+}
+
+impl Divider {
+    /// How the split cuts: `Right` is a vertical line, `Down` a horizontal one.
+    pub fn direction(&self) -> Direction {
+        self.direction
+    }
+}
+
+impl Node {
+    /// The split at `path` below this node and its rectangle, this one taking `rect`.
+    fn find(&self, path: &[bool], rect: Rect) -> Option<(&Node, Rect)> {
+        let Some((&second_side, rest)) = path.split_first() else {
+            return Some((self, rect));
+        };
+        let Self::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = self
+        else {
+            return None;
+        };
+        let (a, b) = rect.cut(*direction, *ratio);
+        if second_side {
+            second.find(rest, b)
+        } else {
+            first.find(rest, a)
+        }
+    }
+
+    /// The way down to the leaf `id`: `false` the first child, `true` the second.
+    fn path_to(&self, id: PaneId, path: &mut Vec<bool>) -> bool {
+        match self {
+            Self::Leaf(leaf) => *leaf == id,
+            Self::Split { first, second, .. } => {
+                for (second_side, child) in [(false, first), (true, second)] {
+                    path.push(second_side);
+                    if child.path_to(id, path) {
+                        return true;
+                    }
+                    path.pop();
+                }
+                false
+            }
+        }
+    }
+
+    fn find_mut(&mut self, path: &[bool]) -> Option<&mut Node> {
+        let Some((&second_side, rest)) = path.split_first() else {
+            return Some(self);
+        };
+        let Self::Split { first, second, .. } = self else {
+            return None;
+        };
+        if second_side {
+            second.find_mut(rest)
+        } else {
+            first.find_mut(rest)
+        }
+    }
+
+    /// The deepest split below this node, which takes `rect`, whose line is at most
+    /// `reach` from `point` and runs past it.
+    fn divider_at(
+        &self,
+        rect: Rect,
+        point: (f32, f32),
+        reach: f32,
+        path: &mut Vec<bool>,
+    ) -> Option<Divider> {
+        let Self::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } = self
+        else {
+            return None;
+        };
+        let (a, b) = rect.cut(*direction, *ratio);
+        for (second_side, (child, child_rect)) in [(false, (first, a)), (true, (second, b))] {
+            path.push(second_side);
+            let found = child.divider_at(child_rect, point, reach, path);
+            path.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+        let (along, across, start, length) = match direction {
+            Direction::Right => (point.1, point.0, rect.y, rect.height),
+            Direction::Down => (point.0, point.1, rect.x, rect.width),
+        };
+        let line = match direction {
+            Direction::Right => b.x,
+            Direction::Down => b.y,
+        };
+        let runs_past = start - reach <= along && along < start + length + reach;
+        (runs_past && (across - line).abs() <= reach).then(|| Divider {
+            path: path.clone(),
+            direction: *direction,
+        })
+    }
+}
+
 /// Why a pane was not split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitError {
@@ -272,6 +393,199 @@ impl PaneTree {
         out.iter()
             .find(|(_, rect)| rect.contains(x, y))
             .map(|(id, _)| *id)
+    }
+
+    /// The pane next to the focused one on `side`, with the layout of [`Self::rects`]:
+    /// of those whose facing edge is across the gap from it, the one that shares the
+    /// most of that edge; the first in the order of [`Self::ids`] when two share as much.
+    pub fn neighbor(&self, area: Rect, gap: f32, side: Side) -> Option<PaneId> {
+        let rects = self.rects(area, gap);
+        let (_, from) = rects.iter().find(|(id, _)| *id == self.focused)?;
+        // Cuts are rounded to the pixel: a pixel more of room.
+        let reach = gap + 1.0;
+        let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| a1.min(b1) - a0.max(b0);
+        let mut best: Option<(PaneId, f32)> = None;
+        for (id, rect) in &rects {
+            if *id == self.focused {
+                continue;
+            }
+            let (distance, shared) = match side {
+                Side::Right => (
+                    rect.x - (from.x + from.width),
+                    overlap(from.y, from.y + from.height, rect.y, rect.y + rect.height),
+                ),
+                Side::Left => (
+                    from.x - (rect.x + rect.width),
+                    overlap(from.y, from.y + from.height, rect.y, rect.y + rect.height),
+                ),
+                Side::Down => (
+                    rect.y - (from.y + from.height),
+                    overlap(from.x, from.x + from.width, rect.x, rect.x + rect.width),
+                ),
+                Side::Up => (
+                    from.y - (rect.y + rect.height),
+                    overlap(from.x, from.x + from.width, rect.x, rect.x + rect.width),
+                ),
+            };
+            let touches = (-0.5..=reach).contains(&distance);
+            if touches && shared > 0.0 && best.is_none_or(|(_, most)| shared > most) {
+                best = Some((*id, shared));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    /// The line of a split at `point` of `area`: in the gap between its two sides or at
+    /// most `grab` from its middle. Where two lines meet, the one of the inner split.
+    pub fn divider_at(
+        &self,
+        area: Rect,
+        gap: f32,
+        point: (f32, f32),
+        grab: f32,
+    ) -> Option<Divider> {
+        let reach = (gap / 2.0).max(grab);
+        self.root
+            .divider_at(area.inset(gap / 2.0), point, reach, &mut Vec::new())
+    }
+
+    /// Where the line of `divider` is: an `x` for a vertical line, a `y` for a horizontal
+    /// one. `None` when the split is no longer there.
+    pub fn divider_position(&self, divider: &Divider, area: Rect, gap: f32) -> Option<f32> {
+        let (node, rect) = self.root.find(&divider.path, area.inset(gap / 2.0))?;
+        let Node::Split {
+            direction, ratio, ..
+        } = node
+        else {
+            return None;
+        };
+        // Not rounded to the pixel, so that small moves add up.
+        Some(match direction {
+            Direction::Right => rect.x + rect.width * ratio,
+            Direction::Down => rect.y + rect.height * ratio,
+        })
+    }
+
+    /// The lines on the edges of the pane `id` nearest to `point`: the vertical one (its
+    /// left or right edge) and the horizontal one (its top or bottom edge). An edge on
+    /// the border of `area` has no line: the other edge of that axis is taken (H13.2).
+    pub fn edge_dividers(
+        &self,
+        id: PaneId,
+        area: Rect,
+        gap: f32,
+        point: (f32, f32),
+    ) -> [Option<Divider>; 2] {
+        let mut path = Vec::new();
+        if !self.root.path_to(id, &mut path) {
+            return [None, None];
+        }
+        // For each axis, the innermost split with the pane in its first part (the line
+        // is on its right or bottom edge) and in its second part (left or top edge).
+        let mut lines: [[Option<Divider>; 2]; 2] = Default::default();
+        let mut node = &self.root;
+        for (depth, &second_side) in path.iter().enumerate() {
+            let Node::Split {
+                direction,
+                first,
+                second,
+                ..
+            } = node
+            else {
+                break;
+            };
+            let axis = usize::from(*direction == Direction::Down);
+            lines[axis][usize::from(second_side)] = Some(Divider {
+                path: path[..depth].to_vec(),
+                direction: *direction,
+            });
+            node = if second_side { second } else { first };
+        }
+        let rect = self
+            .rects(area, gap)
+            .into_iter()
+            .find(|(pane, _)| *pane == id)
+            .map(|(_, rect)| rect);
+        let Some(rect) = rect else {
+            return [None, None];
+        };
+        let pick = |[after, before]: [Option<Divider>; 2], at: f32, start: f32, length: f32| {
+            // `after` is the line past the end of the pane, `before` the one at its start.
+            let near_end = at - start > length / 2.0;
+            match (after, before) {
+                (Some(after), Some(before)) => Some(if near_end { after } else { before }),
+                (after, before) => after.or(before),
+            }
+        };
+        let [vertical, horizontal] = lines;
+        [
+            pick(vertical, point.0, rect.x, rect.width),
+            pick(horizontal, point.1, rect.y, rect.height),
+        ]
+    }
+
+    /// Moves the line of `divider` to `position` (an `x` for a vertical line, a `y` for
+    /// a horizontal one), or as close to it as the panes on both sides still `fits`
+    /// (each after the gap). Returns whether it moved.
+    pub fn drag(
+        &mut self,
+        divider: &Divider,
+        area: Rect,
+        gap: f32,
+        position: f32,
+        fits: impl Fn(Rect) -> bool,
+    ) -> bool {
+        let Some((node, rect)) = self.root.find(&divider.path, area.inset(gap / 2.0)) else {
+            return false;
+        };
+        let Node::Split {
+            direction, ratio, ..
+        } = node
+        else {
+            return false;
+        };
+        let (start, length) = match direction {
+            Direction::Right => (rect.x, rect.width),
+            Direction::Down => (rect.y, rect.height),
+        };
+        if length <= 0.0 {
+            return false;
+        }
+        let old = *ratio;
+        let wanted = ((position - start) / length).clamp(0.0, 1.0);
+        let mut probe = node.clone();
+        let mut all_fit = |value: f32| {
+            if let Node::Split { ratio, .. } = &mut probe {
+                *ratio = value;
+            }
+            let mut out = Vec::new();
+            probe.layout(rect, &mut out);
+            out.iter().all(|(_, leaf)| fits(leaf.inset(gap / 2.0)))
+        };
+        let new = if all_fit(wanted) {
+            wanted
+        } else if !all_fit(old) {
+            old
+        } else {
+            // The closest to `wanted` that fits, between it and where it was.
+            let (mut good, mut bad) = (old, wanted);
+            for _ in 0..20 {
+                let middle = (good + bad) / 2.0;
+                if all_fit(middle) {
+                    good = middle;
+                } else {
+                    bad = middle;
+                }
+            }
+            good
+        };
+        if new == old {
+            return false;
+        }
+        if let Some(Node::Split { ratio, .. }) = self.root.find_mut(&divider.path) {
+            *ratio = new;
+        }
+        true
     }
 
     /// Splits the focused pane in two: it keeps the left or top half and `new` takes the
@@ -518,5 +832,138 @@ mod tests {
             Rect::new(800.0, 0.0, 800.0, 0.0)
         );
         assert_eq!(rect.shrunk(), Rect::new(1200.0, 500.0, 0.0, 0.0));
+    }
+
+    /// 1 | (2 / (3 | 4)), as four splits along the longer side leave `WIDE`.
+    fn spiral(gap: f32) -> PaneTree {
+        let mut tree = PaneTree::new(1);
+        for id in 2..=4 {
+            tree.split(id, None, WIDE, gap, any).unwrap();
+        }
+        tree
+    }
+
+    #[test]
+    fn the_focus_moves_to_the_pane_next_to_it() {
+        let mut tree = spiral(8.0);
+        let next = |tree: &PaneTree, side| tree.neighbor(WIDE, 8.0, side);
+        // 4 is at the bottom right: 3 on its left, 2 above it, nothing right or below.
+        assert_eq!(next(&tree, Side::Left), Some(3));
+        assert_eq!(next(&tree, Side::Up), Some(2));
+        assert_eq!(next(&tree, Side::Right), None);
+        assert_eq!(next(&tree, Side::Down), None);
+        tree.focus(3);
+        assert_eq!(next(&tree, Side::Left), Some(1));
+        assert_eq!(next(&tree, Side::Right), Some(4));
+        assert_eq!(next(&tree, Side::Up), Some(2));
+        tree.focus(1);
+        assert_eq!(next(&tree, Side::Left), None);
+        // 2, 3 and 4 touch its right edge; 2 shares the most of it (half of its height).
+        assert_eq!(next(&tree, Side::Right), Some(2));
+    }
+
+    #[test]
+    fn with_as_much_shared_the_focus_goes_to_the_first_pane() {
+        let mut tree = PaneTree::new(1);
+        tree.split(2, Some(Direction::Right), WIDE, 0.0, any)
+            .unwrap();
+        tree.split(3, Some(Direction::Down), WIDE, 0.0, any)
+            .unwrap();
+        tree.focus(1);
+        assert_eq!(tree.neighbor(WIDE, 0.0, Side::Right), Some(2));
+    }
+
+    #[test]
+    fn the_line_between_two_panes_is_grabbed_in_the_gap_or_near_it() {
+        let mut tree = PaneTree::new(1);
+        tree.split(2, Some(Direction::Right), WIDE, 8.0, any)
+            .unwrap();
+        let at = |x, y, gap| tree.divider_at(WIDE, gap, (x, y), 3.0);
+        // The line is at x = 800, in the middle of the gap from 796 to 804.
+        let line = at(800.0, 500.0, 8.0).unwrap();
+        assert_eq!(line.direction(), Direction::Right);
+        assert!(at(796.0, 500.0, 8.0).is_some());
+        assert!(at(804.0, 500.0, 8.0).is_some());
+        assert!(at(806.0, 500.0, 8.0).is_none());
+        assert!(at(400.0, 500.0, 8.0).is_none());
+        // Without a gap, 3 points either side.
+        assert!(at(797.0, 500.0, 0.0).is_some());
+        assert!(at(795.0, 500.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn where_two_lines_meet_the_inner_one_is_grabbed() {
+        let tree = spiral(0.0);
+        // 1 | (2 / (3 | 4)): the line under 2 is at y = 500 from x = 800.
+        let inner = tree.divider_at(WIDE, 0.0, (801.0, 500.0), 3.0).unwrap();
+        assert_eq!(inner.direction(), Direction::Down);
+        let outer = tree.divider_at(WIDE, 0.0, (800.0, 200.0), 3.0).unwrap();
+        assert_eq!(outer.direction(), Direction::Right);
+        // The line between 3 and 4 runs only in the bottom half.
+        assert!(tree.divider_at(WIDE, 0.0, (1200.0, 200.0), 3.0).is_none());
+        assert_eq!(
+            tree.divider_at(WIDE, 0.0, (1200.0, 700.0), 3.0)
+                .map(|line| line.direction()),
+            Some(Direction::Right)
+        );
+    }
+
+    #[test]
+    fn dragging_a_line_resizes_the_panes_on_both_sides() {
+        let mut tree = spiral(0.0);
+        let line = tree.divider_at(WIDE, 0.0, (800.0, 200.0), 3.0).unwrap();
+        assert!(tree.drag(&line, WIDE, 0.0, 600.0, any));
+        assert_eq!(
+            rects(&tree),
+            vec![
+                (1, Rect::new(0.0, 0.0, 600.0, 1000.0)),
+                (2, Rect::new(600.0, 0.0, 1000.0, 500.0)),
+                (3, Rect::new(600.0, 500.0, 500.0, 500.0)),
+                (4, Rect::new(1100.0, 500.0, 500.0, 500.0)),
+            ]
+        );
+        // The same place again changes nothing.
+        assert!(!tree.drag(&line, WIDE, 0.0, 600.0, any));
+        // The proportion stays when the area changes.
+        let half = Rect::new(0.0, 0.0, 800.0, 500.0);
+        assert_eq!(
+            tree.rects(half, 0.0)[0].1,
+            Rect::new(0.0, 0.0, 300.0, 500.0)
+        );
+    }
+
+    #[test]
+    fn a_line_stops_where_a_pane_would_be_too_small() {
+        let mut tree = spiral(0.0);
+        let wide_enough = |rect: Rect| rect.width >= 200.0;
+        let line = tree.divider_at(WIDE, 0.0, (800.0, 200.0), 3.0).unwrap();
+        // 3 and 4 share the right part: it cannot be less than 400 wide.
+        assert!(tree.drag(&line, WIDE, 0.0, 1500.0, wide_enough));
+        let left = rects(&tree)[0].1.width;
+        assert!((1199.0..=1200.0).contains(&left), "{left}");
+        // And 1 not less than 200.
+        assert!(tree.drag(&line, WIDE, 0.0, 10.0, wide_enough));
+        let left = rects(&tree)[0].1.width;
+        assert!((200.0..=201.0).contains(&left), "{left}");
+    }
+
+    #[test]
+    fn the_lines_of_a_pane_are_those_of_its_edges_nearest_the_pointer() {
+        let tree = spiral(0.0);
+        let line = |id, point| {
+            tree.edge_dividers(id, WIDE, 0.0, point).map(|divider| {
+                divider.and_then(|divider| tree.divider_position(&divider, WIDE, 0.0))
+            })
+        };
+        // 3 is at 800..1200 × 500..1000: near its left edge and its top one.
+        assert_eq!(line(3, (850.0, 550.0)), [Some(800.0), Some(500.0)]);
+        // Near its right edge; its bottom is the edge of the area: the top one.
+        assert_eq!(line(3, (1150.0, 950.0)), [Some(1200.0), Some(500.0)]);
+        // 1 takes the whole height and only has a line on its right.
+        assert_eq!(line(1, (10.0, 10.0)), [Some(800.0), None]);
+        assert_eq!(
+            PaneTree::new(1).edge_dividers(1, WIDE, 0.0, (1.0, 1.0)),
+            [None, None]
+        );
     }
 }
